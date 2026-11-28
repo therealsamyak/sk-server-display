@@ -188,7 +188,7 @@ def check_unavailable_idle_inhibition(
         running.stop()
 
 
-def open_sleep_tab(
+def open_advanced_tab(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
     name: str, env: dict[str, str],
 ) -> tuple[object, list[dict[str, str]]]:
@@ -197,12 +197,16 @@ def open_sleep_tab(
     send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
     words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "wallpaper")
     click_qa_word(helper, session, words, "Wallpaper")
-    words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "sleep")
-    click_qa_word(helper, session, words, "Sleep")
+    words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "advanced")
+    click_qa_word(helper, session, words, "Advanced")
     words = wait_for_qa_frame(
         session, frames / f"{name}-off.png",
         "use camera detection", "no one is around", absent="sleep after",
     )
+    # Linux cannot hide its taskbar entry, so the page offers no switch for it.
+    text = " ".join(word["text"].lower() for word in words)
+    if "dock" in text or "taskbar" in text:
+        raise RuntimeError("The Advanced page offers to hide the app icon on Linux")
     return running, words
 
 
@@ -218,7 +222,7 @@ def check_sleep_without_camera(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
     state = home / "server-status-display" / "status-display-state.toml"
-    running, words = open_sleep_tab(binary, session, helper, home, frames, "sleep", {})
+    running, words = open_advanced_tab(binary, session, helper, home, frames, "sleep", {})
     try:
         if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
             raise RuntimeError("Sleep was on before the user turned it on")
@@ -243,7 +247,7 @@ def check_sleep_camera_choice(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
     state = home / "server-status-display" / "status-display-state.toml"
-    running, words = open_sleep_tab(
+    running, words = open_advanced_tab(
         binary, session, helper, home, frames, "camera",
         {"STATUS_DISPLAY_CAMERA_FIXTURE": "Integrated Camera,USB Webcam"},
     )

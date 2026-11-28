@@ -142,13 +142,13 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 
 ## Sleep
 
-Camera detection is off by default. To turn it on, select **Wallpaper**, select **Sleep**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
+Camera detection is off by default. To turn it on, select **Wallpaper**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
 
 When camera detection is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
 
 The app uses the first camera that the system reports. A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
 
-The app turns the display off with a command that turns off every display of the session. For this reason, it sleeps the display only when one display is connected. With more displays, the dashboard stays on and the **Sleep** page shows the limitation.
+The app turns the display off with a command that turns off every display of the session. For this reason, it sleeps the display only when one display is connected. With more displays, the dashboard stays on and the **Advanced** page shows the limitation.
 
 | OS | Sleep and wake | Camera access |
 | --- | --- | --- |
@@ -159,3 +159,13 @@ The app turns the display off with a command that turns off every display of the
 If the camera is denied, missing, or disconnected, the page shows the reason. The app does not use another camera in place of a selected camera that is disconnected. While camera detection is on, the app tries the camera again every 30 seconds, so a camera that you connect later starts to work. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
 
 `--export-profile` keeps the sleep time but turns camera detection off and clears the selected camera. Turn it on again on the new device.
+
+## App icon
+
+On macOS and Windows, you can hide the app icon while the app is open. Select **Wallpaper**, select **Advanced**, and turn on **Hide Dock icon** on macOS or **Hide taskbar button** on Windows. The setting is off by default, and the app saves it in the app state file.
+
+| OS | Effect |
+| --- | --- |
+| macOS | The app has no Dock icon, no menu bar, and no entry in the app switcher. Use the dashboard toolbar to change settings or quit. |
+| Windows | The app has no taskbar button. Alt+Tab still shows the app. |
+| Linux | Not available. Wayland does not let an app hide its own taskbar entry. |

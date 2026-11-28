@@ -158,6 +158,9 @@ pub enum StatusPlaybackMode {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StatusPlayback {
+    /// Hide the Dock icon on macOS or the taskbar button on Windows. Off when absent.
+    #[serde(default)]
+    pub hide_app_icon: bool,
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
@@ -169,6 +172,7 @@ pub struct StatusPlayback {
 impl Default for StatusPlayback {
     fn default() -> Self {
         Self {
+            hide_app_icon: false,
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),
             imports: Vec::new(),
@@ -670,31 +674,35 @@ mod tests {
     }
 
     #[test]
-    fn sleep_settings_persist_and_default_to_off() {
+    fn advanced_settings_persist_and_default_to_off() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.toml");
-        // A 0.2.2 state file has no presence table.
+        // A 0.2.2 state file has no presence table and no app icon setting.
         let mut older = toml::to_string_pretty(&StatusPlayback::default()).unwrap();
         older = older
             .split("[presence]")
             .next()
             .unwrap()
             .trim_end()
-            .to_owned();
+            .replace("hide_app_icon = false\n", "");
         assert!(!older.contains("presence"));
+        assert!(!older.contains("hide_app_icon"));
         std::fs::write(&path, older).unwrap();
         let mut state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
         assert_eq!(state.presence, PresenceSettings::default());
         assert!(!state.presence.enabled);
+        assert!(!state.hide_app_icon);
 
         state.presence = PresenceSettings {
             enabled: true,
             absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
             camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
         };
+        state.hide_app_icon = true;
         state.save_status_playback(&path).unwrap();
         let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
         assert_eq!(saved.presence, state.presence);
+        assert!(saved.hide_app_icon);
 
         state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
         assert!(state.save_status_playback(&path).is_err());

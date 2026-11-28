@@ -13,6 +13,7 @@ use super::{
     status_view_layout::{SCREEN_PADDING, side_area_width},
 };
 use crate::dashboard::status_theme::StatusLayout;
+use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
     ImportedWallpaper, PlaylistChoice, StatusPicker, StatusPickerEvent, StatusPlaybackMode,
     StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper, plain_status_style,
@@ -379,13 +380,10 @@ impl StatusView {
         let carousel = self.carousel.read(cx);
         let active = self.wallpaper.shown;
         let presets = carousel.presets.clone();
-        let imports = carousel.state.imports.clone();
-        let settings = carousel.state.settings.clone();
+        let state = carousel.state.clone();
         let presence = self.settings.presence.clone();
         let picker = cx.new(|cx| {
-            StatusPicker::new_status_picker(
-                active, presets, imports, settings, presence, window, cx,
-            )
+            StatusPicker::new_status_picker(active, presets, state, presence, window, cx)
         });
         let subscription = cx.subscribe_in(&picker, window, Self::handle_picker_event);
         self.picker = Some(PickerSession {
@@ -478,6 +476,20 @@ impl StatusView {
                     self.settings.presence.update(cx, |presence, cx| {
                         presence.apply_presence_settings(settings.clone(), cx)
                     });
+                }
+                result
+            }
+            StatusPickerEvent::SaveAppIcon { hidden } => {
+                let hidden = *hidden;
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.hide_app_icon = hidden;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_ok() {
+                    set_app_icon_hidden(hidden, window, cx);
+                } else {
+                    picker.update(cx, |picker, cx| picker.show_app_icon_hidden(!hidden, cx));
                 }
                 result
             }
