@@ -19,6 +19,9 @@ from status_display_bench import NestedSession, start_app, start_nested_session
 WIDTH = 1920
 HEIGHT = 1080
 RELOAD_ERROR = "could not reload configuration"
+# Wallpaper settings content below the tabs. Small button text needs a cropped,
+# enlarged, inverted copy for OCR.
+PICKER_REGION = (345, 106, 1230, 500)
 
 
 def build_qa_input(output: Path) -> None:
@@ -42,7 +45,9 @@ def send_qa_input(helper: Path, session: NestedSession, *arguments: str) -> None
     )
 
 
-def read_qa_frame(session: NestedSession, screenshot: Path) -> list[dict[str, str]]:
+def read_qa_frame(
+    session: NestedSession, screenshot: Path, region: tuple[int, int, int, int] | None = None,
+) -> list[dict[str, str]]:
     screenshot.unlink(missing_ok=True)
     subprocess.run(
         ["spectacle", "-b", "-n", "-f", "-o", str(screenshot)],
@@ -52,13 +57,36 @@ def read_qa_frame(session: NestedSession, screenshot: Path) -> list[dict[str, st
         stderr=subprocess.DEVNULL,
         timeout=10,
     )
-    words = subprocess.check_output(
-        ["tesseract", str(screenshot), "stdout", "--psm", "11", "tsv"],
-        text=True,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-    )
-    return [word for word in csv.DictReader(words.splitlines(), delimiter="\t") if word["text"]]
+    source = screenshot
+    if region:
+        left, top, width, height = region
+        source = screenshot.with_suffix(".ocr.png")
+        subprocess.run(
+            [
+                "magick", str(screenshot), "-crop", f"{width}x{height}+{left}+{top}", "+repage",
+                "-colorspace", "Gray", "-negate", "-resize", "200%", str(source),
+            ],
+            check=True,
+            timeout=10,
+        )
+    try:
+        words = subprocess.check_output(
+            ["tesseract", str(source), "stdout", "--psm", "11", "tsv"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    finally:
+        if region:
+            source.unlink(missing_ok=True)
+    found = [word for word in csv.DictReader(words.splitlines(), delimiter="\t") if word["text"]]
+    if region:
+        for word in found:
+            for key, offset in (("left", region[0]), ("top", region[1])):
+                word[key] = str(offset + int(word[key]) // 2)
+            for key in ("width", "height"):
+                word[key] = str(int(word[key]) // 2)
+    return found
 
 
 def wait_for_qa_frame(
@@ -66,10 +94,11 @@ def wait_for_qa_frame(
     screenshot: Path,
     *expected: str,
     absent: str = "",
+    region: tuple[int, int, int, int] | None = None,
 ) -> list[dict[str, str]]:
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        words = read_qa_frame(session, screenshot)
+        words = read_qa_frame(session, screenshot, region)
         text = " ".join(word["text"].lower() for word in words)
         if all(phrase in text for phrase in expected) and (not absent or absent not in text):
             return words
@@ -159,50 +188,94 @@ def check_unavailable_idle_inhibition(
         running.stop()
 
 
+def open_sleep_tab(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    name: str, env: dict[str, str],
+) -> tuple[object, list[dict[str, str]]]:
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
+    wait_for_qa_frame(session, frames / f"{name}-startup.png", "updated display")
+    send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+    words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "wallpaper")
+    click_qa_word(helper, session, words, "Wallpaper")
+    words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "sleep")
+    click_qa_word(helper, session, words, "Sleep")
+    words = wait_for_qa_frame(
+        session, frames / f"{name}-off.png",
+        "use camera detection", "no one is around", absent="sleep after",
+    )
+    return running, words
+
+
+def wait_for_qa_state(state: Path, text: str, failure: str) -> None:
+    deadline = time.monotonic() + 5
+    while text not in state.read_text(encoding="utf-8"):
+        if time.monotonic() > deadline:
+            raise RuntimeError(failure)
+        time.sleep(0.1)
+
+
 def check_sleep_without_camera(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
     state = home / "server-status-display" / "status-display-state.toml"
-    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    running, words = open_sleep_tab(binary, session, helper, home, frames, "sleep", {})
     try:
-        wait_for_qa_frame(session, frames / "sleep-startup.png", "updated display")
-        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        words = wait_for_qa_frame(session, frames / "sleep-toolbar.png", "wallpaper")
-        click_qa_word(helper, session, words, "Wallpaper")
-        words = wait_for_qa_frame(session, frames / "sleep-picker.png", "sleep")
-        click_qa_word(helper, session, words, "Sleep")
-        words = wait_for_qa_frame(
-            session, frames / "sleep-off.png",
-            "use camera detection", "no one is around", absent="sleep after",
-        )
         if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
             raise RuntimeError("Sleep was on before the user turned it on")
         click_camera_detection_switch(helper, session, words)
-        words = wait_for_qa_frame(
-            session, frames / "sleep-no-camera.png", "sleep after", "no camera found",
+        wait_for_qa_frame(
+            session, frames / "sleep-no-camera.png", "sleep after", "minutes", "no camera found",
         )
-        if "enabled = true" not in state.read_text(encoding="utf-8"):
-            raise RuntimeError("The camera detection choice was not saved")
+        wait_for_qa_state(state, "enabled = true", "The camera detection choice was not saved")
         if running.process.poll() is not None:
             raise RuntimeError("The app stopped without a camera")
-        chip = next(word for word in words if word["text"].startswith("30"))
-        send_qa_input(
-            helper, session, "click",
-            str(int(chip["left"]) + int(chip["width"]) // 2),
-            str(int(chip["top"]) + int(chip["height"]) // 2),
-        )
-        deadline = time.monotonic() + 5
-        while "absence_timeout_seconds = 1800" not in state.read_text(encoding="utf-8"):
-            if time.monotonic() > deadline:
-                raise RuntimeError("The sleep time choice was not saved")
-            time.sleep(0.1)
         click_camera_detection_switch(helper, session, words)
         wait_for_qa_frame(
             session, frames / "sleep-turned-off.png", "use camera detection",
             absent="sleep after",
         )
-        if "enabled = false" not in state.read_text(encoding="utf-8"):
-            raise RuntimeError("Turning off camera detection was not saved")
+        wait_for_qa_state(state, "enabled = false", "Turning off camera detection was not saved")
+    finally:
+        running.stop()
+
+
+def check_sleep_camera_choice(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    state = home / "server-status-display" / "status-display-state.toml"
+    running, words = open_sleep_tab(
+        binary, session, helper, home, frames, "camera",
+        {"STATUS_DISPLAY_CAMERA_FIXTURE": "Integrated Camera,USB Webcam"},
+    )
+    try:
+        click_camera_detection_switch(helper, session, words)
+        words = wait_for_qa_frame(
+            session, frames / "camera-on.png", "integrated camera", "usb webcam", "sleep after",
+            region=PICKER_REGION,
+        )
+        click_qa_word(helper, session, words, "USB")
+        wait_for_qa_state(state, 'camera = "fixture-camera-2"', "The camera choice was not saved")
+        # The plus button ends the 96-pixel Minutes field, level with the Save button.
+        minutes = next(word for word in words if word["text"] == "Minutes")
+        save = next(word for word in words if word["text"] == "Save")
+        send_qa_input(
+            helper, session, "click",
+            str(int(minutes["left"]) + 96 - 23),
+            str(int(save["top"]) + int(save["height"]) // 2),
+        )
+        click_qa_word(helper, session, words, "Save")
+        wait_for_qa_state(
+            state, "absence_timeout_seconds = 360", "The typed sleep time was not saved",
+        )
+        words = wait_for_qa_frame(
+            session, frames / "camera-chosen.png", "usb webcam", region=PICKER_REGION,
+        )
+        minutes_value = next(
+            word for word in words
+            if int(word["top"]) > int(minutes["top"]) and abs(int(word["left"]) - int(minutes["left"])) < 30
+        )
+        if minutes_value["text"] != "6":
+            raise RuntimeError(f"The Minutes field shows {minutes_value['text']!r}, not 6")
     finally:
         running.stop()
 
@@ -227,7 +300,9 @@ def main() -> None:
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
             check_sleep_without_camera(binary, session, helper, home, frames)
-            print("PASS: Save camera detection and its sleep time, and report a missing camera.")
+            print("PASS: Save camera detection and report a missing camera.")
+            check_sleep_camera_choice(binary, session, helper, home, frames)
+            print("PASS: Save the chosen camera and a typed sleep time.")
         finally:
             session.stop()
 

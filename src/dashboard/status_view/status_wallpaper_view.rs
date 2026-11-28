@@ -471,12 +471,12 @@ impl StatusView {
             StatusPickerEvent::SavePresence { settings } => {
                 let result = self.carousel.update(cx, |carousel, _| {
                     let mut next = carousel.state.clone();
-                    next.presence = *settings;
+                    next.presence = settings.clone();
                     carousel.update_status_playback(next)
                 });
                 if result.is_ok() {
                     self.settings.presence.update(cx, |presence, cx| {
-                        presence.apply_presence_settings(*settings, cx)
+                        presence.apply_presence_settings(settings.clone(), cx)
                     });
                 }
                 result
