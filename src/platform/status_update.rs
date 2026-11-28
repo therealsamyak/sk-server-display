@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context as _, ensure};
 use sha2::{Digest as _, Sha256};
 
-use super::status_release::ReleaseUpdate;
+use super::{status_release::ReleaseUpdate, status_reload::status_launch_args};
 
 const WORKER_ARG: &str = "--status-update-worker";
 const STAGE_PREFIX: &str = ".server-status-update-";
@@ -25,8 +25,8 @@ const WORKER_BINARY: &str = "update-worker.exe";
 const WORKER_BINARY: &str = "update-worker";
 const BACKUP_BINARY: &str = "previous-build";
 const READY_MARKER: &str = "first-frame";
-const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
-const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
+pub(super) const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
+pub(super) const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
 
 /// A verified build and a worker staged beside the installed executable.
 pub(crate) struct PreparedAppUpdate {
@@ -69,7 +69,7 @@ impl PreparedAppUpdate {
         command
             .arg(WORKER_ARG)
             .arg(&self.executable)
-            .args(env::args_os().skip(1))
+            .args(status_launch_args())
             .stdin(Stdio::piped());
         #[cfg(windows)]
         {

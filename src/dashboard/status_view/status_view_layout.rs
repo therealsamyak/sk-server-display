@@ -1,13 +1,16 @@
 //! Dashboard layout and interactive overlays.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, Role,
-    Stateful, StyleRefinement, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
-    relative, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton,
+    Role, Stateful, StyleRefinement, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    px, relative, rgb,
 };
 use time::{OffsetDateTime, UtcOffset};
 
-use super::{FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview};
+use super::{
+    FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
+    status_slideshow_swipe::SWIPE_SLOP,
+};
 use crate::{
     dashboard::{
         status_format::{format_status_age, format_status_clock, format_status_date},
@@ -177,12 +180,15 @@ fn control_button_with_content(
         .text_color(theme.muted())
         .cursor_pointer()
         .hover(move |style| style.text_color(theme.text()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            if let ClickEvent::Mouse(event) = event
-                && (event.up.position.x - event.down.position.x).abs() >= px(12.)
-            {
-                return;
+            if let ClickEvent::Mouse(event) = event {
+                let movement = event.up.position - event.down.position;
+                if movement.x.abs().max(movement.y.abs()) >= SWIPE_SLOP {
+                    return;
+                }
             }
             on_click(event, window, cx);
         })

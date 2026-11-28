@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Stateful, Window, deferred, div,
-    prelude::*, relative,
+    Bounds, Context, Div, HoverListenerMode, MouseButton, Pixels, Role, Stateful, Window, deferred,
+    div, prelude::*, relative,
 };
 
 use super::{
@@ -135,6 +135,8 @@ impl StatusView {
                                 .rounded(s(6.))
                                 .bg(theme.panel())
                                 .hover(move |style| style.text_color(theme.text()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     cx.stop_propagation();
                                     view.next_display(&NextStatusDisplay, window, cx)
@@ -214,14 +216,11 @@ impl StatusView {
     fn version_control(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Stateful<Div> {
         const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
         const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
-        let update = self.settings.release_check.read(cx).available_release();
-        let (label, accessible_label) = match update {
-            Some(update) => (
+        let version = self.settings.release_check.read(cx).known_release_version();
+        let (label, accessible_label) = match version {
+            Some(version) => (
                 UPDATE_LABEL,
-                format!(
-                    "Update to version {} is available. Installed {VERSION_LABEL}.",
-                    update.version
-                ),
+                format!("Update to version {version} is available. Installed {VERSION_LABEL}."),
             ),
             None => (
                 VERSION_LABEL,
@@ -238,7 +237,7 @@ impl StatusView {
         )
         .aria_label(accessible_label)
         .justify_center()
-        .when(update.is_some(), |button| {
+        .when(version.is_some(), |button| {
             button
                 .border_color(theme.info().opacity(0.65))
                 .text_color(theme.info())
@@ -285,9 +284,13 @@ impl StatusView {
             )
             .when(self.refresh_controls_hovered, |controls| {
                 controls.child(deferred(
-                    control_button(s, theme, "reload-app", RELOAD_LABEL, |_, _, cx| {
-                        cx.restart()
-                    })
+                    control_button(
+                        s,
+                        theme,
+                        "reload-app",
+                        RELOAD_LABEL,
+                        cx.listener(|view, _, _, cx| view.reload_app(cx)),
+                    )
                     .absolute()
                     .top(relative(1.))
                     .left_0()

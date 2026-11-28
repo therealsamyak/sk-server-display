@@ -148,7 +148,8 @@ impl StatusDisplayApp {
         }));
     }
 
-    fn update_status_view(
+    /// Apply a result to the current window, which may have moved displays.
+    pub(super) fn update_status_view(
         &self,
         cx: &mut Context<Self>,
         update: impl FnOnce(&mut StatusView, &mut gpui::Window, &mut Context<StatusView>),
@@ -156,7 +157,7 @@ impl StatusDisplayApp {
         if let Some(window) = self.window
             && let Err(error) = window.update(cx, update)
         {
-            log::debug!("status window closed during refresh: {error:#}");
+            log::debug!("could not update the status window: {error:#}");
         }
     }
 

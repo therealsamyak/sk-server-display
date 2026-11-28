@@ -5,6 +5,7 @@ mod display_windows;
 mod status_display;
 mod status_power;
 pub(crate) mod status_release;
+pub(crate) mod status_reload;
 pub(crate) mod status_update;
 
 pub(crate) use display_select::{DisplayChoice, choose_status_display, ordered_status_displays};

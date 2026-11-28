@@ -3,12 +3,13 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, RenderImage, Size, Subscription, Task, Window,
-    div, prelude::*,
+    AppContext as _, ClickEvent, Context, Entity, IntoElement, RenderImage, Size, Subscription,
+    Task, Window, div, prelude::*,
 };
 
 use super::{
     StatusView,
+    status_slideshow_swipe::SWIPE_SLOP,
     status_view_layout::{SCREEN_PADDING, side_area_width},
 };
 use crate::dashboard::status_theme::StatusLayout;
@@ -114,9 +115,17 @@ impl StatusView {
             .when(forward, |edge| edge.right_0())
             .when(!forward, |edge| edge.left_0())
             .w(layout.scale(SCREEN_PADDING + column_width))
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 if view.swipe_consumed || view.swipe_in_motion() {
                     return;
+                }
+                if let ClickEvent::Mouse(event) = event {
+                    let distance = event.up.position - event.down.position;
+                    if f32::from(distance.x).abs().max(f32::from(distance.y).abs())
+                        >= f32::from(SWIPE_SLOP)
+                    {
+                        return;
+                    }
                 }
                 view.carousel
                     .update(cx, |carousel, _| carousel.step_slideshow(forward));

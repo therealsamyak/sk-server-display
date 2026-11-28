@@ -21,7 +21,8 @@ use crate::{
     wallpaper::WallpaperId,
 };
 
-const SWIPE_SLOP: Pixels = px(12.);
+/// Pointer movement required to classify a press as a swipe.
+pub(super) const SWIPE_SLOP: Pixels = px(12.);
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
 
 /// A pending drag or a slide moving horizontally.
@@ -53,12 +54,13 @@ impl StatusView {
         div()
             .absolute()
             .inset_0()
-            .capture_any_mouse_down(cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                if event.button == MouseButton::Left {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, cx| {
                     view.begin_swipe(event.position, cx);
                     view.pointer_pressed = true;
-                }
-            }))
+                }),
+            )
             .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, window, cx| {
                 if event.button == MouseButton::Left {
                     view.finish_slideshow_press(window, cx);
@@ -182,6 +184,7 @@ impl StatusView {
             }
             if vertical >= horizontal {
                 self.swipe = None;
+                self.swipe_consumed = true;
                 return;
             }
         }

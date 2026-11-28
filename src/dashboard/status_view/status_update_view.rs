@@ -1,15 +1,15 @@
 //! Check for a GitHub release and present its result in the dashboard.
 
-use std::process::ChildStdin;
+use std::{process::ChildStdin, time::Instant};
 
-use gpui::{
-    AppContext as _, Context, Div, Entity, FontWeight, Global, Window, div, prelude::*, px,
-};
+use gpui::{App, AppContext as _, Context, Div, Entity, FontWeight, div, prelude::*, px};
 
 use crate::{
+    dashboard::StatusExitSignal,
     platform::{
         status_release::{ReleaseCheck, ReleaseUpdate},
-        status_update::prepare_app_update,
+        status_reload::{commit_app_reload, start_app_reload},
+        status_update::{PreparedAppUpdate, prepare_app_update},
     },
     status_fonts::STATUS_SANS_FONT_FAMILY,
     wallpaper::plain_status_style,
@@ -19,26 +19,43 @@ use super::{
     Scale, StatusReleaseCheck, StatusTheme, StatusView, status_view_layout::control_button,
 };
 
-// The exit signal stays open until the application has shut down.
-struct UpdateExitSignal(#[allow(dead_code)] ChildStdin);
+enum StatusProcessLaunch {
+    Reload,
+    Install(ReleaseUpdate),
+}
 
-impl Global for UpdateExitSignal {}
+enum PreparedStatusProcess {
+    Reload(ChildStdin),
+    Install(PreparedAppUpdate),
+}
 
 /// Available update, progress, or result to show in the dashboard.
 pub(super) enum StatusUpdateDialog {
     Available(ReleaseUpdate),
     Downloading,
+    Reloading,
     Notice {
         title: &'static str,
         detail: Option<String>,
     },
 }
 
+impl StatusUpdateDialog {
+    /// Show relaunch progress if a display change opens another status window.
+    pub(super) fn relaunch_progress(cx: &App) -> Option<Self> {
+        match cx.try_global::<StatusExitSignal>() {
+            Some(StatusExitSignal::Preparing { installing: true }) => Some(Self::Downloading),
+            Some(StatusExitSignal::Preparing { installing: false }) => Some(Self::Reloading),
+            _ => None,
+        }
+    }
+}
+
 impl StatusView {
     /// Open the cached update, or show the result of a manual check.
     pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         let check = &self.settings.release_check;
-        if let Some(update) = check.read(cx).available_release() {
+        if let Some(update) = check.read(cx).fresh_release(Instant::now()) {
             self.update_dialog = Some(StatusUpdateDialog::Available(update.clone()));
             cx.notify();
         } else {
@@ -54,7 +71,7 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) {
         if self.show_release_result
-            && let StatusReleaseCheck::Finished(result) = check.read(cx)
+            && let Some(result) = check.read(cx).release_check_result()
         {
             self.show_release_result = false;
             self.update_dialog = Some(match result {
@@ -79,36 +96,117 @@ impl StatusView {
     }
 
     pub(super) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.update_dialog, Some(StatusUpdateDialog::Downloading)) {
+        if !matches!(
+            self.update_dialog,
+            Some(StatusUpdateDialog::Downloading | StatusUpdateDialog::Reloading)
+        ) {
             self.update_dialog = None;
             cx.notify();
         }
     }
 
-    fn install_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(StatusUpdateDialog::Available(update)) = self.update_dialog.take() else {
+    /// Relaunch while keeping the current app open if the new process cannot start.
+    pub(super) fn reload_app(&mut self, cx: &mut Context<Self>) {
+        if self.update_dialog.is_none() {
+            self.launch_status_process(StatusProcessLaunch::Reload, cx);
+        }
+    }
+
+    fn install_release(&mut self, cx: &mut Context<Self>) {
+        if let Some(StatusUpdateDialog::Available(update)) = &self.update_dialog {
+            let current = self
+                .settings
+                .release_check
+                .read(cx)
+                .fresh_release(Instant::now());
+            if current.is_some_and(|candidate| {
+                candidate.version == update.version
+                    && candidate.sha256 == update.sha256
+                    && candidate.size == update.size
+            }) {
+                self.launch_status_process(StatusProcessLaunch::Install(update.clone()), cx);
+            } else {
+                self.update_dialog = None;
+                self.check_for_updates(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn launch_status_process(&mut self, launch: StatusProcessLaunch, cx: &mut Context<Self>) {
+        if cx.has_global::<StatusExitSignal>() {
             return;
+        }
+        cx.set_global(StatusExitSignal::Preparing {
+            installing: matches!(&launch, StatusProcessLaunch::Install(_)),
+        });
+        let (dialog, failure_title) = match &launch {
+            StatusProcessLaunch::Reload => {
+                (StatusUpdateDialog::Reloading, "Could not reload the app")
+            }
+            StatusProcessLaunch::Install(_) => {
+                self.settings.release_check.update(cx, |check, cx| {
+                    check.invalidate_release_metadata();
+                    cx.notify();
+                });
+                (
+                    StatusUpdateDialog::Downloading,
+                    "Could not install the update",
+                )
+            }
         };
-        self.update_dialog = Some(StatusUpdateDialog::Downloading);
+        self.show_release_result = false;
+        self.update_dialog = Some(dialog);
         cx.notify();
-        let transfer = cx.background_spawn(async move { prepare_app_update(&update) });
-        cx.spawn_in(window, async move |view, cx| {
-            let prepared = transfer.await;
-            let _ = view.update_in(cx, |view, _, cx| {
-                match prepared.and_then(|update| update.start_update_worker()) {
+        let process = cx.background_spawn(async move {
+            match launch {
+                StatusProcessLaunch::Reload => {
+                    start_app_reload().map(PreparedStatusProcess::Reload)
+                }
+                StatusProcessLaunch::Install(update) => {
+                    prepare_app_update(&update).map(PreparedStatusProcess::Install)
+                }
+            }
+        });
+        let controller = self.controller.clone();
+        cx.spawn(async move |_, cx| {
+            let process = process.await;
+            if cx.try_read_global(|state: &StatusExitSignal, _| {
+                matches!(state, StatusExitSignal::Preparing { .. })
+            }) != Some(true)
+            {
+                return;
+            }
+            let committed = cx.update(|cx| {
+                match process.and_then(|process| match process {
+                    PreparedStatusProcess::Reload(signal) => commit_app_reload(signal),
+                    PreparedStatusProcess::Install(update) => update.start_update_worker(),
+                }) {
                     Ok(signal) => {
-                        cx.set_global(UpdateExitSignal(signal));
+                        cx.set_global(StatusExitSignal::Committed { _signal: signal });
                         cx.quit();
+                        Ok(())
                     }
                     Err(error) => {
-                        view.update_dialog = Some(StatusUpdateDialog::Notice {
-                            title: "Could not install the update",
-                            detail: Some(format!("{error:#}")),
-                        });
-                        cx.notify();
+                        cx.remove_global::<StatusExitSignal>();
+                        Err(error)
                     }
                 }
             });
+            if let Err(error) = committed {
+                log::warn!("{failure_title}: {error:#}");
+                if let Err(error) = controller.update(cx, |controller, cx| {
+                    controller.update_status_view(cx, |view, _, cx| {
+                        view.update_dialog = Some(StatusUpdateDialog::Notice {
+                            title: failure_title,
+                            detail: Some(format!("{error:#}")),
+                        });
+                        cx.notify();
+                    });
+                }) {
+                    log::debug!("status display closed during relaunch: {error}");
+                }
+            }
         })
         .detach();
     }
@@ -127,6 +225,7 @@ impl StatusView {
                 Some("Cancel"),
             ),
             StatusUpdateDialog::Downloading => ("Downloading update…".into(), None, None),
+            StatusUpdateDialog::Reloading => ("Reloading app…".into(), None, None),
             StatusUpdateDialog::Notice { title, detail } => {
                 ((*title).into(), detail.clone(), Some("OK"))
             }
@@ -191,9 +290,7 @@ impl StatusView {
                                             theme,
                                             "install-update",
                                             "Update and restart",
-                                            cx.listener(|view, _, window, cx| {
-                                                view.install_release(window, cx)
-                                            }),
+                                            cx.listener(|view, _, _, cx| view.install_release(cx)),
                                         )
                                         .h(px(44.))
                                         .border_color(theme.info().opacity(0.65))

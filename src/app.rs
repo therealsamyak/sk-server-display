@@ -4,7 +4,10 @@ use std::path::PathBuf;
 
 use crate::{
     metrics::{StatusConfigFile, default_status_config_path, status_state_path},
-    platform::DisplaySelector,
+    platform::{
+        DisplaySelector,
+        status_reload::{await_reload_commit, reject_reload_profile, status_startup_args},
+    },
     profile::{export_profile, import_profile},
     wallpaper::find_style_wallpapers,
     wallpaper::{StatusCarousel, StatusPlayback},
@@ -14,7 +17,7 @@ use gpui::{App, AppContext as _, Application, Entity, Global};
 use time::UtcOffset;
 
 use crate::{
-    dashboard::{StatusDisplayApp, StatusWindowSettings, bind_status_keys},
+    dashboard::{StatusDisplayApp, StatusWindowSettings, bind_status_keys, quit_status_display},
     metrics::StatusBoard,
 };
 
@@ -62,7 +65,8 @@ pub(super) fn run_status_display() {
     // Read the local offset before GPUI starts threads. The `time` crate
     // refuses this lookup in a multithreaded process on Unix.
     let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
-    let args = StatusDisplayArgs::parse();
+    let (reloading, args) = status_startup_args();
+    let args = StatusDisplayArgs::parse_from(args);
     env_logger_init();
 
     if args.export_profile.is_some() || args.import_profile.is_some() {
@@ -77,18 +81,22 @@ pub(super) fn run_status_display() {
     let mut config_file = StatusConfigFile::new(args.config);
     let (config, feeds) = match config_file.load_status_feed_config() {
         Ok(loaded) => loaded,
-        Err(error) => {
-            log::error!("{error:#}");
-            std::process::exit(2);
-        }
+        Err(error) => abort_status_profile(reloading, &error),
     };
     let playback = match StatusPlayback::load_status_playback(state_path.as_deref()) {
         Ok(playback) => playback,
-        Err(error) => {
-            log::error!("{error:#}");
-            std::process::exit(2);
-        }
+        Err(error) => abort_status_profile(reloading, &error),
     };
+    if reloading {
+        match await_reload_commit() {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log::error!("could not finish reloading the status display: {error:#}");
+                std::process::exit(1);
+            }
+        }
+    }
     let wallpapers = config
         .preset_wallpapers
         .as_deref()
@@ -104,14 +112,13 @@ pub(super) fn run_status_display() {
     // No AccessKit adapter, as in Zed by default: a screen reader cannot
     // read the status display. The adapter adds a platform accessibility
     // connection to each window, and a wall display has no use for it.
-    let application = Application::new_inaccessible(gpui_platform::current_platform(false))
-        .with_restart_arguments(std::env::args_os().skip(1).collect());
+    let application = Application::new_inaccessible(gpui_platform::current_platform(false));
     application.run(move |cx: &mut App| {
         crate::status_fonts::load_status_fonts(cx);
         bind_status_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                quit_status_display(cx);
             }
         })
         .detach();
@@ -120,6 +127,14 @@ pub(super) fn run_status_display() {
         let app = StatusDisplayApp::start_status_display(board, carousel, config, settings, cx);
         cx.set_global(StatusDisplayRoot(app));
     });
+}
+
+fn abort_status_profile(reloading: bool, error: &anyhow::Error) -> ! {
+    log::error!("{error:#}");
+    if reloading && let Err(report_error) = reject_reload_profile(error) {
+        log::debug!("could not report a reload profile error: {report_error:#}");
+    }
+    std::process::exit(2);
 }
 
 fn transfer_profile(args: &StatusDisplayArgs) -> anyhow::Result<()> {

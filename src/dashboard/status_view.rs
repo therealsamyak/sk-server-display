@@ -26,6 +26,7 @@ use crate::{
 };
 
 use super::{
+    quit_status_display,
     status_btop::{BtopWindowClosed, BtopWindowView},
     status_format::status_clock_text_valid_for,
     status_panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
@@ -203,7 +204,7 @@ impl StatusView {
             first_frame_requested: false,
             refresh_failed: false,
             show_release_result: false,
-            update_dialog: None,
+            update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             redraw: StatusRedrawTimer::default(),
             _subscriptions: subscriptions,
         };
@@ -362,7 +363,7 @@ impl StatusView {
     }
 
     fn quit(&mut self, _: &QuitStatusDisplay, _: &mut Window, cx: &mut Context<Self>) {
-        cx.quit();
+        quit_status_display(cx);
     }
 
     fn refresh(&mut self, _: &RefreshStatus, _: &mut Window, cx: &mut Context<Self>) {
@@ -432,6 +433,14 @@ impl Render for StatusView {
                 }
             });
         }
+        let modal = self.picker.is_some() || self.update_dialog.is_some();
+        let slideshow_taps =
+            !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
+        if !slideshow_taps {
+            self.swipe = None;
+            self.pointer_pressed = false;
+            self.swipe_consumed = false;
+        }
         self.finish_swipe(window, cx);
         self.update_wallpaper(window, cx);
         self.warm_slideshow(window, cx);
@@ -445,7 +454,6 @@ impl Render for StatusView {
 
         let style = self.wallpaper.style;
         let theme = StatusTheme(style.palette);
-        let modal = self.picker.is_some() || self.update_dialog.is_some();
         let toolbar_present = !modal || self.preview.is_some();
         if !toolbar_present {
             self.toolbar_hovered = false;
@@ -456,8 +464,6 @@ impl Render for StatusView {
         if !show_window_controls {
             self.refresh_controls_hovered = false;
         }
-        let slideshow_taps =
-            !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
         let root = div()
             .id("status-root")
             .when(self.picker.is_none() || self.preview.is_some(), |root| {
@@ -480,11 +486,11 @@ impl Render for StatusView {
                     .child(self.slideshow_side_hitbox(layout, true, cx))
             })
             .child(self.slideshow_pages(window, layout, now, cx))
-            .when(toolbar_present, |root| {
-                root.child(self.status_toolbar(s, theme, window, show_window_controls, cx))
-            })
             .when(slideshow_taps, |root| {
                 root.child(self.slideshow_drag_surface(cx))
+            })
+            .when(toolbar_present, |root| {
+                root.child(self.status_toolbar(s, theme, window, show_window_controls, cx))
             })
             .children(
                 self.btop
