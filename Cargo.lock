@@ -5085,6 +5085,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-kit",
  "rand 0.9.5",
+ "raw-window-handle",
  "rten",
  "rten-tensor",
  "semver",

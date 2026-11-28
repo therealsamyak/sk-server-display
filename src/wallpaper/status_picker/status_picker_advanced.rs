@@ -1,5 +1,8 @@
-//! Sleep page of the Wallpaper settings: a switch for camera detection and,
-//! while it is on, the camera and the time with no person before the display sleeps.
+//! Advanced page of the Wallpaper settings.
+//!
+//! Sleep: a switch for camera detection and, while it is on, the camera and
+//! the time with no person before the display sleeps. App icon: a switch that
+//! hides the Dock icon or taskbar button, where the platform supports it.
 
 use std::num::NonZeroU32;
 
@@ -13,8 +16,8 @@ use super::{
     PICKER_TEXT, StatusPicker, StatusPickerEvent, button, selected_tone, validation_notice,
 };
 use crate::platform::{
-    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
-    PresenceSettings,
+    AppIconText, HIDE_APP_ICON_TEXT, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS,
+    PresenceCameraChoice, PresenceSettings,
 };
 
 const SECONDS_PER_MINUTE: u32 = 60;
@@ -85,7 +88,7 @@ fn presence_camera_selected(saved: Option<&str>, index: usize, id: &str) -> bool
 
 impl StatusPicker {
     /// Shows the saved sleep time and lists the cameras again.
-    pub(super) fn open_sleep_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn open_advanced_page(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.presence_validation = None;
         self.reset_presence_timeout(window, cx);
         self.presence
@@ -154,22 +157,18 @@ impl StatusPicker {
         self.show_presence_timeout(absence_timeout_seconds, window, cx);
     }
 
-    /// Camera detection switch, description, camera, and sleep time.
-    pub(super) fn sleep_page(&self, cx: &mut Context<Self>) -> Div {
+    /// Advanced page: Sleep, and the app icon switch where the platform supports it.
+    pub(super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.sleep_page_content(cx))
+            .child(self.advanced_page_content(cx))
     }
 
-    fn sleep_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let presence = self.presence.read(cx);
-        let settings = presence.presence_settings().clone();
-        let cameras = presence.presence_cameras().to_vec();
-        let notice = presence.presence_notice_text();
+    fn advanced_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
-            .id("sleep-page")
+            .id("advanced-page")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -178,90 +177,78 @@ impl StatusPicker {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_5()
+                    .gap_6()
                     .w_full()
                     .max_w(px(SLEEP_SETTINGS_WIDTH))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Use camera detection"),
-                                    )
-                                    .child(self.camera_detection_switch(settings.enabled, cx)),
-                            )
-                            .child(div().text_color(rgb(PICKER_MUTED)).child(
-                                "Use the camera to sleep automatically when no one is around.",
-                            )),
-                    )
-                    .when(settings.enabled, |page| {
-                        page.when(!cameras.is_empty(), |page| {
-                            page.child(self.camera_choices(&settings, &cameras, cx))
-                        })
-                        .child(self.sleep_after_fields(cx))
-                        .children(notice.map(|notice| {
-                            div()
-                                .id("sleep-notice")
-                                .text_color(rgb(PICKER_ERROR))
-                                .child(notice)
-                        }))
-                        .child(model_license_line())
-                    }),
+                    .child(self.sleep_section(cx))
+                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
             )
     }
 
-    fn camera_detection_switch(&self, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2.;
-        div()
-            .id("camera-detection-switch")
-            .role(Role::Switch)
-            .aria_label("Use camera detection")
-            .aria_toggled(if enabled {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
-            .flex_none()
-            .relative()
-            .w(px(SWITCH_WIDTH))
-            .h(px(SWITCH_HEIGHT))
-            .rounded_full()
-            .border_1()
-            .border_color(rgb(if enabled { PICKER_FOCUS } else { PICKER_BORDER }))
-            .bg(rgb(if enabled {
-                PICKER_FOCUS
-            } else {
-                PICKER_SURFACE
-            }))
-            .cursor_pointer()
-            .focusable()
-            .tab_stop(true)
-            .focus_visible(|style| style.border_color(rgb(PICKER_TEXT)))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(inset - 1.))
-                    .left(px(if enabled {
-                        SWITCH_WIDTH - SWITCH_KNOB - inset - 1.
-                    } else {
-                        inset - 1.
+    /// Camera detection switch, description, camera, and sleep time.
+    fn sleep_section(&self, cx: &mut Context<Self>) -> Div {
+        let presence = self.presence.read(cx);
+        let settings = presence.presence_settings().clone();
+        let cameras = presence.presence_cameras().to_vec();
+        let notice = presence.presence_notice_text();
+        settings_section("Sleep")
+            .child(settings_switch_row(
+                "Use camera detection",
+                "Use the camera to sleep automatically when no one is around.",
+                settings_switch(
+                    "camera-detection-switch",
+                    "Use camera detection",
+                    settings.enabled,
+                )
+                .on_click(cx.listener(|picker, _, window, cx| {
+                    picker.toggle_camera_detection(window, cx);
+                })),
+            ))
+            .when(settings.enabled, |section| {
+                section
+                    .when(!cameras.is_empty(), |section| {
+                        section.child(self.camera_choices(&settings, &cameras, cx))
+                    })
+                    .child(self.sleep_after_fields(cx))
+                    .children(notice.map(|notice| {
+                        div()
+                            .id("sleep-notice")
+                            .text_color(rgb(PICKER_ERROR))
+                            .child(notice)
                     }))
-                    .size(px(SWITCH_KNOB))
-                    .rounded_full()
-                    .bg(rgb(PICKER_TEXT)),
-            )
-            .on_click(cx.listener(|picker, _, window, cx| {
-                picker.toggle_camera_detection(window, cx);
-            }))
+                    .child(model_license_line())
+            })
+    }
+
+    /// Hide Dock icon on macOS, or hide taskbar button on Windows.
+    fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
+        let AppIconText {
+            title,
+            label,
+            description,
+        } = text;
+        let hidden = self.app_icon_hidden;
+        settings_section(title)
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_5()
+            .child(settings_switch_row(
+                label,
+                description,
+                settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
+                    move |picker, _, _, cx| {
+                        picker.app_icon_hidden = !hidden;
+                        cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
+                        cx.notify();
+                    },
+                )),
+            ))
+    }
+
+    /// Shows the saved app icon choice after a failed save.
+    pub fn show_app_icon_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.app_icon_hidden = hidden;
+        cx.notify();
     }
 
     fn camera_choices(
@@ -340,6 +327,73 @@ impl StatusPicker {
             )
             .children(self.presence_validation.map(validation_notice))
     }
+}
+
+/// Titled group of settings on the Advanced page.
+fn settings_section(title: &'static str) -> Div {
+    div().flex().flex_col().gap_4().child(
+        div()
+            .text_size(px(18.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title),
+    )
+}
+
+/// Setting label with its switch on the right and a one-line description below.
+fn settings_switch_row(
+    label: &'static str,
+    description: &'static str,
+    switch: Stateful<Div>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(switch),
+        )
+        .child(div().text_color(rgb(PICKER_MUTED)).child(description))
+}
+
+/// On/off switch. Add the click handler at the call site.
+fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2.;
+    div()
+        .id(id)
+        .role(Role::Switch)
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex_none()
+        .relative()
+        .w(px(SWITCH_WIDTH))
+        .h(px(SWITCH_HEIGHT))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if on { PICKER_FOCUS } else { PICKER_BORDER }))
+        .bg(rgb(if on { PICKER_FOCUS } else { PICKER_SURFACE }))
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|style| style.border_color(rgb(PICKER_TEXT)))
+        .child(
+            div()
+                .absolute()
+                .top(px(inset - 1.))
+                .left(px(if on {
+                    SWITCH_WIDTH - SWITCH_KNOB - inset - 1.
+                } else {
+                    inset - 1.
+                }))
+                .size(px(SWITCH_KNOB))
+                .rounded_full()
+                .bg(rgb(PICKER_TEXT)),
+        )
 }
 
 /// Credit line for the bundled person detector, with a link to its license.

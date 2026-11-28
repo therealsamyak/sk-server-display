@@ -1,8 +1,8 @@
 //! Wallpaper gallery and slideshow editor.
 
+mod status_picker_advanced;
 mod status_picker_import;
 mod status_picker_input;
-mod status_picker_presence;
 
 use std::{
     collections::HashMap,
@@ -24,7 +24,7 @@ use crate::{
     wallpaper::status_import::{ImportedWallpaper, WallpaperId},
     wallpaper::status_playlist::{
         ALL_SLIDESHOW_NAME, DEFAULT_SLIDESHOW_INTERVAL, PlaylistChoice, PlaylistSettings,
-        StatusPlaylist, preset_slideshow_styles,
+        StatusPlayback, StatusPlaylist, preset_slideshow_styles,
     },
     wallpaper::status_style::{ALL_STATUS_STYLES, StatusStyleName, status_style_by_name},
     wallpaper::status_wallpaper::load_status_wallpaper,
@@ -74,6 +74,8 @@ pub enum StatusPickerEvent {
     },
     /// Persist and apply the camera sleep settings.
     SavePresence { settings: PresenceSettings },
+    /// Persist and apply the hide app icon choice.
+    SaveAppIcon { hidden: bool },
     /// Close the picker.
     Cancel,
 }
@@ -85,7 +87,7 @@ enum PickerPage {
     Import,
     Slideshows,
     AddStyles,
-    Sleep,
+    Advanced,
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +126,8 @@ pub struct StatusPicker {
     presence: Entity<StatusPresence>,
     presence_timeout: [Entity<PickerInput>; 2],
     presence_validation: Option<&'static str>,
+    /// Hide the Dock icon or taskbar button.
+    app_icon_hidden: bool,
     list_scroll: ScrollHandle,
     gallery_scroll: ScrollHandle,
     gallery_press: Option<(Pixels, Pixels)>,
@@ -140,12 +144,17 @@ impl StatusPicker {
     pub fn new_status_picker(
         active: WallpaperId,
         presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-        imports: Vec<ImportedWallpaper>,
-        settings: PlaylistSettings,
+        state: StatusPlayback,
         presence: Entity<StatusPresence>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let StatusPlayback {
+            hide_app_icon: app_icon_hidden,
+            settings,
+            imports,
+            ..
+        } = state;
         let focus = cx.focus_handle();
         let presence_changes = cx.observe(&presence, |_, _, cx| cx.notify());
         focus.focus(window, cx);
@@ -169,9 +178,10 @@ impl StatusPicker {
             interval: INTERVAL_FIELDS
                 .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
             presence,
-            presence_timeout: status_picker_presence::PRESENCE_TIMEOUT_FIELDS
+            presence_timeout: status_picker_advanced::PRESENCE_TIMEOUT_FIELDS
                 .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
             presence_validation: None,
+            app_icon_hidden,
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             gallery_press: None,
@@ -311,8 +321,8 @@ impl StatusPicker {
         self.import = None;
         self.name_form = None;
         self.validation = None;
-        if page == PickerPage::Sleep {
-            self.open_sleep_page(window, cx);
+        if page == PickerPage::Advanced {
+            self.open_advanced_page(window, cx);
         }
         self.focus_status_picker(window, cx);
         cx.notify();
@@ -468,7 +478,7 @@ impl StatusPicker {
                 };
                 &mut playlist.styles
             }
-            PickerPage::Slideshows | PickerPage::Import | PickerPage::Sleep => return,
+            PickerPage::Slideshows | PickerPage::Import | PickerPage::Advanced => return,
         };
         if let Some(index) = styles.iter().position(|entry| *entry == style) {
             styles.remove(index);
@@ -1385,13 +1395,17 @@ impl Render for StatusPicker {
                                         )
                                         .child(
                                             button(
-                                                "sleep-tab",
-                                                "Sleep",
-                                                selected_tone(self.page == PickerPage::Sleep),
+                                                "advanced-tab",
+                                                "Advanced",
+                                                selected_tone(self.page == PickerPage::Advanced),
                                             )
                                             .on_click(
                                                 cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(PickerPage::Sleep, window, cx);
+                                                    picker.set_page(
+                                                        PickerPage::Advanced,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }),
                                             ),
                                         ),
@@ -1448,7 +1462,7 @@ impl Render for StatusPicker {
                         }
                         PickerPage::Import => self.import_editor(cx),
                         PickerPage::Slideshows => self.slideshows(compact, cx),
-                        PickerPage::Sleep => self.sleep_page(cx),
+                        PickerPage::Advanced => self.advanced_page(cx),
                     }),
             )
     }

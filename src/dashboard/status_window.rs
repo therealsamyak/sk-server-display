@@ -19,7 +19,7 @@ use super::quit_status_display;
 
 #[cfg(target_os = "linux")]
 use crate::platform::status_wayland::{WaylandOutputLayout, WaylandOutputWatch};
-use crate::platform::{DisplaySelector, StatusPower, StatusPresence};
+use crate::platform::{DisplaySelector, StatusPower, StatusPresence, set_app_icon_hidden};
 
 use crate::{
     dashboard::{
@@ -587,7 +587,12 @@ impl StatusDisplayApp {
         let release_check = self.release_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
+        let hide_app_icon = carousel.read(cx).state.hide_app_icon;
         cx.open_window(options, move |window, cx| {
+            if hide_app_icon {
+                // The taskbar adds its button after the window shows, so wait one frame.
+                window.on_next_frame(|window, cx| set_app_icon_hidden(true, window, cx));
+            }
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
                     view.update_display_label(&label, cx);
