@@ -5,10 +5,7 @@ use std::num::NonZeroU32;
 
 use gpui::{App, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px, rgb};
 
-use super::{
-    ButtonTone, PICKER_BORDER, PICKER_MUTED, PICKER_SURFACE, StatusPicker, StatusPickerEvent,
-    button, validation_notice,
-};
+use super::{ButtonTone, PICKER_MUTED, StatusPicker, StatusPickerEvent, button, validation_notice};
 use crate::platform::{
     MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
 };
@@ -106,7 +103,6 @@ impl StatusPicker {
         let presence = self.presence.read(cx);
         let enabled = presence.presence_settings().enabled;
         let status = presence.presence_status_text();
-        let muted = |text: &'static str| div().text_color(rgb(PICKER_MUTED)).child(text);
         div()
             .id("sleep-page")
             .flex_1()
@@ -119,50 +115,39 @@ impl StatusPicker {
                     .flex_col()
                     .gap_4()
                     .max_w(px(720.))
-                    .child(muted(
-                        "Use a camera to sleep this display when no person is in view. \
-                         The display wakes when a person returns. The computer stays awake.",
-                    ))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(PICKER_BORDER))
-                            .bg(rgb(PICKER_SURFACE))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Privacy"))
-                            .child(muted(
-                                "The camera stays off until you turn on sleep. \
-                                 A person detector built into the app checks frames on this \
-                                 device. Frames are never saved or uploaded. The camera light \
-                                 stays on while detection runs.",
-                            ))
-                            .child(muted(
-                                "Person detector: YOLOX-Nano by Megvii, Apache License 2.0.",
-                            )),
-                    )
-                    .child(
-                        button(
-                            "toggle-sleep",
-                            if enabled {
-                                "Turn off sleep"
-                            } else {
-                                "Turn on sleep"
-                            },
-                            if enabled {
-                                ButtonTone::Normal
-                            } else {
-                                ButtonTone::Primary
-                            },
-                        )
-                        .self_start()
-                        .aria_selected(enabled)
-                        .on_click(cx.listener(move |picker, _, _, cx| {
-                            picker.save_presence(!enabled, cx);
-                        })),
+                            .flex_wrap()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                button(
+                                    "toggle-sleep",
+                                    if enabled {
+                                        "Turn off sleep"
+                                    } else {
+                                        "Turn on sleep"
+                                    },
+                                    if enabled {
+                                        ButtonTone::Normal
+                                    } else {
+                                        ButtonTone::Primary
+                                    },
+                                )
+                                .aria_selected(enabled)
+                                .on_click(cx.listener(
+                                    move |picker, _, _, cx| {
+                                        picker.save_presence(!enabled, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .id("sleep-status")
+                                    .text_color(rgb(PICKER_MUTED))
+                                    .child(status),
+                            ),
                     )
                     .child(
                         div()
@@ -187,7 +172,7 @@ impl StatusPicker {
                                         },
                                     ))
                                     .child(
-                                        button("save-sleep-time", "Save time", ButtonTone::Normal)
+                                        button("save-sleep-time", "Save", ButtonTone::Normal)
                                             .on_click(cx.listener(move |picker, _, _, cx| {
                                                 picker.save_presence(enabled, cx);
                                             })),
@@ -197,14 +182,9 @@ impl StatusPicker {
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .border_t_1()
-                            .border_color(rgb(PICKER_BORDER))
-                            .pt_3()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Status"))
-                            .child(div().id("sleep-status").child(status)),
+                            .text_sm()
+                            .text_color(rgb(PICKER_MUTED))
+                            .child("Camera frames stay on this device."),
                     ),
             )
     }

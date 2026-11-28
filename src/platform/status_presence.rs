@@ -137,10 +137,7 @@ fn check_display_sleep_scope(display_count: usize) -> Result<(), String> {
     match display_count {
         1 => Ok(()),
         0 => Err("No display is connected.".into()),
-        count => Err(format!(
-            "This computer has {count} displays. Sleep can only turn off all \
-             displays together, so the dashboard stays on."
-        )),
+        count => Err(format!("Sleep needs one display. {count} are connected.")),
     }
 }
 
@@ -194,7 +191,6 @@ pub(crate) struct StatusPresence {
     phase: PresencePhase,
     tracker: Option<PresenceTracker>,
     person_in_view: bool,
-    camera_name: Option<String>,
     display_error: Option<String>,
     display_power: DisplayPowerQueue,
     session: Option<Task<()>>,
@@ -213,7 +209,6 @@ impl StatusPresence {
             phase: PresencePhase::Off,
             tracker: None,
             person_in_view: false,
-            camera_name: None,
             display_error: None,
             display_power: DisplayPowerQueue::default(),
             session: None,
@@ -249,30 +244,24 @@ impl StatusPresence {
     /// Status text for the Wallpaper settings.
     pub(crate) fn presence_status_text(&self) -> String {
         let status = match &self.phase {
-            PresencePhase::Off => "Off. The camera is not in use.".into(),
-            PresencePhase::Starting => "Starting the camera.".into(),
-            PresencePhase::WaitingForPermission => {
-                "Waiting for camera permission. Answer the system prompt.".into()
-            }
+            PresencePhase::Off => "Off".into(),
+            PresencePhase::Starting => "Starting camera".into(),
+            PresencePhase::WaitingForPermission => "Waiting for camera permission".into(),
             PresencePhase::Unavailable(failure) => format!(
-                "{} The dashboard stays on. Retrying in {} seconds.",
+                "{} Retrying in {} s.",
                 failure.presence_failure_text(),
                 PRESENCE_RETRY_DELAY.as_secs()
             ),
             PresencePhase::Watching => {
-                let camera = self.camera_name.as_deref().unwrap_or("the camera");
                 match self
                     .tracker
                     .and_then(|tracker| tracker.sleeps_in(Instant::now()))
                 {
-                    None => format!("Display asleep. Watching {camera} for a person."),
-                    Some(_) if self.person_in_view => {
-                        format!("Person in view of {camera}. The display stays on.")
+                    None => "Display asleep".into(),
+                    Some(_) if self.person_in_view => "Person in view".into(),
+                    Some(remaining) => {
+                        format!("Sleeping in {}", presence_duration_text(remaining))
                     }
-                    Some(remaining) => format!(
-                        "No person in view of {camera}. The display sleeps in {}.",
-                        presence_duration_text(remaining)
-                    ),
                 }
             }
         };
@@ -355,7 +344,7 @@ impl StatusPresence {
             }
             PresenceSignal::CameraReady { name } => {
                 self.phase = PresencePhase::Watching;
-                self.camera_name = Some(name);
+                log::info!("camera sleep is watching {name}");
                 self.person_in_view = false;
                 self.tracker = Some(PresenceTracker::new_presence_tracker(
                     self.settings.absence_timeout(),
@@ -402,7 +391,6 @@ impl StatusPresence {
         self.person_in_view = false;
         if phase == PresencePhase::Off {
             self.session = None;
-            self.camera_name = None;
             self.display_error = None;
         }
         self.phase = phase;
@@ -476,10 +464,7 @@ impl StatusPresence {
             if on {
                 self.display_error = Some(format!("Could not wake the display: {error:#}."));
             } else {
-                self.display_error = Some(format!(
-                    "Could not sleep the display: {error:#}. The display stays on. The \
-                     app tries again after the next period with no person."
-                ));
+                self.display_error = Some(format!("Could not sleep the display: {error:#}."));
                 // The display did not sleep. Do not wait for a wake that has nothing to undo.
                 if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
                     tracker.cancel_sleep(Instant::now());
@@ -598,8 +583,7 @@ mod tests {
         assert_eq!(check_display_sleep_scope(1), Ok(()));
         assert!(check_display_sleep_scope(0).is_err());
         let limitation = check_display_sleep_scope(2).unwrap_err();
-        assert!(limitation.contains("2 displays"), "{limitation}");
-        assert!(limitation.contains("stays on"), "{limitation}");
+        assert_eq!(limitation, "Sleep needs one display. 2 are connected.");
     }
 
     #[test]
