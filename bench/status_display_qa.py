@@ -90,17 +90,17 @@ def click_qa_word(
     send_qa_input(helper, session, "click", str(x), str(y))
 
 
-def click_sleep_toggle(
+def click_camera_detection_switch(
     helper: Path, session: NestedSession, words: list[dict[str, str]],
 ) -> None:
-    # OCR misreads the light toggle button. Click it above the "Sleep after" heading.
-    for index, word in enumerate(words[:-1]):
-        if [entry["text"] for entry in words[index:index + 2]] == ["Sleep", "after"]:
-            x = int(word["left"]) + 60
-            y = int(word["top"]) + int(word["height"]) // 2 - 48
+    # The switch has no text. It ends the 640-pixel row that starts with its label.
+    for index, word in enumerate(words[:-2]):
+        if [entry["text"] for entry in words[index:index + 3]] == ["Use", "camera", "detection"]:
+            x = int(word["left"]) + 640 - 22
+            y = int(word["top"]) + int(word["height"]) // 2
             send_qa_input(helper, session, "click", str(x), str(y))
             return
-    raise RuntimeError("The sleep toggle is missing")
+    raise RuntimeError("The camera detection switch is missing")
 
 
 def write_qa_profile(config: Path, name: str) -> None:
@@ -173,25 +173,36 @@ def check_sleep_without_camera(
         click_qa_word(helper, session, words, "Sleep")
         words = wait_for_qa_frame(
             session, frames / "sleep-off.png",
-            "sleep after", "frames stay on this device", absent="no camera found",
+            "use camera detection", "no one is around", absent="sleep after",
         )
         if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
             raise RuntimeError("Sleep was on before the user turned it on")
-        click_sleep_toggle(helper, session, words)
+        click_camera_detection_switch(helper, session, words)
         words = wait_for_qa_frame(
-            session, frames / "sleep-no-camera.png", "no camera found", "retrying",
+            session, frames / "sleep-no-camera.png", "sleep after", "no camera found",
         )
         if "enabled = true" not in state.read_text(encoding="utf-8"):
-            raise RuntimeError("The sleep choice was not saved")
+            raise RuntimeError("The camera detection choice was not saved")
         if running.process.poll() is not None:
             raise RuntimeError("The app stopped without a camera")
-        click_sleep_toggle(helper, session, words)
+        chip = next(word for word in words if word["text"].startswith("30"))
+        send_qa_input(
+            helper, session, "click",
+            str(int(chip["left"]) + int(chip["width"]) // 2),
+            str(int(chip["top"]) + int(chip["height"]) // 2),
+        )
+        deadline = time.monotonic() + 5
+        while "absence_timeout_seconds = 1800" not in state.read_text(encoding="utf-8"):
+            if time.monotonic() > deadline:
+                raise RuntimeError("The sleep time choice was not saved")
+            time.sleep(0.1)
+        click_camera_detection_switch(helper, session, words)
         wait_for_qa_frame(
-            session, frames / "sleep-turned-off.png", "frames stay on this device",
-            absent="no camera found",
+            session, frames / "sleep-turned-off.png", "use camera detection",
+            absent="sleep after",
         )
         if "enabled = false" not in state.read_text(encoding="utf-8"):
-            raise RuntimeError("Turning off sleep was not saved")
+            raise RuntimeError("Turning off camera detection was not saved")
     finally:
         running.stop()
 
@@ -216,7 +227,7 @@ def main() -> None:
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
             check_sleep_without_camera(binary, session, helper, home, frames)
-            print("PASS: Save the sleep choice and report a missing camera.")
+            print("PASS: Save camera detection and its sleep time, and report a missing camera.")
         finally:
             session.stop()
 
