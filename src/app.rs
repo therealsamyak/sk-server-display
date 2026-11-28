@@ -104,7 +104,8 @@ pub(super) fn run_status_display() {
     // No AccessKit adapter, as in Zed by default: a screen reader cannot
     // read the status display. The adapter adds a platform accessibility
     // connection to each window, and a wall display has no use for it.
-    let application = Application::new_inaccessible(gpui_platform::current_platform(false));
+    let application = Application::new_inaccessible(gpui_platform::current_platform(false))
+        .with_restart_arguments(std::env::args_os().skip(1).collect());
     application.run(move |cx: &mut App| {
         crate::status_fonts::load_status_fonts(cx);
         bind_status_keys(cx);

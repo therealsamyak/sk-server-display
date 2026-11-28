@@ -4,6 +4,8 @@ The app works without a config file. To customize it, copy the [example config](
 
 Use `--config <file>` to select a different file. On Linux, if you set `XDG_CONFIG_HOME`, the default path is `$XDG_CONFIG_HOME/server-status-display/config.toml`.
 
+To restart with the same launch options and reread all settings and artwork, right-click **Refresh** and select **Reload App**.
+
 ## General
 
 Put top-level settings before the first table.

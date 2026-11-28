@@ -3,7 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Window, div, prelude::*, relative,
+    Bounds, Context, Div, HoverListenerMode, Hsla, Pixels, Point, Role, Window, anchored, div,
+    prelude::*, relative,
 };
 
 use super::{
@@ -52,7 +53,7 @@ impl StatusView {
         let margin = s(TOOLBAR_HOVER_MARGIN);
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
-        let visible = self.toolbar_hovered;
+        let visible = self.toolbar_hovered || self.reload_menu_position.is_some();
         let right = div()
             .flex()
             .items_center()
@@ -199,13 +200,23 @@ impl StatusView {
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
-            .child(control_button(
-                s,
-                theme,
-                "control-refresh",
-                "Refresh",
-                cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-            ))
+            .child(
+                control_button(
+                    s,
+                    theme,
+                    "control-refresh",
+                    "Refresh",
+                    cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
+                )
+                .on_aux_click(cx.listener(
+                    |view, event: &gpui::ClickEvent, _, cx| {
+                        if event.is_right_click() {
+                            view.reload_menu_position = Some(event.position());
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
             .child(
                 control_button(
                     s,
@@ -226,6 +237,50 @@ impl StatusView {
                 "Quit",
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
+    }
+
+    /// Show the full reload action at the Refresh button's secondary click.
+    pub(super) fn reload_app_menu(
+        &self,
+        s: Scale,
+        theme: StatusTheme,
+        position: Point<Pixels>,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("reload-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_any_mouse_down(cx.listener(|view, _, _, cx| {
+                        view.reload_menu_position = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                anchored().position(position).child(
+                    control_button(
+                        s,
+                        theme,
+                        "reload-app",
+                        "Reload App",
+                        cx.listener(|view, _, _, cx| {
+                            view.reload_menu_position = None;
+                            cx.notify();
+                            cx.restart();
+                        }),
+                    )
+                    .bg(Hsla {
+                        a: 1.,
+                        ..theme.panel()
+                    })
+                    .occlude(),
+                ),
+            )
     }
 }
 
