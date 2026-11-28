@@ -16,7 +16,7 @@ mod platform;
 mod platform;
 
 const IDLE_INHIBITION_REASON: &str = "Stay awake is enabled in Server Status Display";
-const PRESENCE_INHIBITION_REASON: &str = "Camera display sleep is enabled in Server Status Display";
+const PRESENCE_INHIBITION_REASON: &str = "Camera sleep is enabled in Server Status Display";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
 

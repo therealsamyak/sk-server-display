@@ -1,4 +1,4 @@
-//! Camera display sleep: keep the display on while a person is in view,
+//! Camera sleep: keep the display on while a person is in view,
 //! sleep it after a set time with no person, and wake it when a person returns.
 //!
 //! Frames stay in memory on this device. The bundled detector checks each
@@ -31,11 +31,11 @@ const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The controller checks the absence timer at this interval.
 const PRESENCE_TICK: Duration = Duration::from_secs(1);
 
-/// Saved camera display sleep settings from the Wallpaper settings.
+/// Saved camera sleep settings from the Wallpaper settings.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PresenceSettings {
-    /// The user turned on camera display sleep. Off by default.
+    /// The user turned on camera sleep. Off by default.
     pub enabled: bool,
     /// Time with no person before the display sleeps.
     pub absence_timeout_seconds: NonZeroU32,
@@ -61,7 +61,7 @@ impl PresenceSettings {
         let seconds = self.absence_timeout_seconds.get();
         ensure!(
             (MIN_PRESENCE_TIMEOUT_SECONDS..=MAX_PRESENCE_TIMEOUT_SECONDS).contains(&seconds),
-            "display sleep time must be from 10 seconds to 24 hours"
+            "sleep time must be from 10 seconds to 24 hours"
         );
         Ok(())
     }
@@ -138,7 +138,7 @@ fn check_display_sleep_scope(display_count: usize) -> Result<(), String> {
         1 => Ok(()),
         0 => Err("No display is connected.".into()),
         count => Err(format!(
-            "This computer has {count} displays. Display sleep can only turn off all \
+            "This computer has {count} displays. Sleep can only turn off all \
              displays together, so the dashboard stays on."
         )),
     }
@@ -424,7 +424,7 @@ impl StatusPresence {
 
     fn sleep_display(&mut self, cx: &mut Context<Self>) {
         if let Err(limitation) = check_display_sleep_scope(cx.displays().len()) {
-            log::info!("camera display sleep skipped: {limitation}");
+            log::info!("camera sleep skipped: {limitation}");
             self.display_error = Some(limitation);
             if let Some(tracker) = &mut self.tracker {
                 tracker.cancel_sleep(Instant::now());
@@ -455,7 +455,7 @@ impl StatusPresence {
             if let Err(error) = presence.update(cx, |presence, cx| {
                 presence.finish_display_power(on, result, cx)
             }) {
-                log::debug!("camera display sleep closed: {error}");
+                log::debug!("camera sleep closed: {error}");
             }
         })
         .detach();
@@ -477,8 +477,8 @@ impl StatusPresence {
                 self.display_error = Some(format!("Could not wake the display: {error:#}."));
             } else {
                 self.display_error = Some(format!(
-                    "Could not sleep the display: {error:#}. The display stays on and \
-                     sleep is tried again after the next period with no person."
+                    "Could not sleep the display: {error:#}. The display stays on. The \
+                     app tries again after the next period with no person."
                 ));
                 // The display did not sleep. Do not wait for a wake that has nothing to undo.
                 if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {

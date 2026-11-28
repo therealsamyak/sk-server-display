@@ -58,10 +58,10 @@ pub struct StatusDisplayApp {
     selector: DisplaySelector,
     fullscreen: bool,
     layer_fullscreen: bool,
-    /// Idle inhibition for stay awake and camera display sleep. Replacement
+    /// Idle inhibition for stay awake and camera sleep. Replacement
     /// windows share it, so a display change keeps the requests.
     power: Entity<StatusPower>,
-    /// Camera display sleep. It outlives each window.
+    /// Camera sleep. It outlives each window.
     presence: Entity<StatusPresence>,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,

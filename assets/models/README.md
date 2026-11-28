@@ -1,6 +1,6 @@
 # Bundled models
 
-The app embeds one model for camera display sleep. Detection runs on the CPU of this device. The app does not download models.
+The app embeds one model for camera sleep. Detection runs on the CPU of this device. The app does not download models.
 
 ## YOLOX-Nano person detector
 
