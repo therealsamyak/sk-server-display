@@ -90,6 +90,7 @@ pub(super) fn alert_row(
     detail: String,
 ) -> Div {
     div()
+        .occlude()
         .max_w_full()
         .flex()
         .flex_col()
@@ -177,6 +178,7 @@ fn control_button_with_content(
         .cursor_pointer()
         .hover(move |style| style.text_color(theme.text()))
         .on_click(move |event, window, cx| {
+            cx.stop_propagation();
             if let ClickEvent::Mouse(event) = event
                 && (event.up.position.x - event.down.position.x).abs() >= px(12.)
             {
@@ -204,6 +206,7 @@ impl StatusView {
         };
         div()
             .id(("feed-card", index))
+            .occlude()
             .w_full()
             .h(layout.scale(height))
             .flex_none()
@@ -485,7 +488,6 @@ impl StatusView {
         let mut others = Vec::new();
         for (index, (feed, panel)) in board.status_feeds().iter().zip(panels.regular).enumerate() {
             let height = s(side_panel_height(feed, &self.carded));
-            let style = StyleRefinement::default().flex_none().w_full().h(height);
             let panel = if feed.spec.collector.has_expandable_panel() {
                 let expanded = panels.expanded_panel(index);
                 self.feed_card(
@@ -497,7 +499,13 @@ impl StatusView {
                     cx,
                 )
             } else {
-                panel.clone().cached(style).into_any_element()
+                div()
+                    .occlude()
+                    .flex_none()
+                    .w_full()
+                    .h(height)
+                    .child(panel.clone().cached(StyleRefinement::default().size_full()))
+                    .into_any_element()
             };
             if feed.spec.collector.is_host_collector() {
                 hosts.push(panel);
@@ -507,7 +515,6 @@ impl StatusView {
         }
         let mut clock = Some(clock);
         let mut groups = Some((hosts, others));
-        let inner_width = layout.width - 2. * SCREEN_PADDING;
         let mut area = |area: StyleArea, is_right: bool| {
             (area.width > 0.).then(|| {
                 let area_clock = area
@@ -547,7 +554,7 @@ impl StatusView {
                 }
                 div()
                     .flex_none()
-                    .w(s(area.width * inner_width))
+                    .w(s(side_area_width(layout, area)))
                     .h_full()
                     .flex()
                     .gap(s(PANEL_GAP))
@@ -581,6 +588,11 @@ const OTHERS_COLUMN_GROW: f32 = 1.15;
 
 /// Padding at the window edges, in design pixels.
 pub(super) const SCREEN_PADDING: f32 = 32.;
+
+/// Width of a wallpaper's side columns, in design pixels.
+pub(super) fn side_area_width(layout: StatusLayout, area: StyleArea) -> f32 {
+    area.width * (layout.width - 2. * SCREEN_PADDING)
+}
 
 /// Width of the shade fade beyond a side area, in design pixels.
 const SHADE_FADE: f32 = 200.;
@@ -640,7 +652,7 @@ fn area_shade(
     area: StyleArea,
     is_right: bool,
 ) -> Div {
-    let solid = SCREEN_PADDING + area.width * (layout.width - 2. * SCREEN_PADDING);
+    let solid = SCREEN_PADDING + side_area_width(layout, area);
     let total = solid + SHADE_FADE;
     let shade = theme.shade();
     let gradient = linear_gradient(
@@ -662,6 +674,7 @@ fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime, offset: UtcOf
     let theme = StatusTheme(style.palette);
     div().min_w_0().flex().flex_col().gap(s(16.)).child(
         div()
+            .occlude()
             .flex()
             .flex_col()
             .font_family(kind.clock_family)

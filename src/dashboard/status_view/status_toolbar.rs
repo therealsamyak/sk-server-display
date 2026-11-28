@@ -135,6 +135,7 @@ impl StatusView {
                                 .bg(theme.panel())
                                 .hover(move |style| style.text_color(theme.text()))
                                 .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
                                     view.next_display(&NextStatusDisplay, window, cx)
                                 }))
                                 .child(self.settings.display_label.clone())

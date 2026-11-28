@@ -12,9 +12,8 @@ mod status_view_layout;
 mod status_wallpaper_view;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    MouseButton, Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*,
-    relative,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels,
+    Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -460,49 +459,17 @@ impl Render for StatusView {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::next_display))
-            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if event.button == MouseButton::Left {
-                    this.begin_swipe(event.position, cx);
-                    this.pointer_pressed = true;
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
-                if event.button == MouseButton::Left {
-                    this.end_swipe(window, cx);
-                }
-                if event.button == MouseButton::Left && this.pointer_pressed {
-                    this.pointer_pressed = false;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.end_swipe(window, cx);
-                    if this.pointer_pressed {
-                        this.pointer_pressed = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if event.dragging() {
-                        this.drag_swipe(event.position, window, cx);
-                    }
-                }),
-            )
             .relative()
             .size_full()
             .bg(theme.background())
             .font_family(STATUS_MONO_FONT_FAMILY)
             .line_height(relative(1.25))
             .text_color(theme.text())
-            .child(self.slideshow_pages(window, layout, now, cx))
             .when(slideshow_taps, |root| {
-                root.child(self.slideshow_edge(s, false, cx))
-                    .child(self.slideshow_edge(s, true, cx))
+                root.child(self.slideshow_side_hitbox(layout, false, cx))
+                    .child(self.slideshow_side_hitbox(layout, true, cx))
             })
+            .child(self.slideshow_pages(window, layout, now, cx))
             .when(toolbar_present, |root| {
                 root.child(self.status_toolbar(
                     s,
@@ -511,6 +478,9 @@ impl Render for StatusView {
                     self.preview.is_some() || show_window_controls,
                     cx,
                 ))
+            })
+            .when(slideshow_taps, |root| {
+                root.child(self.slideshow_drag_surface(cx))
             })
             .children(
                 self.btop

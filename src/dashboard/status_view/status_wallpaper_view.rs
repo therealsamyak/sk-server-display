@@ -7,11 +7,14 @@ use gpui::{
     div, prelude::*,
 };
 
-use super::{StatusView, status_view_layout::SCREEN_PADDING};
-use crate::dashboard::status_theme::Scale;
+use super::{
+    StatusView,
+    status_view_layout::{SCREEN_PADDING, side_area_width},
+};
+use crate::dashboard::status_theme::StatusLayout;
 use crate::wallpaper::{
     ImportedWallpaper, PlaylistChoice, StatusPicker, StatusPickerEvent, StatusPlaybackMode,
-    StatusStyle, WallpaperId, load_status_wallpaper, plain_status_style,
+    StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper, plain_status_style,
 };
 
 pub(super) struct StatusWallpaper {
@@ -86,14 +89,19 @@ impl StatusView {
         self.warm_slideshow(window, cx);
     }
 
-    /// Tap area in the left or right window margin. A tap shows the previous
-    /// or next slideshow wallpaper and restarts the slide timer.
-    pub(super) fn slideshow_edge(
+    /// Wallpaper tap area behind each side column and window margin.
+    pub(super) fn slideshow_side_hitbox(
         &self,
-        s: Scale,
+        layout: StatusLayout,
         forward: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
+        let column_width = match self.wallpaper.style.arrangement {
+            StyleArrangement::Band => 0.,
+            StyleArrangement::Sides { left, right } => {
+                side_area_width(layout, if forward { right } else { left })
+            }
+        };
         div()
             .id(if forward {
                 "slideshow-next-edge"
@@ -105,7 +113,7 @@ impl StatusView {
             .bottom_0()
             .when(forward, |edge| edge.right_0())
             .when(!forward, |edge| edge.left_0())
-            .w(s(SCREEN_PADDING))
+            .w(layout.scale(SCREEN_PADDING + column_width))
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.swipe_consumed || view.swipe_in_motion() {
                     return;
