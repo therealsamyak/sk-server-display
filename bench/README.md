@@ -17,7 +17,7 @@ Results go to `build-results.json` and `run-results.json` in the output director
 
 ## Programmatic UI testing
 
-The runner drives the Linux app. It checks config reload, the retry button when sleep prevention fails, and the Display sleep page without a camera.
+The runner drives the Linux app. It checks config reload, the retry button when sleep prevention fails, and the Sleep page without a camera.
 
 Also requires `tesseract`, `pkg-config`, a C++ compiler, and the Qt 6, KWayland, and Wayland client development libraries.
 

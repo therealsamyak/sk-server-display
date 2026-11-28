@@ -24,7 +24,7 @@ clap = { version = "4.5", features = ["derive"] }
 env_logger = "0.11"
 futures-lite = "2"
 log = "0.4"
-# Camera display sleep: camera capture and the bundled offline person detector.
+# Camera sleep: camera capture and the bundled offline person detector.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
 rand = "0.9"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }

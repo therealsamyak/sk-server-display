@@ -1,4 +1,4 @@
-//! Display sleep page of the Wallpaper settings: camera display sleep opt-in,
+//! Sleep page of the Wallpaper settings: camera sleep opt-in,
 //! the time with no person before the display sleeps, and the live status.
 
 use std::num::NonZeroU32;
@@ -7,7 +7,7 @@ use gpui::{App, Context, Div, FontWeight, Stateful, Window, div, prelude::*, px,
 
 use super::{
     ButtonTone, PICKER_BORDER, PICKER_MUTED, PICKER_SURFACE, StatusPicker, StatusPickerEvent,
-    button, picker_heading, validation_notice,
+    button, validation_notice,
 };
 use crate::platform::{
     MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
@@ -93,22 +93,22 @@ impl StatusPicker {
         cx.notify();
     }
 
-    /// Camera display sleep settings and status.
-    pub(super) fn display_sleep_page(&self, cx: &mut Context<Self>) -> Div {
+    /// Camera sleep settings and status.
+    pub(super) fn sleep_page(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.display_sleep_content(cx))
+            .child(self.sleep_page_content(cx))
     }
 
-    fn display_sleep_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn sleep_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let presence = self.presence.read(cx);
         let enabled = presence.presence_settings().enabled;
         let status = presence.presence_status_text();
         let muted = |text: &'static str| div().text_color(rgb(PICKER_MUTED)).child(text);
         div()
-            .id("display-sleep-page")
+            .id("sleep-page")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -119,7 +119,6 @@ impl StatusPicker {
                     .flex_col()
                     .gap_4()
                     .max_w(px(720.))
-                    .child(picker_heading("Display sleep"))
                     .child(muted(
                         "Use a camera to sleep this display when no person is in view. \
                          The display wakes when a person returns. The computer stays awake.",
@@ -136,7 +135,7 @@ impl StatusPicker {
                             .bg(rgb(PICKER_SURFACE))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Privacy"))
                             .child(muted(
-                                "The camera stays off until you turn on display sleep. \
+                                "The camera stays off until you turn on sleep. \
                                  A person detector built into the app checks frames on this \
                                  device. Frames are never saved or uploaded. The camera light \
                                  stays on while detection runs.",
@@ -146,48 +145,31 @@ impl StatusPicker {
                             )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                button(
-                                    "toggle-display-sleep",
-                                    if enabled {
-                                        "Turn off display sleep"
-                                    } else {
-                                        "Turn on display sleep"
-                                    },
-                                    if enabled {
-                                        ButtonTone::Normal
-                                    } else {
-                                        ButtonTone::Primary
-                                    },
-                                )
-                                .aria_selected(enabled)
-                                .on_click(cx.listener(
-                                    move |picker, _, _, cx| {
-                                        picker.save_presence(!enabled, cx);
-                                    },
-                                )),
-                            )
-                            .child(div().child(if enabled {
-                                "Display sleep is on."
+                        button(
+                            "toggle-sleep",
+                            if enabled {
+                                "Turn off sleep"
                             } else {
-                                "Display sleep is off."
-                            })),
+                                "Turn on sleep"
+                            },
+                            if enabled {
+                                ButtonTone::Normal
+                            } else {
+                                ButtonTone::Primary
+                            },
+                        )
+                        .self_start()
+                        .aria_selected(enabled)
+                        .on_click(cx.listener(move |picker, _, _, cx| {
+                            picker.save_presence(!enabled, cx);
+                        })),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Sleep after no person is seen for"),
-                            )
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Sleep after"))
                             .child(
                                 div()
                                     .flex()
@@ -205,16 +187,10 @@ impl StatusPicker {
                                         },
                                     ))
                                     .child(
-                                        button(
-                                            "save-display-sleep-time",
-                                            "Save time",
-                                            ButtonTone::Normal,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |picker, _, _, cx| {
+                                        button("save-sleep-time", "Save time", ButtonTone::Normal)
+                                            .on_click(cx.listener(move |picker, _, _, cx| {
                                                 picker.save_presence(enabled, cx);
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             )
                             .children(self.presence_validation.map(validation_notice)),
@@ -228,7 +204,7 @@ impl StatusPicker {
                             .border_color(rgb(PICKER_BORDER))
                             .pt_3()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Status"))
-                            .child(div().id("display-sleep-status").child(status)),
+                            .child(div().id("sleep-status").child(status)),
                     ),
             )
     }

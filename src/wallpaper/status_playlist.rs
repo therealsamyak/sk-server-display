@@ -161,7 +161,7 @@ pub struct StatusPlayback {
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
-    /// Camera display sleep from the Wallpaper settings. Off when absent.
+    /// Camera sleep from the Wallpaper settings. Off when absent.
     #[serde(default)]
     pub presence: PresenceSettings,
 }
@@ -670,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn display_sleep_settings_persist_and_default_to_off() {
+    fn sleep_settings_persist_and_default_to_off() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.toml");
         // A 0.2.2 state file has no presence table.

@@ -72,7 +72,7 @@ pub enum StatusPickerEvent {
         /// Settings to persist with the playback selection.
         settings: PlaylistSettings,
     },
-    /// Persist and apply the camera display sleep settings.
+    /// Persist and apply the camera sleep settings.
     SavePresence { settings: PresenceSettings },
     /// Close the picker.
     Cancel,
@@ -85,7 +85,7 @@ enum PickerPage {
     Import,
     Slideshows,
     AddStyles,
-    DisplaySleep,
+    Sleep,
 }
 
 #[derive(Clone, Copy)]
@@ -466,7 +466,7 @@ impl StatusPicker {
                 };
                 &mut playlist.styles
             }
-            PickerPage::Slideshows | PickerPage::Import | PickerPage::DisplaySleep => return,
+            PickerPage::Slideshows | PickerPage::Import | PickerPage::Sleep => return,
         };
         if let Some(index) = styles.iter().position(|entry| *entry == style) {
             styles.remove(index);
@@ -1383,19 +1383,13 @@ impl Render for StatusPicker {
                                         )
                                         .child(
                                             button(
-                                                "display-sleep-tab",
-                                                "Display sleep",
-                                                selected_tone(
-                                                    self.page == PickerPage::DisplaySleep,
-                                                ),
+                                                "sleep-tab",
+                                                "Sleep",
+                                                selected_tone(self.page == PickerPage::Sleep),
                                             )
                                             .on_click(
                                                 cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(
-                                                        PickerPage::DisplaySleep,
-                                                        window,
-                                                        cx,
-                                                    );
+                                                    picker.set_page(PickerPage::Sleep, window, cx);
                                                 }),
                                             ),
                                         ),
@@ -1452,7 +1446,7 @@ impl Render for StatusPicker {
                         }
                         PickerPage::Import => self.import_editor(cx),
                         PickerPage::Slideshows => self.slideshows(compact, cx),
-                        PickerPage::DisplaySleep => self.display_sleep_page(cx),
+                        PickerPage::Sleep => self.sleep_page(cx),
                     }),
             )
     }

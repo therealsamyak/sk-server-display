@@ -7,6 +7,6 @@
 	<key>CFBundleName</key>
 	<string>Server Status Display</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Display sleep checks camera frames on this Mac to see whether a person is in view. Frames are never saved or uploaded.</string>
+	<string>Sleep checks camera frames on this Mac to see whether a person is in view. Frames are never saved or uploaded.</string>
 </dict>
 </plist>

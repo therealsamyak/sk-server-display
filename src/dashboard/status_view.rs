@@ -87,9 +87,9 @@ pub struct StatusViewSettings {
     pub layer_fullscreen: bool,
     /// Whether a replacement app can connect to this graphical session.
     pub can_relaunch: bool,
-    /// Stay awake and camera display sleep idle inhibition.
+    /// Stay awake and camera sleep idle inhibition.
     pub power: Entity<StatusPower>,
-    /// Camera display sleep from the Wallpaper settings.
+    /// Camera sleep from the Wallpaper settings.
     pub presence: Entity<StatusPresence>,
 }
 
