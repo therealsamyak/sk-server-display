@@ -251,7 +251,7 @@ def check_sleep_camera_choice(
         click_camera_detection_switch(helper, session, words)
         words = wait_for_qa_frame(
             session, frames / "camera-on.png", "integrated camera", "usb webcam", "sleep after",
-            region=PICKER_REGION,
+            "view license", region=PICKER_REGION,
         )
         click_qa_word(helper, session, words, "USB")
         wait_for_qa_state(state, 'camera = "fixture-camera-2"', "The camera choice was not saved")
