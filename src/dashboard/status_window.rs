@@ -17,9 +17,9 @@ use time::UtcOffset;
 
 use super::quit_status_display;
 
-use crate::platform::DisplaySelector;
 #[cfg(target_os = "linux")]
 use crate::platform::status_wayland::{WaylandOutputLayout, WaylandOutputWatch};
+use crate::platform::{DisplaySelector, StatusPower, StatusPresence};
 
 use crate::{
     dashboard::{
@@ -58,8 +58,11 @@ pub struct StatusDisplayApp {
     selector: DisplaySelector,
     fullscreen: bool,
     layer_fullscreen: bool,
-    /// User's idle inhibition preference for this app session.
-    pub(super) keep_awake: bool,
+    /// Idle inhibition for stay awake and camera display sleep. Replacement
+    /// windows share it, so a display change keeps the requests.
+    power: Entity<StatusPower>,
+    /// Camera display sleep. It outlives each window.
+    presence: Entity<StatusPresence>,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
     reconcile_task: Option<Task<()>>,
@@ -109,6 +112,10 @@ impl StatusDisplayApp {
         settings: StatusWindowSettings,
         cx: &mut App,
     ) -> Entity<Self> {
+        let power = cx.new(|_| StatusPower::default());
+        let presence_settings = carousel.read(cx).state.presence;
+        let presence =
+            cx.new(|cx| StatusPresence::new_status_presence(presence_settings, power.clone(), cx));
         let app = cx.new(|cx| {
             let this = cx.weak_entity();
             let display_subscription = cx.observe_displays(move |event, cx| {
@@ -141,7 +148,8 @@ impl StatusDisplayApp {
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,
                 layer_fullscreen: false,
-                keep_awake: false,
+                power,
+                presence,
                 settings,
                 window: None,
                 display: None,
@@ -573,7 +581,8 @@ impl StatusDisplayApp {
         let controller = cx.weak_entity();
         let label = choice.label.clone();
         let local_offset = self.settings.local_offset;
-        let keep_awake = self.keep_awake;
+        let power = self.power.clone();
+        let presence = self.presence.clone();
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
         let can_relaunch =
@@ -592,9 +601,10 @@ impl StatusDisplayApp {
                         release_check,
                         display_label: label,
                         local_offset,
-                        keep_awake,
                         layer_fullscreen,
                         can_relaunch,
+                        power,
+                        presence,
                     },
                     board,
                     carousel,

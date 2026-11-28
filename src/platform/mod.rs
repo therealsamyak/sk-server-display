@@ -4,6 +4,7 @@ mod display_windows;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod status_display;
 mod status_power;
+mod status_presence;
 pub(crate) mod status_release;
 #[cfg(not(target_os = "linux"))]
 pub(crate) mod status_reload;
@@ -15,4 +16,7 @@ pub(crate) use display_select::{DisplayChoice, StatusDisplays};
 pub(crate) use status_display::DisplaySelector;
 pub(crate) use status_power::{
     BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
+};
+pub(crate) use status_presence::{
+    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings, StatusPresence,
 };

@@ -139,3 +139,23 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 - `--windowed` starts the app in a window. The default is fullscreen.
 - `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
 - `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.
+
+## Display sleep
+
+Camera display sleep is off by default. To turn it on, select **Wallpaper**, select **Display sleep**, and select **Turn on display sleep**. The app saves the choice and the time in the app state file, not in `config.toml`.
+
+When display sleep is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time can be from 10 seconds to 24 hours. The default is 5 minutes.
+
+The app uses the first camera that the system reports. A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
+
+The app turns the display off with a command that turns off every display of the session. For this reason, it sleeps the display only when one display is connected. With more displays, the dashboard stays on and the **Display sleep** page shows the limitation.
+
+| OS | Display sleep | Camera access |
+| --- | --- | --- |
+| Windows | Monitor power command. A zero mouse move wakes the display. | Allow desktop apps in **Settings > Privacy & security > Camera**. |
+| macOS | `pmset displaysleepnow`. `caffeinate -u` wakes the display. | Allow the app or its terminal in **System Settings > Privacy & Security > Camera**. |
+| Linux | `kscreen-doctor --dpms` on KDE Plasma (Wayland), the Mutter power mode on GNOME, or `xset dpms` on X11. Other desktops are not supported. | Your user needs read access to the camera device, such as `/dev/video0`. |
+
+If the camera is denied, missing, or disconnected, the page shows the reason and the app tries again every 30 seconds. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
+
+`--export-profile` keeps the display sleep time but turns display sleep off. Turn it on again on the new device.

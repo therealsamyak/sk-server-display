@@ -76,6 +76,8 @@ fn copy_profile(
         .context("cannot stage portable profile")?;
     let staging_path = staging.path();
 
+    // Camera access needs consent on each device. A copied profile starts with it off.
+    state.presence.enabled = false;
     copy_imports(&mut state, staging_path, portable_root)?;
     copy_presets(&mut config, staging_path, portable_root)?;
 
@@ -224,6 +226,8 @@ mod tests {
         });
         original.settings.favorites.styles.push(selection);
         original.playback = StatusPlaybackMode::Fixed(selection);
+        original.presence.enabled = true;
+        original.presence.absence_timeout_seconds = NonZeroU32::new(90).unwrap();
         original
             .save_status_playback(&status_state_path(Some(&config)).unwrap())
             .unwrap();
@@ -249,6 +253,10 @@ mod tests {
         assert!(restored_art.starts_with(root.join("restored")));
         assert!(image::open(restored_art).is_ok());
         state.imports[0].path = original.imports[0].path.clone();
+        // Camera access needs consent on the new device. The timeout is kept.
+        assert!(!state.presence.enabled);
+        assert_eq!(state.presence.absence_timeout_seconds.get(), 90);
+        state.presence.enabled = true;
         assert_eq!(state, original);
     }
 

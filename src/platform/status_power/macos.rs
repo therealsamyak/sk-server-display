@@ -11,8 +11,8 @@ use objc2_io_kit::{
 };
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IDLE_INHIBITION_REASON,
-    format_battery_status,
+    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IdleRequest, format_battery_status,
+    run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -94,12 +94,27 @@ pub(super) struct DisplayPowerMonitor {
 }
 
 impl DisplayPowerMonitor {
-    /// Blocks idle display and system sleep.
-    pub(super) fn start(_: &App) -> Result<Self> {
-        let options = NSActivityOptions::IdleDisplaySleepDisabled
-            | NSActivityOptions::IdleSystemSleepDisabled;
+    /// Blocks idle system sleep, and idle display sleep when requested.
+    pub(super) fn start(request: IdleRequest, reason: &'static str, _: &App) -> Result<Self> {
+        let options = match request {
+            IdleRequest::DisplayAndSystem => {
+                NSActivityOptions::IdleDisplaySleepDisabled
+                    | NSActivityOptions::IdleSystemSleepDisabled
+            }
+            IdleRequest::SystemOnly => NSActivityOptions::IdleSystemSleepDisabled,
+        };
         Ok(Self {
-            _activity: AppleActivity::begin(IDLE_INHIBITION_REASON, options),
+            _activity: AppleActivity::begin(reason, options),
         })
+    }
+}
+
+/// Sleeps the displays with `pmset`, or wakes them with a user activity
+/// assertion from `caffeinate`. The computer stays awake.
+pub(super) fn set_display_power(on: bool) -> Result<()> {
+    if on {
+        run_display_power_command("/usr/bin/caffeinate", &["-u", "-t", "1"])
+    } else {
+        run_display_power_command("/usr/bin/pmset", &["displaysleepnow"])
     }
 }

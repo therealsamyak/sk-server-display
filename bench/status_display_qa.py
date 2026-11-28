@@ -81,6 +81,29 @@ def qa_word_left(words: list[dict[str, str]], text: str) -> int:
     return int(next(word for word in words if word["text"].lower() == text)["left"])
 
 
+def click_qa_word(
+    helper: Path, session: NestedSession, words: list[dict[str, str]], text: str,
+) -> None:
+    word = next(word for word in words if word["text"].strip(".") == text)
+    x = int(word["left"]) + int(word["width"]) // 2
+    y = int(word["top"]) + int(word["height"]) // 2
+    send_qa_input(helper, session, "click", str(x), str(y))
+
+
+def click_display_sleep_toggle(
+    helper: Path, session: NestedSession, words: list[dict[str, str]],
+) -> None:
+    # OCR misreads the light toggle button. Click left of its "Display sleep is" label.
+    for index, word in enumerate(words[:-2]):
+        label = [entry["text"] for entry in words[index:index + 3]]
+        if label == ["Display", "sleep", "is"]:
+            x = int(word["left"]) - 90
+            y = int(word["top"]) + int(word["height"]) // 2
+            send_qa_input(helper, session, "click", str(x), str(y))
+            return
+    raise RuntimeError("The display sleep toggle label is missing")
+
+
 def write_qa_profile(config: Path, name: str) -> None:
     config.write_text(f'[[host]]\nname = "{name}"\nsource = "local"\n', encoding="utf-8")
 
@@ -137,6 +160,40 @@ def check_unavailable_idle_inhibition(
         running.stop()
 
 
+def check_display_sleep_without_camera(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    state = home / "server-status-display" / "status-display-state.toml"
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        wait_for_qa_frame(session, frames / "sleep-startup.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / "sleep-toolbar.png", "wallpaper")
+        click_qa_word(helper, session, words, "Wallpaper")
+        words = wait_for_qa_frame(session, frames / "sleep-picker.png", "display sleep")
+        click_qa_word(helper, session, words, "Display")
+        words = wait_for_qa_frame(
+            session, frames / "sleep-off.png",
+            "privacy", "never saved or uploaded", "camera is not in use",
+        )
+        if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
+            raise RuntimeError("Display sleep was on before the user turned it on")
+        click_display_sleep_toggle(helper, session, words)
+        words = wait_for_qa_frame(
+            session, frames / "sleep-no-camera.png", "no camera found", "dashboard stays on",
+        )
+        if "enabled = true" not in state.read_text(encoding="utf-8"):
+            raise RuntimeError("The display sleep choice was not saved")
+        if running.process.poll() is not None:
+            raise RuntimeError("The app stopped without a camera")
+        click_display_sleep_toggle(helper, session, words)
+        wait_for_qa_frame(session, frames / "sleep-turned-off.png", "camera is not in use")
+        if "enabled = false" not in state.read_text(encoding="utf-8"):
+            raise RuntimeError("Turning off display sleep was not saved")
+    finally:
+        running.stop()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="App binary to test.")
@@ -156,6 +213,8 @@ def main() -> None:
             print("PASS: Reload a new, missing, and restored default profile.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
+            check_display_sleep_without_camera(binary, session, helper, home, frames)
+            print("PASS: Save the display sleep choice and report a missing camera.")
         finally:
             session.stop()
 

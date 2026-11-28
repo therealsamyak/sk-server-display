@@ -19,7 +19,10 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     metrics::{StatusBoard, StatusCollector, StatusFeed},
-    platform::{IdlePowerState, LocalBatteryStatus, StatusPower, status_update::finish_app_update},
+    platform::{
+        IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence,
+        status_update::finish_app_update,
+    },
     status_fonts::STATUS_MONO_FONT_FAMILY,
     status_startup::{StartupMilestone, log_startup_milestone},
     wallpaper::{StatusCarousel, StatusPicker},
@@ -72,20 +75,22 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
     ]);
 }
 
-/// Per-window settings of the status view.
+/// Per-window settings of the status view, with the app's shared power controls.
 pub struct StatusViewSettings {
     /// One background release check shared by each status window.
     pub(super) release_check: Entity<StatusReleaseCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
     pub local_offset: UtcOffset,
-    /// Whether the app should inhibit idle sleep.
-    pub keep_awake: bool,
     /// The window is a Wayland layer-shell surface that covers its display.
     /// It is fullscreen, though the platform window does not say so.
     pub layer_fullscreen: bool,
     /// Whether a replacement app can connect to this graphical session.
     pub can_relaunch: bool,
+    /// Stay awake and camera display sleep idle inhibition.
+    pub power: Entity<StatusPower>,
+    /// Camera display sleep from the Wallpaper settings.
+    pub presence: Entity<StatusPresence>,
 }
 
 /// Status view: clock, alerts, host panels, services, disks, and tailnet.
@@ -154,11 +159,7 @@ impl StatusView {
         // The board emits events and does not notify, so the root view draws
         // again only for its own changes and for panel changes.
         let battery = cx.new(LocalBatteryStatus::new_local_battery_status);
-        let power = cx.new(|cx| {
-            let mut power = StatusPower::default();
-            power.set_keep_awake(settings.keep_awake, cx);
-            power
-        });
+        let power = settings.power.clone();
         let subscriptions = vec![
             cx.observe(&power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
@@ -300,13 +301,6 @@ impl StatusView {
             self.power.read(cx).idle_power_state(),
             IdlePowerState::Off | IdlePowerState::Failed
         );
-        if let Err(error) = self
-            .controller
-            .update(cx, |app, _| app.keep_awake = keep_awake)
-        {
-            log::debug!("status display closed: {error}");
-            return;
-        }
         self.power
             .update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
     }
