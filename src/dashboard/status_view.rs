@@ -13,7 +13,7 @@ mod status_wallpaper_view;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels,
-    Point, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
+    Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -106,7 +106,7 @@ pub struct StatusView {
     swipe_consumed: bool,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
-    reload_menu_position: Option<Point<Pixels>>,
+    refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
     power: Entity<StatusPower>,
     first_frame_requested: bool,
@@ -167,7 +167,7 @@ impl StatusView {
                 if !window.is_window_active() {
                     view.pointer_pressed = false;
                     view.swipe = None;
-                    view.reload_menu_position = None;
+                    view.refresh_controls_hovered = false;
                 }
                 cx.notify();
             }),
@@ -193,7 +193,7 @@ impl StatusView {
             swipe_consumed: false,
             toolbar_hovered: false,
             toolbar_bounds: None,
-            reload_menu_position: None,
+            refresh_controls_hovered: false,
             battery,
             power,
             first_frame_requested: false,
@@ -340,9 +340,7 @@ impl StatusView {
     }
 
     fn exit_fullscreen(&mut self, _: &ExitFullscreen, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reload_menu_position.take().is_some() {
-            cx.notify();
-        } else if self.update_dialog.is_some() {
+        if self.update_dialog.is_some() {
             self.close_update_dialog(cx);
         } else if self.preview.is_some() {
             self.cancel_preview(window, cx);
@@ -449,8 +447,11 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
-        let show_window_controls =
-            !modal && self.details.is_empty() && !self.automatic_slide_in_motion();
+        let show_window_controls = self.preview.is_some()
+            || !modal && self.details.is_empty() && !self.automatic_slide_in_motion();
+        if !show_window_controls {
+            self.refresh_controls_hovered = false;
+        }
         let slideshow_taps =
             !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
         let root = div()
@@ -476,21 +477,11 @@ impl Render for StatusView {
             })
             .child(self.slideshow_pages(window, layout, now, cx))
             .when(toolbar_present, |root| {
-                root.child(self.status_toolbar(
-                    s,
-                    theme,
-                    window,
-                    self.preview.is_some() || show_window_controls,
-                    cx,
-                ))
+                root.child(self.status_toolbar(s, theme, window, show_window_controls, cx))
             })
             .when(slideshow_taps, |root| {
                 root.child(self.slideshow_drag_surface(cx))
             })
-            .children(
-                self.reload_menu_position
-                    .map(|position| self.reload_app_menu(s, theme, position, cx)),
-            )
             .children(
                 self.btop
                     .as_ref()

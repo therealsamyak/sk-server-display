@@ -108,7 +108,7 @@ impl StatusView {
             || !self.details.is_empty()
             || self.btop.is_some()
             || self.update_dialog.is_some()
-            || self.reload_menu_position.is_some()
+            || self.refresh_controls_hovered
             || self.pointer_pressed
             || self.swipe_in_motion()
         {
@@ -156,7 +156,7 @@ impl StatusView {
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
             && self.picker.is_none()
             && self.update_dialog.is_none()
-            && self.reload_menu_position.is_none()
+            && !self.refresh_controls_hovered
             && self.preview.is_none()
             && self.btop.is_none()
             && self.carousel.read(cx).playing_playlist().is_some()

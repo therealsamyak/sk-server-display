@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Hsla, Pixels, Point, Role, Window, anchored, div,
-    prelude::*, relative,
+    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Window, deferred, div, prelude::*,
+    relative,
 };
 
 use super::{
@@ -53,7 +53,7 @@ impl StatusView {
         let margin = s(TOOLBAR_HOVER_MARGIN);
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
-        let visible = self.toolbar_hovered || self.reload_menu_position.is_some();
+        let visible = self.toolbar_hovered || self.refresh_controls_hovered;
         let right = div()
             .flex()
             .items_center()
@@ -200,23 +200,7 @@ impl StatusView {
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
-            .child(
-                control_button(
-                    s,
-                    theme,
-                    "control-refresh",
-                    "Refresh",
-                    cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-                )
-                .on_aux_click(cx.listener(
-                    |view, event: &gpui::ClickEvent, _, cx| {
-                        if event.is_right_click() {
-                            view.reload_menu_position = Some(event.position());
-                            cx.notify();
-                        }
-                    },
-                )),
-            )
+            .child(self.refresh_controls(s, theme, cx))
             .child(
                 control_button(
                     s,
@@ -239,48 +223,56 @@ impl StatusView {
             ))
     }
 
-    /// Show the full reload action at the Refresh button's secondary click.
-    pub(super) fn reload_app_menu(
-        &self,
-        s: Scale,
-        theme: StatusTheme,
-        position: Point<Pixels>,
-        cx: &Context<Self>,
-    ) -> Div {
+    /// Show a second, matching button below Refresh while either button is hovered.
+    fn refresh_controls(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Div {
+        const REFRESH_LABEL: &str = "Refresh";
+        const RELOAD_LABEL: &str = "Reload App";
         div()
-            .absolute()
-            .inset_0()
+            .relative()
+            .flex_none()
+            .child(
+                fixed_width_control_button(
+                    s,
+                    theme,
+                    "control-refresh",
+                    REFRESH_LABEL,
+                    &[REFRESH_LABEL, RELOAD_LABEL],
+                    cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
+                )
+                .justify_center(),
+            )
             .child(
                 div()
-                    .id("reload-menu-backdrop")
+                    .id("refresh-controls-hover")
                     .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_any_mouse_down(cx.listener(|view, _, _, cx| {
-                        view.reload_menu_position = None;
-                        cx.notify();
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(relative(if self.refresh_controls_hovered {
+                        2.
+                    } else {
+                        1.
+                    }))
+                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        if view.refresh_controls_hovered != *hovered {
+                            view.refresh_controls_hovered = *hovered;
+                            cx.notify();
+                        }
                     })),
             )
-            .child(
-                anchored().position(position).child(
-                    control_button(
-                        s,
-                        theme,
-                        "reload-app",
-                        "Reload App",
-                        cx.listener(|view, _, _, cx| {
-                            view.reload_menu_position = None;
-                            cx.notify();
-                            cx.restart();
-                        }),
-                    )
-                    .bg(Hsla {
-                        a: 1.,
-                        ..theme.panel()
+            .when(self.refresh_controls_hovered, |controls| {
+                controls.child(deferred(
+                    control_button(s, theme, "reload-app", RELOAD_LABEL, |_, _, cx| {
+                        cx.restart()
                     })
-                    .occlude(),
-                ),
-            )
+                    .absolute()
+                    .top(relative(1.))
+                    .left_0()
+                    .w_full()
+                    .justify_center(),
+                ))
+            })
     }
 }
 
