@@ -71,13 +71,12 @@ impl PresenceFailure {
 
 #[cfg(target_os = "macos")]
 const CAMERA_DENIED_TEXT: &str =
-    "Camera access is denied. Allow it in System Settings > Privacy & Security > Camera.";
+    "Camera access denied. Allow it in System Settings > Privacy & Security > Camera.";
 #[cfg(target_os = "windows")]
 const CAMERA_DENIED_TEXT: &str =
-    "Camera access is denied. Allow desktop apps in Settings > Privacy & security > Camera.";
+    "Camera access denied. Allow desktop apps in Settings > Privacy & security > Camera.";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const CAMERA_DENIED_TEXT: &str =
-    "Camera access is denied. Check the permissions of the camera device.";
+const CAMERA_DENIED_TEXT: &str = "Camera access denied. Check the camera device permissions.";
 
 /// Source of camera frames for the detection loop.
 pub(super) trait PresenceFrameSource {
@@ -451,7 +450,7 @@ mod tests {
         assert!(
             PresenceFailure::PermissionDenied
                 .presence_failure_text()
-                .starts_with("Camera access is denied.")
+                .starts_with("Camera access denied.")
         );
     }
 }

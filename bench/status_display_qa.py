@@ -173,20 +173,23 @@ def check_sleep_without_camera(
         click_qa_word(helper, session, words, "Sleep")
         words = wait_for_qa_frame(
             session, frames / "sleep-off.png",
-            "privacy", "never saved or uploaded", "camera is not in use",
+            "sleep after", "frames stay on this device", absent="no camera found",
         )
         if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
             raise RuntimeError("Sleep was on before the user turned it on")
         click_sleep_toggle(helper, session, words)
         words = wait_for_qa_frame(
-            session, frames / "sleep-no-camera.png", "no camera found", "dashboard stays on",
+            session, frames / "sleep-no-camera.png", "no camera found", "retrying",
         )
         if "enabled = true" not in state.read_text(encoding="utf-8"):
             raise RuntimeError("The sleep choice was not saved")
         if running.process.poll() is not None:
             raise RuntimeError("The app stopped without a camera")
         click_sleep_toggle(helper, session, words)
-        wait_for_qa_frame(session, frames / "sleep-turned-off.png", "camera is not in use")
+        wait_for_qa_frame(
+            session, frames / "sleep-turned-off.png", "frames stay on this device",
+            absent="no camera found",
+        )
         if "enabled = false" not in state.read_text(encoding="utf-8"):
             raise RuntimeError("Turning off sleep was not saved")
     finally:
