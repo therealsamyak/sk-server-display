@@ -113,7 +113,7 @@ impl StatusDisplayApp {
         cx: &mut App,
     ) -> Entity<Self> {
         let power = cx.new(|_| StatusPower::default());
-        let presence_settings = carousel.read(cx).state.presence;
+        let presence_settings = carousel.read(cx).state.presence.clone();
         let presence =
             cx.new(|cx| StatusPresence::new_status_presence(presence_settings, power.clone(), cx));
         let app = cx.new(|cx| {

@@ -142,9 +142,9 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 
 ## Sleep
 
-Camera detection is off by default. To turn it on, select **Wallpaper**, select **Sleep**, and turn on **Use camera detection**. Then select a time under **Sleep after**. The app saves both in the app state file, not in `config.toml`.
+Camera detection is off by default. To turn it on, select **Wallpaper**, select **Sleep**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
 
-When camera detection is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time choices are 1, 2, 5, 10, 15, and 30 minutes, and 1 hour. The default is 5 minutes. When camera detection is off, the app does not open the camera.
+When camera detection is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
 
 The app uses the first camera that the system reports. A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
 
@@ -156,6 +156,6 @@ The app turns the display off with a command that turns off every display of the
 | macOS | `pmset displaysleepnow`. `caffeinate -u` wakes the display. | Allow the app or its terminal in **System Settings > Privacy & Security > Camera**. |
 | Linux | `kscreen-doctor --dpms` on KDE Plasma (Wayland), the Mutter power mode on GNOME, or `xset dpms` on X11. Other desktops are not supported. | Your user needs read access to the camera device, such as `/dev/video0`. |
 
-If the camera is denied, missing, or disconnected, the page shows the reason. While camera detection is on, the app tries the camera again every 30 seconds, so a camera that you connect later starts to work. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
+If the camera is denied, missing, or disconnected, the page shows the reason. The app does not use another camera in place of a selected camera that is disconnected. While camera detection is on, the app tries the camera again every 30 seconds, so a camera that you connect later starts to work. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
 
-`--export-profile` keeps the sleep time but turns camera detection off. Turn it on again on the new device.
+`--export-profile` keeps the sleep time but turns camera detection off and clears the selected camera. Turn it on again on the new device.

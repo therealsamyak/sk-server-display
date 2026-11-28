@@ -122,6 +122,8 @@ pub struct StatusPicker {
     name: Entity<PickerInput>,
     interval: [Entity<PickerInput>; 3],
     presence: Entity<StatusPresence>,
+    presence_timeout: [Entity<PickerInput>; 2],
+    presence_validation: Option<&'static str>,
     list_scroll: ScrollHandle,
     gallery_scroll: ScrollHandle,
     gallery_press: Option<(Pixels, Pixels)>,
@@ -167,6 +169,9 @@ impl StatusPicker {
             interval: INTERVAL_FIELDS
                 .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
             presence,
+            presence_timeout: status_picker_presence::PRESENCE_TIMEOUT_FIELDS
+                .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
+            presence_validation: None,
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             gallery_press: None,
@@ -176,6 +181,7 @@ impl StatusPicker {
             _presence_changes: presence_changes,
         };
         picker.reset_interval(window, cx);
+        picker.reset_presence_timeout(window, cx);
         picker.load_thumbnails(cx);
         cx.on_release(|picker, cx| {
             for thumbnail in picker.thumbnails.values() {
@@ -305,6 +311,9 @@ impl StatusPicker {
         self.import = None;
         self.name_form = None;
         self.validation = None;
+        if page == PickerPage::Sleep {
+            self.open_sleep_page(window, cx);
+        }
         self.focus_status_picker(window, cx);
         cx.notify();
     }

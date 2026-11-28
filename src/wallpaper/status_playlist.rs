@@ -690,6 +690,7 @@ mod tests {
         state.presence = PresenceSettings {
             enabled: true,
             absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
+            camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
         };
         state.save_status_playback(&path).unwrap();
         let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();

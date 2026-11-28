@@ -13,7 +13,10 @@ use image::{ImageFormat, RgbImage};
 use nokhwa::{
     Buffer, Camera, NokhwaError,
     pixel_format::RgbFormat,
-    utils::{CameraFormat, FrameFormat, RequestedFormat, RequestedFormatType},
+    utils::{
+        ApiBackend, CameraFormat, CameraIndex, CameraInfo, FrameFormat, RequestedFormat,
+        RequestedFormatType,
+    },
 };
 
 use super::presence_detector::PersonDetector;
@@ -51,6 +54,8 @@ pub(crate) enum PresenceFailure {
     PermissionDenied,
     /// No camera is connected.
     NoCamera,
+    /// The camera that the user chose is not connected.
+    CameraMissing,
     /// The camera could not open, or it stopped sending frames.
     CameraError(String),
     /// The person detector could not run.
@@ -63,6 +68,7 @@ impl PresenceFailure {
         match self {
             Self::PermissionDenied => CAMERA_DENIED_TEXT.into(),
             Self::NoCamera => "No camera found.".into(),
+            Self::CameraMissing => "The selected camera is not connected.".into(),
             Self::CameraError(error) => format!("Camera unavailable: {error}."),
             Self::DetectorError(error) => format!("Person detection unavailable: {error}."),
         }
@@ -77,6 +83,117 @@ const CAMERA_DENIED_TEXT: &str =
     "Camera access denied. Allow desktop apps in Settings > Privacy & security > Camera.";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const CAMERA_DENIED_TEXT: &str = "Camera access denied. Check the camera device permissions.";
+
+/// Camera that the user can choose on the Sleep page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PresenceCameraChoice {
+    /// Saved camera ID. It stays the same while the camera is connected.
+    pub(crate) id: String,
+    /// Camera name from the operating system.
+    pub(crate) name: String,
+    index: CameraIndex,
+}
+
+fn presence_camera_backend() -> Result<ApiBackend, PresenceFailure> {
+    nokhwa::native_api_backend()
+        .ok_or_else(|| PresenceFailure::CameraError("this platform has no camera backend".into()))
+}
+
+/// Lists the connected cameras, in the order the camera worker uses.
+///
+/// The list call blocks. Run it off the UI thread.
+pub(crate) fn list_presence_cameras() -> Result<Vec<PresenceCameraChoice>, PresenceFailure> {
+    // Debug builds accept fake camera names for native UI QA on hosts with no camera.
+    #[cfg(debug_assertions)]
+    if let Ok(names) = std::env::var("STATUS_DISPLAY_CAMERA_FIXTURE") {
+        return Ok(fixture_presence_cameras(&names));
+    }
+    let cameras = nokhwa::query(presence_camera_backend()?)
+        .map_err(|error| classify_camera_error(&error, "could not list cameras"))?;
+    Ok(cameras.iter().filter_map(presence_camera_choice).collect())
+}
+
+/// Fake cameras from a comma-separated name list. They never open.
+#[cfg(debug_assertions)]
+fn fixture_presence_cameras(names: &str) -> Vec<PresenceCameraChoice> {
+    names
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .zip(1..)
+        .map(|(name, number)| PresenceCameraChoice {
+            id: format!("fixture-camera-{number}"),
+            name: name.into(),
+            index: CameraIndex::String(format!("fixture-camera-{number}")),
+        })
+        .collect()
+}
+
+/// Picks the saved camera. With no saved camera, picks the first camera.
+fn select_presence_camera(
+    cameras: Vec<PresenceCameraChoice>,
+    saved: Option<&str>,
+) -> Result<PresenceCameraChoice, PresenceFailure> {
+    if cameras.is_empty() {
+        return Err(PresenceFailure::NoCamera);
+    }
+    let mut cameras = cameras.into_iter();
+    match saved {
+        None => cameras.next().ok_or(PresenceFailure::NoCamera),
+        Some(saved) => cameras
+            .find(|camera| camera.id == saved)
+            .ok_or(PresenceFailure::CameraMissing),
+    }
+}
+
+/// Windows and macOS give each camera a stable ID in `misc`.
+#[cfg(not(target_os = "linux"))]
+fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
+    let id = if info.misc().is_empty() {
+        info.description()
+    } else {
+        info.misc()
+    };
+    Some(PresenceCameraChoice {
+        id,
+        name: info.human_name(),
+        index: info.index().clone(),
+    })
+}
+
+/// Linux lists each video node. A webcam can have more than one node, such as
+/// a metadata node. Keep only the first node of each device. The ID is the
+/// `/dev/v4l/by-id` link, which stays the same when device numbers change.
+#[cfg(target_os = "linux")]
+fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
+    use std::{fs, path::PathBuf};
+
+    let CameraIndex::Index(number) = info.index() else {
+        return None;
+    };
+    let node_index = fs::read_to_string(format!("/sys/class/video4linux/video{number}/index")).ok();
+    if !v4l_primary_node(node_index.as_deref()) {
+        return None;
+    }
+    let node = PathBuf::from(format!("/dev/video{number}"));
+    let stable_link = fs::read_dir("/dev/v4l/by-id").ok().and_then(|links| {
+        links
+            .filter_map(Result::ok)
+            .map(|link| link.path())
+            .find(|link| fs::canonicalize(link).is_ok_and(|target| target == node))
+    });
+    Some(PresenceCameraChoice {
+        id: stable_link.unwrap_or(node).to_string_lossy().into_owned(),
+        name: info.human_name(),
+        index: info.index().clone(),
+    })
+}
+
+/// True for the first video node of a Linux device, or when sysfs has no index.
+#[cfg(target_os = "linux")]
+fn v4l_primary_node(sysfs_index: Option<&str>) -> bool {
+    sysfs_index.is_none_or(|index| index.trim() == "0")
+}
 
 /// Source of camera frames for the detection loop.
 pub(super) trait PresenceFrameSource {
@@ -129,20 +246,23 @@ pub(super) fn run_presence_loop(
     }
 }
 
-/// Opens the first camera and reports presence until the controller stops.
+/// Opens the saved camera, or the first camera, and reports presence until
+/// the controller stops.
 ///
 /// Drop the `stop` sender to end the worker. The worker also ends when the
 /// signal receiver is dropped.
 pub(super) fn run_presence_camera(
     stop: Receiver<()>,
     signals: async_channel::Sender<PresenceSignal>,
+    camera: Option<String>,
 ) {
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
         // Load the detector first, so a detector failure never turns on the camera.
         let detector = PersonDetector::new_person_detector()
             .map_err(|error| WorkerExit::Failed(PresenceFailure::DetectorError(error)))?;
-        let (mut camera, name) = open_presence_camera().map_err(WorkerExit::Failed)?;
+        let (mut camera, name) =
+            open_presence_camera(camera.as_deref()).map_err(WorkerExit::Failed)?;
         if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
             return Err(WorkerExit::Stopped);
         }
@@ -220,15 +340,17 @@ impl PresenceFrameSource for PresenceCamera {
     }
 }
 
-fn open_presence_camera() -> Result<(PresenceCamera, String), PresenceFailure> {
-    let backend = nokhwa::native_api_backend().ok_or_else(|| {
-        PresenceFailure::CameraError("this platform has no camera backend".into())
-    })?;
-    let cameras = nokhwa::query(backend)
-        .map_err(|error| classify_camera_error(&error, "could not list cameras"))?;
-    let info = cameras.first().ok_or(PresenceFailure::NoCamera)?;
+fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String), PresenceFailure> {
+    let backend = presence_camera_backend()?;
+    let choice = select_presence_camera(list_presence_cameras()?, saved)?;
+    #[cfg(debug_assertions)]
+    if choice.id.starts_with("fixture-camera-") {
+        return Err(PresenceFailure::CameraError(
+            "fixture cameras do not open".into(),
+        ));
+    }
     let any_format = RequestedFormat::new::<RgbFormat>(RequestedFormatType::None);
-    let mut camera = Camera::with_backend(info.index().clone(), any_format, backend)
+    let mut camera = Camera::with_backend(choice.index, any_format, backend)
         .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
     match camera.compatible_camera_formats() {
         Ok(formats) => {
@@ -244,7 +366,7 @@ fn open_presence_camera() -> Result<(PresenceCamera, String), PresenceFailure> {
     camera
         .open_stream()
         .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
-    Ok((PresenceCamera { camera }, info.human_name()))
+    Ok((PresenceCamera { camera }, choice.name))
 }
 
 /// Chooses a small camera format that the decoder reads, near 640 × 480.
@@ -439,6 +561,48 @@ mod tests {
             Some(format(640, 480, FrameFormat::MJPEG, 15))
         );
         assert_eq!(choose_presence_camera_format(&[]), None);
+    }
+
+    fn camera_choice(id: &str) -> PresenceCameraChoice {
+        PresenceCameraChoice {
+            id: id.into(),
+            name: format!("Camera {id}"),
+            index: CameraIndex::Index(0),
+        }
+    }
+
+    #[test]
+    fn camera_selection_uses_the_saved_camera_or_the_first_camera() {
+        let cameras = || vec![camera_choice("front"), camera_choice("usb")];
+        assert_eq!(
+            select_presence_camera(cameras(), None),
+            Ok(camera_choice("front"))
+        );
+        assert_eq!(
+            select_presence_camera(cameras(), Some("usb")),
+            Ok(camera_choice("usb"))
+        );
+        // A disconnected camera never falls back to another camera.
+        assert_eq!(
+            select_presence_camera(cameras(), Some("gone")),
+            Err(PresenceFailure::CameraMissing)
+        );
+        assert_eq!(
+            select_presence_camera(Vec::new(), Some("usb")),
+            Err(PresenceFailure::NoCamera)
+        );
+        assert_eq!(
+            select_presence_camera(Vec::new(), None),
+            Err(PresenceFailure::NoCamera)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_lists_only_the_first_node_of_each_device() {
+        assert!(v4l_primary_node(Some("0\n")));
+        assert!(v4l_primary_node(None));
+        assert!(!v4l_primary_node(Some("1\n")));
     }
 
     #[test]

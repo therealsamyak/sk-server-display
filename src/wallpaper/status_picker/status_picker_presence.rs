@@ -1,41 +1,158 @@
 //! Sleep page of the Wallpaper settings: a switch for camera detection and,
-//! while it is on, the time with no person before the display sleeps.
+//! while it is on, the camera and the time with no person before the display sleeps.
 
 use std::num::NonZeroU32;
 
 use gpui::{
-    Context, Div, FontWeight, Role, SharedString, Stateful, Toggled, div, prelude::*, px, rgb,
+    App, Context, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
+    px, rgb,
 };
 
 use super::{
     ButtonTone, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE,
-    PICKER_TEXT, StatusPicker, StatusPickerEvent, button, selected_tone,
+    PICKER_TEXT, StatusPicker, StatusPickerEvent, button, selected_tone, validation_notice,
 };
-use crate::platform::PresenceSettings;
+use crate::platform::{
+    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
+    PresenceSettings,
+};
 
-/// Choices for the time with no person before the display sleeps, in seconds.
-const SLEEP_AFTER_CHOICES: [(u32, &str); 7] = [
-    (60, "1 min"),
-    (2 * 60, "2 min"),
-    (5 * 60, "5 min"),
-    (10 * 60, "10 min"),
-    (15 * 60, "15 min"),
-    (30 * 60, "30 min"),
-    (60 * 60, "1 hour"),
+const SECONDS_PER_MINUTE: u32 = 60;
+/// Labels and upper limits of the sleep time fields.
+pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
+    ("Minutes", MAX_PRESENCE_TIMEOUT_SECONDS / SECONDS_PER_MINUTE),
+    ("Seconds", SECONDS_PER_MINUTE - 1),
 ];
-/// Width of the settings row, so the switch stays near its label.
+const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
+/// Width of the settings column, so the switch stays near its label.
 const SLEEP_SETTINGS_WIDTH: f32 = 640.;
 const SWITCH_WIDTH: f32 = 44.;
 const SWITCH_HEIGHT: f32 = 24.;
 const SWITCH_KNOB: f32 = 18.;
 
+/// Splits a sleep time into minutes and seconds for the fields.
+fn presence_timeout_parts(seconds: u32) -> [u32; 2] {
+    [seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE]
+}
+
+/// Reads the minutes and seconds fields. Empty fields count as zero.
+fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
+    let parse = |text: &str| {
+        if text.is_empty() {
+            Some(0)
+        } else {
+            text.parse::<u32>().ok()
+        }
+    };
+    let (minutes, seconds) = (parse(minutes)?, parse(seconds)?);
+    if seconds >= SECONDS_PER_MINUTE {
+        return None;
+    }
+    let total = minutes
+        .checked_mul(SECONDS_PER_MINUTE)?
+        .checked_add(seconds)?;
+    (MIN_PRESENCE_TIMEOUT_SECONDS..=MAX_PRESENCE_TIMEOUT_SECONDS)
+        .contains(&total)
+        .then(|| NonZeroU32::new(total))
+        .flatten()
+}
+
+/// Camera button labels. Cameras with the same name get a number, such as `Webcam (2)`.
+fn presence_camera_labels(names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, &name)| {
+            let earlier = names[..index]
+                .iter()
+                .filter(|&&other| other == name)
+                .count();
+            if earlier == 0 {
+                name.to_owned()
+            } else {
+                format!("{name} ({})", earlier + 1)
+            }
+        })
+        .collect()
+}
+
+/// True for the camera the worker opens: the saved camera, or the first camera.
+fn presence_camera_selected(saved: Option<&str>, index: usize, id: &str) -> bool {
+    saved.map_or(index == 0, |saved| saved == id)
+}
+
 impl StatusPicker {
+    /// Shows the saved sleep time and lists the cameras again.
+    pub(super) fn open_sleep_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.presence_validation = None;
+        self.reset_presence_timeout(window, cx);
+        self.presence
+            .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
+    }
+
+    /// Shows the saved sleep time in the minutes and seconds fields.
+    pub(super) fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
+        let seconds = self
+            .presence
+            .read(cx)
+            .presence_settings()
+            .absence_timeout_seconds;
+        self.show_presence_timeout(seconds, window, cx);
+    }
+
+    /// Writes a sleep time into the minutes and seconds fields.
+    fn show_presence_timeout(&self, seconds: NonZeroU32, window: &Window, cx: &mut Context<Self>) {
+        for (field, value) in self
+            .presence_timeout
+            .iter()
+            .zip(presence_timeout_parts(seconds.get()))
+        {
+            field.update(cx, |field, cx| {
+                field.set_picker_input(value.to_string(), window, cx)
+            });
+        }
+    }
+
+    fn read_presence_timeout(&self, cx: &App) -> Option<NonZeroU32> {
+        let [minutes, seconds] = self
+            .presence_timeout
+            .each_ref()
+            .map(|field| field.read(cx).picker_input_text());
+        parse_presence_timeout(minutes, seconds)
+    }
+
     fn save_presence(&mut self, settings: PresenceSettings, cx: &mut Context<Self>) {
         cx.emit(StatusPickerEvent::SavePresence { settings });
         cx.notify();
     }
 
-    /// Camera detection switch, description, and sleep time.
+    /// Turns camera detection on or off and shows the saved sleep time again.
+    fn toggle_camera_detection(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let mut settings = self.presence.read(cx).presence_settings().clone();
+        settings.enabled = !settings.enabled;
+        self.save_presence(settings, cx);
+        self.presence_validation = None;
+        self.reset_presence_timeout(window, cx);
+    }
+
+    /// Validates the minutes and seconds fields and saves the sleep time.
+    fn save_presence_timeout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(absence_timeout_seconds) = self.read_presence_timeout(cx) else {
+            self.presence_validation = Some(PRESENCE_TIMEOUT_HINT);
+            cx.notify();
+            return;
+        };
+        self.presence_validation = None;
+        let settings = PresenceSettings {
+            absence_timeout_seconds,
+            ..self.presence.read(cx).presence_settings().clone()
+        };
+        self.save_presence(settings, cx);
+        // The status view applies the saved settings later, so show the new time directly.
+        self.show_presence_timeout(absence_timeout_seconds, window, cx);
+    }
+
+    /// Camera detection switch, description, camera, and sleep time.
     pub(super) fn sleep_page(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
@@ -46,7 +163,8 @@ impl StatusPicker {
 
     fn sleep_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let presence = self.presence.read(cx);
-        let settings = presence.presence_settings();
+        let settings = presence.presence_settings().clone();
+        let cameras = presence.presence_cameras().to_vec();
         let notice = presence.presence_notice_text();
         div()
             .id("sleep-page")
@@ -58,7 +176,7 @@ impl StatusPicker {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_5()
                     .w_full()
                     .max_w(px(SLEEP_SETTINGS_WIDTH))
                     .child(
@@ -77,30 +195,28 @@ impl StatusPicker {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child("Use camera detection"),
                                     )
-                                    .child(self.camera_detection_switch(settings, cx)),
+                                    .child(self.camera_detection_switch(settings.enabled, cx)),
                             )
                             .child(div().text_color(rgb(PICKER_MUTED)).child(
-                                "Use the camera to sleep the display when no one is around.",
+                                "Use the camera to sleep automatically when no one is around.",
                             )),
                     )
                     .when(settings.enabled, |page| {
-                        page.child(self.sleep_after_choices(settings, cx))
-                            .children(notice.map(|notice| {
-                                div()
-                                    .id("sleep-notice")
-                                    .text_color(rgb(PICKER_ERROR))
-                                    .child(notice)
-                            }))
+                        page.when(!cameras.is_empty(), |page| {
+                            page.child(self.camera_choices(&settings, &cameras, cx))
+                        })
+                        .child(self.sleep_after_fields(cx))
+                        .children(notice.map(|notice| {
+                            div()
+                                .id("sleep-notice")
+                                .text_color(rgb(PICKER_ERROR))
+                                .child(notice)
+                        }))
                     }),
             )
     }
 
-    fn camera_detection_switch(
-        &self,
-        settings: PresenceSettings,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let enabled = settings.enabled;
+    fn camera_detection_switch(&self, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2.;
         div()
             .id("camera-detection-switch")
@@ -140,57 +256,86 @@ impl StatusPicker {
                     .rounded_full()
                     .bg(rgb(PICKER_TEXT)),
             )
-            .on_click(cx.listener(move |picker, _, _, cx| {
-                picker.save_presence(
-                    PresenceSettings {
-                        enabled: !enabled,
-                        ..settings
-                    },
-                    cx,
-                );
+            .on_click(cx.listener(|picker, _, window, cx| {
+                picker.toggle_camera_detection(window, cx);
             }))
     }
 
-    fn sleep_after_choices(&self, settings: PresenceSettings, cx: &mut Context<Self>) -> Div {
-        let current = settings.absence_timeout_seconds.get();
+    fn camera_choices(
+        &self,
+        settings: &PresenceSettings,
+        cameras: &[PresenceCameraChoice],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Camera"))
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    cameras
+                        .iter()
+                        .zip(presence_camera_labels(
+                            &cameras
+                                .iter()
+                                .map(|camera| camera.name.as_str())
+                                .collect::<Vec<_>>(),
+                        ))
+                        .enumerate()
+                        .map(|(index, (camera, label))| {
+                            let selected = presence_camera_selected(
+                                settings.camera.as_deref(),
+                                index,
+                                &camera.id,
+                            );
+                            let choice = PresenceSettings {
+                                camera: Some(camera.id.clone()),
+                                ..settings.clone()
+                            };
+                            button(
+                                SharedString::from(format!("sleep-camera-{index}")),
+                                label,
+                                selected_tone(selected),
+                            )
+                            .max_w(px(SLEEP_SETTINGS_WIDTH))
+                            .aria_selected(selected)
+                            .on_click(cx.listener(
+                                move |picker, _, _, cx| {
+                                    picker.save_presence(choice.clone(), cx);
+                                },
+                            ))
+                        }),
+                ),
+            )
+    }
+
+    fn sleep_after_fields(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Sleep after"))
             .child(
-                div().flex().flex_wrap().gap_2().children(
-                    SLEEP_AFTER_CHOICES
-                        .into_iter()
-                        .filter_map(|(seconds, label)| {
-                            let absence_timeout_seconds = NonZeroU32::new(seconds)?;
-                            let selected = seconds == current;
-                            Some(
-                                button(
-                                    SharedString::from(format!("sleep-after-{seconds}")),
-                                    label,
-                                    if selected {
-                                        selected_tone(true)
-                                    } else {
-                                        ButtonTone::Normal
-                                    },
-                                )
-                                .aria_selected(selected)
-                                .on_click(cx.listener(
-                                    move |picker, _, _, cx| {
-                                        picker.save_presence(
-                                            PresenceSettings {
-                                                absence_timeout_seconds,
-                                                ..settings
-                                            },
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            )
-                        }),
-                ),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_2()
+                    .children(PRESENCE_TIMEOUT_FIELDS.iter().enumerate().map(
+                        |(index, &(label, limit))| {
+                            self.number_field(&self.presence_timeout[index], label, limit, cx)
+                        },
+                    ))
+                    .child(
+                        button("save-sleep-time", "Save", ButtonTone::Normal).on_click(
+                            cx.listener(|picker, _, window, cx| {
+                                picker.save_presence_timeout(window, cx);
+                            }),
+                        ),
+                    ),
             )
+            .children(self.presence_validation.map(validation_notice))
     }
 }
 
@@ -199,19 +344,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sleep_after_choices_are_valid_and_include_the_default() {
+    fn timeout_fields_round_trip_and_show_five_minutes_by_default() {
         let default = PresenceSettings::default().absence_timeout_seconds.get();
-        assert!(
-            SLEEP_AFTER_CHOICES
-                .iter()
-                .any(|&(seconds, _)| seconds == default)
+        assert_eq!(presence_timeout_parts(default), [5, 0]);
+        assert_eq!(presence_timeout_parts(95), [1, 35]);
+        assert_eq!(
+            parse_presence_timeout("1", "35").map(NonZeroU32::get),
+            Some(95)
         );
-        for (seconds, _) in SLEEP_AFTER_CHOICES {
-            let settings = PresenceSettings {
-                enabled: true,
-                absence_timeout_seconds: NonZeroU32::new(seconds).unwrap(),
-            };
-            settings.validate_presence_settings().unwrap();
+        assert_eq!(
+            parse_presence_timeout("", "10").map(NonZeroU32::get),
+            Some(10)
+        );
+        assert_eq!(
+            parse_presence_timeout("1440", "").map(NonZeroU32::get),
+            Some(86_400)
+        );
+    }
+
+    #[test]
+    fn camera_labels_number_repeated_names() {
+        assert_eq!(
+            presence_camera_labels(&["Webcam", "Front", "Webcam"]),
+            ["Webcam", "Front", "Webcam (2)"]
+        );
+    }
+
+    #[test]
+    fn first_camera_is_selected_until_the_user_chooses_one() {
+        assert!(presence_camera_selected(None, 0, "front"));
+        assert!(!presence_camera_selected(None, 1, "usb"));
+        assert!(presence_camera_selected(Some("usb"), 1, "usb"));
+        assert!(!presence_camera_selected(Some("usb"), 0, "front"));
+        // A missing saved camera selects no button.
+        assert!(!presence_camera_selected(Some("gone"), 0, "front"));
+    }
+
+    #[test]
+    fn timeout_fields_reject_out_of_range_values() {
+        for (minutes, seconds) in [("0", "9"), ("", ""), ("1", "60"), ("1440", "1"), ("x", "0")] {
+            assert_eq!(
+                parse_presence_timeout(minutes, seconds),
+                None,
+                "{minutes}:{seconds}"
+            );
         }
     }
 }

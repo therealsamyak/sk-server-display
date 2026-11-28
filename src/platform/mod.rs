@@ -17,4 +17,7 @@ pub(crate) use status_display::DisplaySelector;
 pub(crate) use status_power::{
     BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
 };
-pub(crate) use status_presence::{PresenceSettings, StatusPresence};
+pub(crate) use status_presence::{
+    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
+    PresenceSettings, StatusPresence,
+};
