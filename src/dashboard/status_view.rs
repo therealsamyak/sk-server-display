@@ -30,6 +30,7 @@ use super::{
     status_format::status_clock_text_valid_for,
     status_panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
     status_redraw::StatusRedrawTimer,
+    status_release_check::StatusReleaseCheck,
     status_theme::{Scale, StatusLayout, StatusTheme},
     status_window::StatusDisplayApp,
 };
@@ -72,6 +73,8 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
 
 /// Per-window settings of the status view.
 pub struct StatusViewSettings {
+    /// One background release check shared by each status window.
+    pub(super) release_check: Entity<StatusReleaseCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
     pub local_offset: UtcOffset,
@@ -111,7 +114,7 @@ pub struct StatusView {
     power: Entity<StatusPower>,
     first_frame_requested: bool,
     refresh_failed: bool,
-    update_busy: bool,
+    show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
     redraw: StatusRedrawTimer,
     _subscriptions: Vec<Subscription>,
@@ -171,6 +174,7 @@ impl StatusView {
                 }
                 cx.notify();
             }),
+            cx.observe(&settings.release_check, Self::release_check_finished),
         ];
         let mut view = Self {
             board,
@@ -198,7 +202,7 @@ impl StatusView {
             power,
             first_frame_requested: false,
             refresh_failed: false,
-            update_busy: false,
+            show_release_result: false,
             update_dialog: None,
             redraw: StatusRedrawTimer::default(),
             _subscriptions: subscriptions,

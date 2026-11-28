@@ -12,7 +12,10 @@ use time::UtcOffset;
 use crate::platform::DisplaySelector;
 
 use crate::{
-    dashboard::status_view::{StatusView, StatusViewSettings},
+    dashboard::{
+        status_release_check::StatusReleaseCheck,
+        status_view::{StatusView, StatusViewSettings},
+    },
     metrics::{StatusBoard, StatusConfig, StatusConfigFile},
     platform::{DisplayChoice, choose_status_display, ordered_status_displays},
     wallpaper::{StatusCarousel, find_style_wallpapers},
@@ -36,6 +39,7 @@ pub struct StatusWindowSettings {
 pub struct StatusDisplayApp {
     board: Entity<StatusBoard>,
     carousel: Entity<StatusCarousel>,
+    release_check: Entity<StatusReleaseCheck>,
     config: StatusConfig,
     settings: StatusWindowSettings,
     selector: DisplaySelector,
@@ -77,6 +81,7 @@ impl StatusDisplayApp {
             Self {
                 board,
                 carousel,
+                release_check: cx.new(|_| StatusReleaseCheck::default()),
                 config,
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,
@@ -89,7 +94,11 @@ impl StatusDisplayApp {
                 _display_subscription: display_subscription,
             }
         });
-        app.update(cx, |app, cx| app.reconcile_status_display(cx));
+        app.update(cx, |app, cx| {
+            app.reconcile_status_display(cx);
+            app.release_check
+                .update(cx, |check, cx| check.start_release_check(cx));
+        });
         app
     }
 
@@ -233,10 +242,12 @@ impl StatusDisplayApp {
         let local_offset = self.settings.local_offset;
         let keep_awake = self.keep_awake;
         let carousel = self.carousel.clone();
+        let release_check = self.release_check.clone();
         match cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 StatusView::new_status_view(
                     StatusViewSettings {
+                        release_check,
                         display_label: label,
                         local_offset,
                         keep_awake,

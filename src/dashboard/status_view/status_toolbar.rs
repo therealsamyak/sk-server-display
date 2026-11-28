@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Window, deferred, div, prelude::*,
-    relative,
+    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Stateful, Window, deferred, div,
+    prelude::*, relative,
 };
 
 use super::{
@@ -201,19 +201,7 @@ impl StatusView {
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
             .child(self.refresh_controls(s, theme, cx))
-            .child(
-                control_button(
-                    s,
-                    theme,
-                    "control-update",
-                    concat!("v", env!("CARGO_PKG_VERSION")),
-                    cx.listener(|view, _, window, cx| view.check_for_updates(window, cx)),
-                )
-                .aria_label(concat!(
-                    "Check for updates. Version ",
-                    env!("CARGO_PKG_VERSION")
-                )),
-            )
+            .child(self.version_control(s, theme, cx))
             .child(control_button(
                 s,
                 theme,
@@ -221,6 +209,40 @@ impl StatusView {
                 "Quit",
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
+    }
+
+    fn version_control(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Stateful<Div> {
+        const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+        const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
+        let update = self.settings.release_check.read(cx).available_release();
+        let (label, accessible_label) = match update {
+            Some(update) => (
+                UPDATE_LABEL,
+                format!(
+                    "Update to version {} is available. Installed {VERSION_LABEL}.",
+                    update.version
+                ),
+            ),
+            None => (
+                VERSION_LABEL,
+                format!("Check for updates. Installed {VERSION_LABEL}."),
+            ),
+        };
+        fixed_width_control_button(
+            s,
+            theme,
+            "control-update",
+            label,
+            &[VERSION_LABEL, UPDATE_LABEL],
+            cx.listener(|view, _, _, cx| view.check_for_updates(cx)),
+        )
+        .aria_label(accessible_label)
+        .justify_center()
+        .when(update.is_some(), |button| {
+            button
+                .border_color(theme.info().opacity(0.65))
+                .text_color(theme.info())
+        })
     }
 
     /// Show a second, matching button below Refresh while either button is hovered.

@@ -2,18 +2,22 @@
 
 use std::process::ChildStdin;
 
-use gpui::{AppContext as _, Context, Div, FontWeight, Global, Window, div, prelude::*, px};
+use gpui::{
+    AppContext as _, Context, Div, Entity, FontWeight, Global, Window, div, prelude::*, px,
+};
 
 use crate::{
     platform::{
-        status_release::{ReleaseCheck, ReleaseUpdate, check_display_release},
+        status_release::{ReleaseCheck, ReleaseUpdate},
         status_update::prepare_app_update,
     },
     status_fonts::STATUS_SANS_FONT_FAMILY,
     wallpaper::plain_status_style,
 };
 
-use super::{Scale, StatusTheme, StatusView, status_view_layout::control_button};
+use super::{
+    Scale, StatusReleaseCheck, StatusTheme, StatusView, status_view_layout::control_button,
+};
 
 // The exit signal stays open until the application has shut down.
 struct UpdateExitSignal(#[allow(dead_code)] ChildStdin);
@@ -31,36 +35,47 @@ pub(super) enum StatusUpdateDialog {
 }
 
 impl StatusView {
-    pub(super) fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_busy {
-            return;
+    /// Open the cached update, or show the result of a manual check.
+    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let check = &self.settings.release_check;
+        if let Some(update) = check.read(cx).available_release() {
+            self.update_dialog = Some(StatusUpdateDialog::Available(update.clone()));
+            cx.notify();
+        } else {
+            self.show_release_result = true;
+            check.update(cx, |check, cx| check.start_release_check(cx));
         }
-        self.update_busy = true;
-        cx.notify();
-        let check = cx.background_spawn(async { check_display_release() });
-        cx.spawn_in(window, async move |view, cx| {
-            let result = check.await;
-            let _ = view.update_in(cx, |view, _, cx| {
-                view.update_busy = false;
-                view.update_dialog = Some(match result {
-                    Ok(ReleaseCheck::Available(update)) => StatusUpdateDialog::Available(update),
-                    Ok(ReleaseCheck::Unavailable) => StatusUpdateDialog::Notice {
-                        title: "No public release is available",
-                        detail: None,
-                    },
-                    Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice {
-                        title: "You're up to date",
-                        detail: Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
-                    },
-                    Err(error) => StatusUpdateDialog::Notice {
-                        title: "Could not check for updates",
-                        detail: Some(format!("{error:#}")),
-                    },
-                });
-                cx.notify();
+    }
+
+    /// Update the version indicator and open a dialog only for a requested result.
+    pub(super) fn release_check_finished(
+        &mut self,
+        check: Entity<StatusReleaseCheck>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.show_release_result
+            && let StatusReleaseCheck::Finished(result) = check.read(cx)
+        {
+            self.show_release_result = false;
+            self.update_dialog = Some(match result {
+                Ok(ReleaseCheck::Available(update)) => {
+                    StatusUpdateDialog::Available(update.clone())
+                }
+                Ok(ReleaseCheck::Unavailable) => StatusUpdateDialog::Notice {
+                    title: "No public release is available",
+                    detail: None,
+                },
+                Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice {
+                    title: "You're up to date",
+                    detail: Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
+                },
+                Err(error) => StatusUpdateDialog::Notice {
+                    title: "Could not check for updates",
+                    detail: Some(error.clone()),
+                },
             });
-        })
-        .detach();
+        }
+        cx.notify();
     }
 
     pub(super) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
