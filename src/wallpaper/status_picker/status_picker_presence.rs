@@ -24,6 +24,8 @@ pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
     ("Seconds", SECONDS_PER_MINUTE - 1),
 ];
 const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
+/// Upstream license of the bundled YOLOX-Nano model, pinned to the copied commit.
+const YOLOX_LICENSE_URL: &str = "https://github.com/Megvii-BaseDetection/YOLOX/blob/6ddff4824372906469a7fae2dc3206c7aa4bbaee/LICENSE";
 /// Width of the settings column, so the switch stays near its label.
 const SLEEP_SETTINGS_WIDTH: f32 = 640.;
 const SWITCH_WIDTH: f32 = 44.;
@@ -212,6 +214,7 @@ impl StatusPicker {
                                 .text_color(rgb(PICKER_ERROR))
                                 .child(notice)
                         }))
+                        .child(model_license_line())
                     }),
             )
     }
@@ -337,6 +340,31 @@ impl StatusPicker {
             )
             .children(self.presence_validation.map(validation_notice))
     }
+}
+
+/// Credit line for the bundled person detector, with a link to its license.
+fn model_license_line() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .text_sm()
+        .text_color(rgb(PICKER_MUTED))
+        .child("Uses YOLOX-Nano by Megvii.")
+        .child(
+            div()
+                .id("yolox-license-link")
+                .role(Role::Link)
+                .aria_label("View license")
+                .text_color(rgb(PICKER_FOCUS))
+                .underline()
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(|style| style.text_color(rgb(PICKER_TEXT)))
+                .child("View license")
+                .on_click(|_, _, cx| cx.open_url(YOLOX_LICENSE_URL)),
+        )
 }
 
 #[cfg(test)]
