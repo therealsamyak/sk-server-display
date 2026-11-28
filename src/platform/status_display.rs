@@ -6,6 +6,8 @@ use std::str::FromStr;
 /// Display selector from the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplaySelector {
+    /// The highest-numbered display.
+    Last,
     /// Windows: the physical built-in or external panel, never a virtual
     /// display. Other platforms: the primary display.
     Auto,
@@ -20,12 +22,13 @@ impl FromStr for DisplaySelector {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "last" => Ok(Self::Last),
             "auto" => Ok(Self::Auto),
             "primary" => Ok(Self::Primary),
             number => match number.parse::<usize>() {
                 Ok(number) if number >= 1 => Ok(Self::Number(number)),
                 _ => Err(format!(
-                    "invalid display selector `{value}`: use auto, primary, or a number from 1"
+                    "invalid display selector `{value}`: use last, auto, primary, or a number from 1"
                 )),
             },
         }
@@ -96,6 +99,7 @@ mod tests {
 
     #[test]
     fn parses_display_selectors() {
+        assert_eq!("last".parse(), Ok(DisplaySelector::Last));
         assert_eq!("auto".parse(), Ok(DisplaySelector::Auto));
         assert_eq!("primary".parse(), Ok(DisplaySelector::Primary));
         assert_eq!("2".parse(), Ok(DisplaySelector::Number(2)));

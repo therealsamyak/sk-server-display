@@ -39,6 +39,7 @@ pub fn choose_status_display(selector: DisplaySelector, cx: &App) -> Option<Disp
     };
 
     match selector {
+        DisplaySelector::Last => displays.last().map(|display| choice(display, "last")),
         DisplaySelector::Number(number) => {
             let display = displays.get(number - 1).or_else(|| displays.first())?;
             Some(choice(display, "selected"))

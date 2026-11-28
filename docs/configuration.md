@@ -133,7 +133,7 @@ command = "tailscale"
 Run the executable with `--help` to list its flags or `--version` to see the installed version.
 
 - `--config <file>` selects an existing config file.
-- `--display <selector>` accepts `auto` (default), `primary`, or a number starting at `1`. On Windows, `auto` prefers a physical display.
+- `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default opens on the highest-numbered display. On Windows, `auto` prefers a physical display.
 - `--windowed` starts the app in a window. The default is fullscreen.
 - `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
 - `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.

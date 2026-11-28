@@ -27,8 +27,8 @@ struct StatusDisplayArgs {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Display for the status window: `auto`, `primary`, or a number from 1.
-    #[arg(long, default_value = "auto")]
+    /// Display for the status window: `last`, `auto`, `primary`, or a number from 1.
+    #[arg(long, default_value = "last")]
     display: DisplaySelector,
 
     /// Open as a normal window instead of fullscreen.
