@@ -2,6 +2,7 @@
 
 mod status_picker_import;
 mod status_picker_input;
+mod status_picker_presence;
 
 use std::{
     collections::HashMap,
@@ -14,10 +15,11 @@ use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
     Render, RenderImage, Role, ScrollHandle, SharedString, Size, Stateful, StyledImage as _,
-    Window, div, img, point, prelude::*, px, rgb, rgba,
+    Subscription, Window, div, img, point, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
+    platform::{PresenceSettings, StatusPresence},
     status_fonts::STATUS_SANS_FONT_FAMILY,
     wallpaper::status_import::{ImportedWallpaper, WallpaperId},
     wallpaper::status_playlist::{
@@ -70,6 +72,8 @@ pub enum StatusPickerEvent {
         /// Settings to persist with the playback selection.
         settings: PlaylistSettings,
     },
+    /// Persist and apply the camera display sleep settings.
+    SavePresence { settings: PresenceSettings },
     /// Close the picker.
     Cancel,
 }
@@ -81,6 +85,7 @@ enum PickerPage {
     Import,
     Slideshows,
     AddStyles,
+    DisplaySleep,
 }
 
 #[derive(Clone, Copy)]
@@ -116,12 +121,16 @@ pub struct StatusPicker {
     focus: FocusHandle,
     name: Entity<PickerInput>,
     interval: [Entity<PickerInput>; 3],
+    presence: Entity<StatusPresence>,
+    presence_timeout: [Entity<PickerInput>; 2],
+    presence_validation: Option<&'static str>,
     list_scroll: ScrollHandle,
     gallery_scroll: ScrollHandle,
     gallery_press: Option<(Pixels, Pixels)>,
     gallery_dragged: bool,
     validation: Option<&'static str>,
     save_error: Option<String>,
+    _presence_changes: Subscription,
 }
 
 impl EventEmitter<StatusPickerEvent> for StatusPicker {}
@@ -133,10 +142,12 @@ impl StatusPicker {
         presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
         imports: Vec<ImportedWallpaper>,
         settings: PlaylistSettings,
+        presence: Entity<StatusPresence>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let presence_changes = cx.observe(&presence, |_, _, cx| cx.notify());
         focus.focus(window, cx);
         let page = if presets.is_some() {
             PickerPage::Presets
@@ -157,14 +168,20 @@ impl StatusPicker {
             name: cx.new(|cx| PickerInput::new_picker_input("Slideshow name", "Name", false, cx)),
             interval: INTERVAL_FIELDS
                 .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
+            presence,
+            presence_timeout: status_picker_presence::PRESENCE_TIMEOUT_FIELDS
+                .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
+            presence_validation: None,
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             gallery_press: None,
             gallery_dragged: false,
             validation: None,
             save_error: None,
+            _presence_changes: presence_changes,
         };
         picker.reset_interval(window, cx);
+        picker.reset_presence_timeout(window, cx);
         picker.load_thumbnails(cx);
         cx.on_release(|picker, cx| {
             for thumbnail in picker.thumbnails.values() {
@@ -294,6 +311,7 @@ impl StatusPicker {
         self.import = None;
         self.name_form = None;
         self.validation = None;
+        self.presence_validation = None;
         self.focus_status_picker(window, cx);
         cx.notify();
     }
@@ -448,7 +466,7 @@ impl StatusPicker {
                 };
                 &mut playlist.styles
             }
-            PickerPage::Slideshows | PickerPage::Import => return,
+            PickerPage::Slideshows | PickerPage::Import | PickerPage::DisplaySleep => return,
         };
         if let Some(index) = styles.iter().position(|entry| *entry == style) {
             styles.remove(index);
@@ -1012,7 +1030,7 @@ impl StatusPicker {
                             .gap_2()
                             .children(INTERVAL_FIELDS.iter().enumerate().map(
                                 |(index, &(label, limit))| {
-                                    self.interval_field(index, label, limit, cx)
+                                    self.number_field(&self.interval[index], label, limit, cx)
                                 },
                             ))
                             .child(
@@ -1094,13 +1112,15 @@ impl StatusPicker {
             )
     }
 
-    fn interval_field(
+    /// Numeric input with decrease and increase buttons.
+    fn number_field(
         &self,
-        index: usize,
+        input: &Entity<PickerInput>,
         label: &'static str,
         limit: u32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let field = input.clone();
         div()
             .id(label)
             .flex()
@@ -1108,17 +1128,18 @@ impl StatusPicker {
             .gap_1()
             .w(px(96.))
             .child(div().text_sm().text_color(rgb(PICKER_MUTED)).child(label))
-            .child(self.interval[index].clone())
+            .child(input.clone())
             .child(
                 div().flex().justify_between().gap_1().children(
                     [("Decrease", "−"), ("Increase", "+")]
                         .into_iter()
                         .map(|(action, glyph)| {
+                            let field = field.clone();
                             button(action, glyph, ButtonTone::Normal)
                                 .w(px(46.))
                                 .aria_label(format!("{action} {}", label.to_lowercase()))
-                                .on_click(cx.listener(move |picker, _, window, cx| {
-                                    picker.interval[index].update(cx, |field, cx| {
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    field.update(cx, |field, cx| {
                                         let previous =
                                             field.picker_input_text().parse::<u32>().unwrap_or(0);
                                         let value = if glyph == "+" {
@@ -1359,6 +1380,24 @@ impl Render for StatusPicker {
                                                     picker.set_page(PickerPage::Styles, window, cx);
                                                 }),
                                             ),
+                                        )
+                                        .child(
+                                            button(
+                                                "display-sleep-tab",
+                                                "Display sleep",
+                                                selected_tone(
+                                                    self.page == PickerPage::DisplaySleep,
+                                                ),
+                                            )
+                                            .on_click(
+                                                cx.listener(|picker, _, window, cx| {
+                                                    picker.set_page(
+                                                        PickerPage::DisplaySleep,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
                                         ),
                                 )
                             })
@@ -1413,6 +1452,7 @@ impl Render for StatusPicker {
                         }
                         PickerPage::Import => self.import_editor(cx),
                         PickerPage::Slideshows => self.slideshows(compact, cx),
+                        PickerPage::DisplaySleep => self.display_sleep_page(cx),
                     }),
             )
     }

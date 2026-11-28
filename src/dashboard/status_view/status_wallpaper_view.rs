@@ -381,8 +381,11 @@ impl StatusView {
         let presets = carousel.presets.clone();
         let imports = carousel.state.imports.clone();
         let settings = carousel.state.settings.clone();
+        let presence = self.settings.presence.clone();
         let picker = cx.new(|cx| {
-            StatusPicker::new_status_picker(active, presets, imports, settings, window, cx)
+            StatusPicker::new_status_picker(
+                active, presets, imports, settings, presence, window, cx,
+            )
         });
         let subscription = cx.subscribe_in(&picker, window, Self::handle_picker_event);
         self.picker = Some(PickerSession {
@@ -464,6 +467,19 @@ impl StatusView {
                     }
                     carousel.update_status_playback(next)
                 })
+            }
+            StatusPickerEvent::SavePresence { settings } => {
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.presence = *settings;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_ok() {
+                    self.settings.presence.update(cx, |presence, cx| {
+                        presence.apply_presence_settings(*settings, cx)
+                    });
+                }
+                result
             }
             StatusPickerEvent::Play { choice, settings } => {
                 let result = self.carousel.update(cx, |carousel, _| {

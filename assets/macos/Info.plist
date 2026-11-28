@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.therealsamyak.server-status-display</string>
+	<key>CFBundleName</key>
+	<string>Server Status Display</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Display sleep checks camera frames on this Mac to see whether a person is in view. Frames are never saved or uploaded.</string>
+</dict>
+</plist>

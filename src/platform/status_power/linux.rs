@@ -12,8 +12,8 @@ use futures_lite::{StreamExt as _, future::race};
 use gpui::{BackgroundExecutor, Context, Task};
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IDLE_INHIBITION_REASON,
-    IdlePowerState, StatusPower, format_battery_status,
+    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IdlePowerState, IdleRequest,
+    StatusPower, format_battery_status, run_display_power_command,
 };
 
 const UPOWER: &str = "org.freedesktop.UPower";
@@ -104,10 +104,14 @@ pub(super) struct DisplayPowerMonitor {
 
 impl DisplayPowerMonitor {
     /// Requests idle inhibition and reports its state to the toolbar.
-    pub(super) fn start(cx: &Context<StatusPower>) -> Self {
+    pub(super) fn start(
+        request: IdleRequest,
+        reason: &'static str,
+        cx: &Context<StatusPower>,
+    ) -> Self {
         let executor = cx.background_executor().clone();
         let monitor = cx.spawn(async move |power, cx| {
-            let error = match request_idle_inhibition(&executor).await {
+            let error = match request_idle_inhibition(&executor, request, reason).await {
                 Ok((session, mut owner_changes)) => {
                     if power
                         .update(cx, |power, cx| {
@@ -141,7 +145,13 @@ impl DisplayPowerMonitor {
 
 async fn request_idle_inhibition(
     executor: &BackgroundExecutor,
+    request: IdleRequest,
+    reason: &'static str,
 ) -> Result<(Connection, zbus::proxy::OwnerChangedStream<'static>)> {
+    let flags = match request {
+        IdleRequest::DisplayAndSystem => InhibitFlags::Idle | InhibitFlags::Suspend,
+        IdleRequest::SystemOnly => InhibitFlags::Suspend.into(),
+    };
     // The dedicated connection releases the request when the task is cancelled.
     let acquire = async {
         let session = Connection::session()
@@ -150,11 +160,7 @@ async fn request_idle_inhibition(
         let portal = InhibitProxy::with_connection(session.clone()).await?;
         let owner_changes = portal.receive_owner_changed().await?;
         portal
-            .inhibit(
-                None,
-                InhibitFlags::Idle | InhibitFlags::Suspend,
-                InhibitOptions::default().set_reason(IDLE_INHIBITION_REASON),
-            )
+            .inhibit(None, flags, InhibitOptions::default().set_reason(reason))
             .await?
             .response()
             .context("desktop portal rejected idle inhibition")?;
@@ -165,4 +171,97 @@ async fn request_idle_inhibition(
         bail!("desktop portal did not confirm idle inhibition")
     })
     .await
+}
+
+/// Desktop service that can turn the display off and on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxDisplayPower {
+    /// KDE Plasma on Wayland, through `kscreen-doctor --dpms`.
+    KdeWayland,
+    /// GNOME, through the Mutter `PowerSaveMode` D-Bus property.
+    Gnome,
+    /// Any X11 desktop, through `xset dpms force`.
+    X11,
+}
+
+/// Selects the display power service for the current desktop session.
+fn linux_display_power(desktop: &str, wayland: bool, x11: bool) -> Option<LinuxDisplayPower> {
+    let has_desktop = |name: &str| {
+        desktop
+            .split(':')
+            .any(|entry| entry.eq_ignore_ascii_case(name))
+    };
+    if has_desktop("GNOME") {
+        Some(LinuxDisplayPower::Gnome)
+    } else if wayland && has_desktop("KDE") {
+        Some(LinuxDisplayPower::KdeWayland)
+    } else if !wayland && x11 {
+        Some(LinuxDisplayPower::X11)
+    } else {
+        None
+    }
+}
+
+/// Turns the display off or on with the desktop's display power service.
+pub(super) async fn set_display_power(on: bool) -> Result<()> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let x11 = std::env::var_os("DISPLAY").is_some();
+    match linux_display_power(&desktop, wayland, x11) {
+        Some(LinuxDisplayPower::KdeWayland) => {
+            run_display_power_command("kscreen-doctor", &["--dpms", if on { "on" } else { "off" }])
+        }
+        Some(LinuxDisplayPower::Gnome) => set_mutter_power_save(on).await,
+        Some(LinuxDisplayPower::X11) => {
+            run_display_power_command("xset", &["dpms", "force", if on { "on" } else { "off" }])
+        }
+        None => bail!("display sleep is not supported on this desktop"),
+    }
+}
+
+async fn set_mutter_power_save(on: bool) -> Result<()> {
+    const POWER_SAVE_ON: i32 = 0;
+    const POWER_SAVE_OFF: i32 = 3;
+    let session = Connection::session()
+        .await
+        .context("could not open the desktop session bus")?;
+    let display_config = Builder::<Proxy<'_>>::new(&session)
+        .destination("org.gnome.Mutter.DisplayConfig")?
+        .path("/org/gnome/Mutter/DisplayConfig")?
+        .interface("org.gnome.Mutter.DisplayConfig")?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?;
+    display_config
+        .set_property(
+            "PowerSaveMode",
+            if on { POWER_SAVE_ON } else { POWER_SAVE_OFF },
+        )
+        .await
+        .context("GNOME did not change the display power mode")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinuxDisplayPower, linux_display_power};
+
+    #[test]
+    fn display_power_follows_the_desktop_session() {
+        let examples = [
+            ("KDE", true, true, Some(LinuxDisplayPower::KdeWayland)),
+            ("KDE", false, true, Some(LinuxDisplayPower::X11)),
+            ("ubuntu:GNOME", true, false, Some(LinuxDisplayPower::Gnome)),
+            ("GNOME", false, true, Some(LinuxDisplayPower::Gnome)),
+            ("XFCE", false, true, Some(LinuxDisplayPower::X11)),
+            ("sway", true, false, None),
+            ("", false, false, None),
+        ];
+        for (desktop, wayland, x11, expected) in examples {
+            assert_eq!(
+                linux_display_power(desktop, wayland, x11),
+                expected,
+                "{desktop}"
+            );
+        }
+    }
 }

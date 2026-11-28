@@ -13,6 +13,8 @@ use anyhow::{Context as _, ensure};
 use rand::{Rng, seq::SliceRandom as _};
 use serde::{Deserialize, Serialize};
 
+use crate::platform::PresenceSettings;
+
 use super::{
     status_import::{ImportedWallpaper, WallpaperId},
     status_style::{ALL_STATUS_STYLES, StatusStyle, StatusStyleName, status_style_by_name},
@@ -159,6 +161,9 @@ pub struct StatusPlayback {
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
+    /// Camera display sleep from the Wallpaper settings. Off when absent.
+    #[serde(default)]
+    pub presence: PresenceSettings,
 }
 
 impl Default for StatusPlayback {
@@ -167,6 +172,7 @@ impl Default for StatusPlayback {
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),
             imports: Vec::new(),
+            presence: PresenceSettings::default(),
         }
     }
 }
@@ -238,6 +244,7 @@ impl StatusPlayback {
 
     fn validate_playback(&self) -> anyhow::Result<()> {
         self.settings.validate()?;
+        self.presence.validate_presence_settings()?;
         let mut ids = HashSet::new();
         for import in &self.imports {
             import.validate_import()?;
@@ -659,6 +666,42 @@ mod tests {
         assert_eq!(
             list.previous_slide(Some(Preset(YolandaKokomi)), available),
             Some(Preset(CyreneBow))
+        );
+    }
+
+    #[test]
+    fn display_sleep_settings_persist_and_default_to_off() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.toml");
+        // A 0.2.2 state file has no presence table.
+        let mut older = toml::to_string_pretty(&StatusPlayback::default()).unwrap();
+        older = older
+            .split("[presence]")
+            .next()
+            .unwrap()
+            .trim_end()
+            .to_owned();
+        assert!(!older.contains("presence"));
+        std::fs::write(&path, older).unwrap();
+        let mut state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+        assert_eq!(state.presence, PresenceSettings::default());
+        assert!(!state.presence.enabled);
+
+        state.presence = PresenceSettings {
+            enabled: true,
+            absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
+        };
+        state.save_status_playback(&path).unwrap();
+        let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+        assert_eq!(saved.presence, state.presence);
+
+        state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
+        assert!(state.save_status_playback(&path).is_err());
+        assert_eq!(
+            StatusPlayback::load_status_playback(Some(&path))
+                .unwrap()
+                .presence,
+            saved.presence
         );
     }
 

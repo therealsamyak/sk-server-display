@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Subscription};
 use windows::{
     Win32::{
-        Foundation::HANDLE,
+        Foundation::{HANDLE, LPARAM, WPARAM},
         System::{
             Power::{
                 BATTERY_UNKNOWN_RATE, BATTERY_UNKNOWN_TIME, CallNtPowerInformation,
@@ -15,11 +15,17 @@ use windows::{
             SystemServices::POWER_REQUEST_CONTEXT_VERSION,
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
         },
+        UI::{
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+            },
+            WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND},
+        },
     },
     core::{Owned, PWSTR},
 };
 
-use super::{BatteryReading, IDLE_INHIBITION_REASON, format_windows_battery};
+use super::{BatteryReading, IdleRequest, format_windows_battery};
 
 /// Owns the Windows idle requests and renews them after a manual suspend.
 pub(super) struct DisplayPowerMonitor {
@@ -29,9 +35,15 @@ pub(super) struct DisplayPowerMonitor {
 }
 
 impl DisplayPowerMonitor {
-    /// Blocks idle display and system sleep.
-    pub(super) fn start(cx: &App) -> Result<Self> {
-        let requests = Rc::new(RefCell::new(Some(IdlePowerRequests::acquire()?)));
+    /// Blocks idle system sleep, and idle display sleep when requested.
+    pub(super) fn start(request: IdleRequest, reason: &'static str, cx: &App) -> Result<Self> {
+        let kinds = match request {
+            IdleRequest::DisplayAndSystem => DISPLAY_AND_SYSTEM_REQUESTS,
+            IdleRequest::SystemOnly => SYSTEM_ONLY_REQUESTS,
+        };
+        let requests = Rc::new(RefCell::new(Some(IdlePowerRequests::acquire(
+            kinds, reason,
+        )?)));
         let sleep = cx.on_system_sleep({
             let requests = Rc::downgrade(&requests);
             move |_| {
@@ -48,7 +60,7 @@ impl DisplayPowerMonitor {
                 };
                 // Windows cancels active requests on user-initiated sleep.
                 requests.replace(None);
-                match IdlePowerRequests::acquire() {
+                match IdlePowerRequests::acquire(kinds, reason) {
                     Ok(active) => {
                         requests.replace(Some(active));
                     }
@@ -132,22 +144,24 @@ pub(super) fn read_battery_status() -> Option<BatteryReading> {
     Some(reading)
 }
 
-const IDLE_REQUESTS: [POWER_REQUEST_TYPE; 2] =
-    [PowerRequestDisplayRequired, PowerRequestSystemRequired];
+const DISPLAY_AND_SYSTEM_REQUESTS: &[POWER_REQUEST_TYPE] =
+    &[PowerRequestDisplayRequired, PowerRequestSystemRequired];
+const SYSTEM_ONLY_REQUESTS: &[POWER_REQUEST_TYPE] = &[PowerRequestSystemRequired];
 
 struct IdlePowerRequests {
     // Drop the handle before the UTF-16 reason it borrows.
     handle: Owned<HANDLE>,
+    kinds: &'static [POWER_REQUEST_TYPE],
     active: usize,
     _reason: Vec<u16>,
 }
 
 impl IdlePowerRequests {
     #[expect(unsafe_code, reason = "GPUI has no Windows display idle request")]
-    fn acquire() -> Result<Self> {
+    fn acquire(kinds: &'static [POWER_REQUEST_TYPE], reason: &str) -> Result<Self> {
         // Temporary unsafe for display idle inhibition. Zed uses this API for system idle.
         // https://github.com/zed-industries/zed/blob/6501df15765d66d6c2a2b66b1eb22434ccef3f86/crates/gpui_windows/src/platform.rs#L138-L169
-        let mut reason: Vec<u16> = IDLE_INHIBITION_REASON.encode_utf16().chain([0]).collect();
+        let mut reason: Vec<u16> = reason.encode_utf16().chain([0]).collect();
         let context = REASON_CONTEXT {
             Version: POWER_REQUEST_CONTEXT_VERSION,
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
@@ -161,10 +175,11 @@ impl IdlePowerRequests {
             unsafe { PowerCreateRequest(&context) }.context("could not create power request")?;
         let mut requests = Self {
             handle,
+            kinds,
             active: 0,
             _reason: reason,
         };
-        for request in IDLE_REQUESTS {
+        for &request in kinds {
             // SAFETY: the live handle is owned by `requests` and the request type is valid.
             unsafe { PowerSetRequest(*requests.handle, request) }
                 .context("could not set idle power request")?;
@@ -182,11 +197,56 @@ impl Drop for IdlePowerRequests {
     fn drop(&mut self) {
         // Temporary unsafe to balance active requests. Zed uses the same teardown.
         // https://github.com/zed-industries/zed/blob/6501df15765d66d6c2a2b66b1eb22434ccef3f86/crates/gpui_windows/src/platform.rs#L172-L180
-        for request in IDLE_REQUESTS.into_iter().take(self.active) {
+        for &request in self.kinds.iter().take(self.active) {
             // SAFETY: every cleared request was set on this live handle.
             if let Err(error) = unsafe { PowerClearRequest(*self.handle, request) } {
                 log::warn!("could not clear idle power request: {error}");
             }
         }
     }
+}
+
+/// Turns all monitors off or on. The computer stays awake.
+///
+/// Windows has no per-monitor power command here, so the caller uses it only
+/// when the dashboard has the only display.
+#[expect(unsafe_code, reason = "GPUI has no Windows monitor power command")]
+pub(super) fn set_display_power(on: bool) -> Result<()> {
+    const MONITOR_ON: isize = -1;
+    const MONITOR_OFF: isize = 2;
+    // Temporary unsafe for monitor power. The SC_MONITORPOWER system command
+    // is the documented Win32 way to turn monitors off.
+    // https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand
+    // SAFETY: the posted message has no pointer arguments.
+    unsafe {
+        PostMessageW(
+            Some(HWND_BROADCAST),
+            WM_SYSCOMMAND,
+            WPARAM(SC_MONITORPOWER as usize),
+            LPARAM(if on { MONITOR_ON } else { MONITOR_OFF }),
+        )
+    }
+    .context("could not post the monitor power command")?;
+    if on {
+        // Windows 8 and later ignore MONITOR_ON. A zero mouse move is user
+        // input, which turns the monitors back on without moving the pointer.
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let size = i32::try_from(std::mem::size_of::<INPUT>()).context("invalid input size")?;
+        // SAFETY: one initialized input record with its exact size.
+        let sent = unsafe { SendInput(&[input], size) };
+        ensure!(sent == 1, "could not send the wake input");
+    }
+    Ok(())
 }
