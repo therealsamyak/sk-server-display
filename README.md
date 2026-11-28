@@ -16,7 +16,7 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 | macOS | `~/Library/Application Support/server-status-display/config.toml` |
 | Linux | `~/.config/server-status-display/config.toml` |
 
-See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Wallpaper** in the app to change the background. Select **Wallpaper** > **Sleep** to let a camera [sleep the display](docs/configuration.md#sleep) when no person is in view.
+See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Wallpaper** in the app to change the background. Select **Wallpaper** > **Sleep** to let a camera [sleep the display](docs/configuration.md#sleep) when no one is around.
 
 ## Build from source
 

@@ -119,14 +119,6 @@ impl PresenceTracker {
         self.asleep = false;
         self.last_seen = now;
     }
-
-    /// Time until the display sleeps, or `None` while it sleeps.
-    fn sleeps_in(&self, now: Instant) -> Option<Duration> {
-        (!self.asleep).then(|| {
-            self.timeout
-                .saturating_sub(now.saturating_duration_since(self.last_seen))
-        })
-    }
 }
 
 /// Whether the app can sleep its display with a session-wide power command.
@@ -190,7 +182,6 @@ pub(crate) struct StatusPresence {
     power: Entity<StatusPower>,
     phase: PresencePhase,
     tracker: Option<PresenceTracker>,
-    person_in_view: bool,
     display_error: Option<String>,
     display_power: DisplayPowerQueue,
     session: Option<Task<()>>,
@@ -208,7 +199,6 @@ impl StatusPresence {
             power,
             phase: PresencePhase::Off,
             tracker: None,
-            person_in_view: false,
             display_error: None,
             display_power: DisplayPowerQueue::default(),
             session: None,
@@ -241,33 +231,16 @@ impl StatusPresence {
         cx.notify();
     }
 
-    /// Status text for the Wallpaper settings.
-    pub(crate) fn presence_status_text(&self) -> String {
-        let status = match &self.phase {
-            PresencePhase::Off => "Off".into(),
-            PresencePhase::Starting => "Starting camera".into(),
-            PresencePhase::WaitingForPermission => "Waiting for camera permission".into(),
-            PresencePhase::Unavailable(failure) => format!(
-                "{} Retrying in {} s.",
-                failure.presence_failure_text(),
-                PRESENCE_RETRY_DELAY.as_secs()
-            ),
-            PresencePhase::Watching => {
-                match self
-                    .tracker
-                    .and_then(|tracker| tracker.sleeps_in(Instant::now()))
-                {
-                    None => "Display asleep".into(),
-                    Some(_) if self.person_in_view => "Person in view".into(),
-                    Some(remaining) => {
-                        format!("Sleeping in {}", presence_duration_text(remaining))
-                    }
-                }
+    /// Problem to show under the Sleep settings, if any.
+    pub(crate) fn presence_notice_text(&self) -> Option<String> {
+        match &self.phase {
+            PresencePhase::WaitingForPermission => {
+                Some("Allow camera access in the system prompt.".into())
             }
-        };
-        match &self.display_error {
-            Some(error) => format!("{status} {error}"),
-            None => status,
+            PresencePhase::Unavailable(failure) => Some(failure.presence_failure_text()),
+            PresencePhase::Off | PresencePhase::Starting | PresencePhase::Watching => {
+                self.display_error.clone()
+            }
         }
     }
 
@@ -345,7 +318,6 @@ impl StatusPresence {
             PresenceSignal::CameraReady { name } => {
                 self.phase = PresencePhase::Watching;
                 log::info!("camera sleep is watching {name}");
-                self.person_in_view = false;
                 self.tracker = Some(PresenceTracker::new_presence_tracker(
                     self.settings.absence_timeout(),
                     now,
@@ -354,7 +326,6 @@ impl StatusPresence {
                 true
             }
             PresenceSignal::FrameChecked { person } => {
-                self.person_in_view = person;
                 let command = self
                     .tracker
                     .as_mut()
@@ -379,16 +350,14 @@ impl StatusPresence {
         };
         if let Some(command) = tracker.check_absence(Instant::now()) {
             self.run_display_command(command, cx);
+            cx.notify();
         }
-        // The status line shows a countdown.
-        cx.notify();
     }
 
     /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
     fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
         let asleep = self.tracker.is_some_and(|tracker| tracker.asleep);
         self.tracker = None;
-        self.person_in_view = false;
         if phase == PresencePhase::Off {
             self.session = None;
             self.display_error = None;
@@ -484,15 +453,6 @@ impl StatusPresence {
     }
 }
 
-/// Formats a countdown, such as `4 min 05 s` or `42 s`.
-fn presence_duration_text(duration: Duration) -> String {
-    let seconds = duration.as_secs() + u64::from(duration.subsec_nanos() > 0);
-    match (seconds / 60, seconds % 60) {
-        (0, seconds) => format!("{seconds} s"),
-        (minutes, seconds) => format!("{minutes} min {seconds:02} s"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,15 +468,11 @@ mod tests {
             None
         );
         assert_eq!(
-            tracker.sleeps_in(start + Duration::from_secs(29)),
-            Some(Duration::from_secs(1))
-        );
-        assert_eq!(
             tracker.check_absence(start + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
         assert_eq!(tracker.check_absence(start + TIMEOUT * 2), None);
-        assert_eq!(tracker.sleeps_in(start + TIMEOUT * 2), None);
+        assert!(tracker.asleep);
     }
 
     #[test]
@@ -547,10 +503,14 @@ mod tests {
             Some(PresenceDisplayCommand::Sleep)
         );
         tracker.cancel_sleep(start + TIMEOUT);
-        assert_eq!(tracker.sleeps_in(start + TIMEOUT), Some(TIMEOUT));
+        assert!(!tracker.asleep);
         assert_eq!(
             tracker.check_absence(start + TIMEOUT * 2 - Duration::from_secs(1)),
             None
+        );
+        assert_eq!(
+            tracker.check_absence(start + TIMEOUT * 2),
+            Some(PresenceDisplayCommand::Sleep)
         );
     }
 
@@ -599,18 +559,5 @@ mod tests {
             };
             assert!(settings.validate_presence_settings().is_err());
         }
-    }
-
-    #[test]
-    fn countdown_text_rounds_up() {
-        assert_eq!(
-            presence_duration_text(Duration::from_millis(41_200)),
-            "42 s"
-        );
-        assert_eq!(
-            presence_duration_text(Duration::from_secs(245)),
-            "4 min 05 s"
-        );
-        assert_eq!(presence_duration_text(Duration::ZERO), "0 s");
     }
 }
