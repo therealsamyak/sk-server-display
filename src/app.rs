@@ -13,7 +13,7 @@ use crate::{
     wallpaper::{StatusCarousel, StatusPlayback},
 };
 use clap::Parser;
-use gpui::{App, AppContext as _, Application, Entity, Global};
+use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
 use time::UtcOffset;
 
 use crate::{
@@ -105,6 +105,11 @@ pub(super) fn run_status_display() {
     let settings = StatusWindowSettings {
         selector: args.display,
         start_fullscreen: !args.windowed,
+        inherited_wayland_socket: cfg!(target_os = "linux")
+            && std::env::var("WAYLAND_SOCKET")
+                .ok()
+                .and_then(|fd| fd.parse::<u32>().ok())
+                .is_some_and(|fd| PathBuf::from(format!("/proc/self/fd/{fd}")).exists()),
         local_offset,
         config_file,
     };
@@ -112,19 +117,25 @@ pub(super) fn run_status_display() {
     // No AccessKit adapter, as in Zed by default: a screen reader cannot
     // read the status display. The adapter adds a platform accessibility
     // connection to each window, and a wall display has no use for it.
-    let application = Application::new_inaccessible(gpui_platform::current_platform(false));
+    let application = Application::new_inaccessible(gpui_platform::current_platform(false))
+        .with_quit_mode(QuitMode::Explicit);
     application.run(move |cx: &mut App| {
         crate::status_fonts::load_status_fonts(cx);
         bind_status_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        let board = StatusBoard::new_status_board(feeds, cx);
+        let carousel = cx.new(|_| carousel);
+        let app = StatusDisplayApp::start_status_display(board, carousel, config, settings, cx);
+        let controller = app.downgrade();
+        cx.on_window_closed(move |cx, _| {
+            if cx.windows().is_empty()
+                && controller
+                    .update(cx, |app, cx| app.handle_status_window_closed(cx))
+                    .is_err()
+            {
                 quit_status_display(cx);
             }
         })
         .detach();
-        let board = StatusBoard::new_status_board(feeds, cx);
-        let carousel = cx.new(|_| carousel);
-        let app = StatusDisplayApp::start_status_display(board, carousel, config, settings, cx);
         cx.set_global(StatusDisplayRoot(app));
     });
 }

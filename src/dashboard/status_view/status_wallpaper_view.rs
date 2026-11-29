@@ -213,13 +213,13 @@ impl StatusView {
                 2
             }
         });
-        let loader = cx.spawn_in(window, async move |view, window| {
+        let loader = cx.spawn(async move |view, cx| {
             for (id, path) in queue {
-                let result = window
+                let result = cx
                     .background_spawn(async move { load_status_wallpaper(&path, target) })
                     .await;
                 if view
-                    .update_in(window, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         match result {
                             Ok(image) => {
                                 if let Some(cache) = view.wallpaper.slideshow.as_mut() {
@@ -292,9 +292,9 @@ impl StatusView {
                 });
             } else if let Some(path) = path.map(ToOwned::to_owned) {
                 let load = cx.background_spawn(async move { load_status_wallpaper(&path, target) });
-                self.wallpaper.task = Some(cx.spawn_in(window, async move |this, cx| {
+                self.wallpaper.task = Some(cx.spawn(async move |this, cx| {
                     let result = load.await;
-                    if let Err(error) = this.update_in(cx, |view, _, cx| {
+                    if let Err(error) = this.update(cx, |view, cx| {
                         view.wallpaper.task = None;
                         match result {
                             Ok(image) => {
@@ -390,6 +390,12 @@ impl StatusView {
         cx.notify();
     }
 
+    pub(super) fn reattach_picker_events(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.picker {
+            picker._events = cx.subscribe_in(&picker.view, window, Self::handle_picker_event);
+        }
+    }
+
     fn handle_picker_event(
         &mut self,
         picker: &Entity<StatusPicker>,
@@ -398,6 +404,17 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) {
         let result = match event {
+            StatusPickerEvent::Browse => {
+                if self.wallpaper_browse_pending(cx) {
+                    return;
+                }
+                if self.settings.layer_fullscreen {
+                    self.replace_wayland_window(false, Some(picker.downgrade()), window, cx);
+                } else {
+                    picker.update(cx, |picker, cx| picker.prompt_wallpaper_file(cx));
+                }
+                return;
+            }
             StatusPickerEvent::Preview { wallpaper, draft } => {
                 let title = draft
                     .as_ref()

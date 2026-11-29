@@ -137,6 +137,16 @@ impl StatusView {
         if cx.has_global::<StatusExitSignal>() {
             return;
         }
+        if !self.settings.can_relaunch {
+            self.update_dialog = Some(StatusUpdateDialog::Notice {
+                title: "Cannot restart from this Wayland session",
+                detail: Some(
+                    "This dashboard was launched with an inherited Wayland connection.".into(),
+                ),
+            });
+            cx.notify();
+            return;
+        }
         cx.set_global(StatusExitSignal::Preparing {
             installing: matches!(&launch, StatusProcessLaunch::Install(_)),
         });

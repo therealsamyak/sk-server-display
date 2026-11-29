@@ -4,12 +4,19 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayEvent, Entity, Subscription, Task,
-    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, size,
+    App, AppContext as _, Bounds, Context, DisplayEvent, DisplayId, Entity, FocusHandle, Pixels,
+    Size, Subscription, Task, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+    px, size,
 };
 use time::UtcOffset;
 
+use super::quit_status_display;
+
 use crate::platform::DisplaySelector;
+#[cfg(target_os = "linux")]
+use crate::platform::status_wayland::{WaylandOutputLayout, WaylandOutputWatch};
 
 use crate::{
     dashboard::{
@@ -17,8 +24,8 @@ use crate::{
         status_view::{StatusView, StatusViewSettings},
     },
     metrics::{StatusBoard, StatusConfig, StatusConfigFile},
-    platform::{DisplayChoice, choose_status_display, ordered_status_displays},
-    wallpaper::{StatusCarousel, find_style_wallpapers},
+    platform::{DisplayChoice, StatusDisplays},
+    wallpaper::{StatusCarousel, StatusPicker, find_style_wallpapers},
 };
 
 /// Wait time after a display event before the window moves. Windows and
@@ -30,6 +37,8 @@ const DISPLAY_CHANGE_SETTLE_DELAY: Duration = Duration::from_millis(750);
 pub struct StatusWindowSettings {
     pub selector: DisplaySelector,
     pub start_fullscreen: bool,
+    /// GPUI may connect to an inherited Wayland socket instead of the named display.
+    pub inherited_wayland_socket: bool,
     pub local_offset: UtcOffset,
     /// Configuration file used at startup and refresh.
     pub config_file: StatusConfigFile,
@@ -44,13 +53,20 @@ pub struct StatusDisplayApp {
     settings: StatusWindowSettings,
     selector: DisplaySelector,
     fullscreen: bool,
+    layer_fullscreen: bool,
     /// User's idle inhibition preference for this app session.
     pub(super) keep_awake: bool,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
+    closed_layer_display: Option<DisplayId>,
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
+    wallpaper_browse_task: Option<Task<()>>,
     _display_subscription: Subscription,
+    #[cfg(target_os = "linux")]
+    wayland_layout: Option<WaylandOutputLayout>,
+    #[cfg(target_os = "linux")]
+    _wayland_output_task: Option<Task<()>>,
 }
 
 impl StatusDisplayApp {
@@ -78,6 +94,8 @@ impl StatusDisplayApp {
                     .ok();
                 }
             });
+            #[cfg(target_os = "linux")]
+            let (wayland_layout, wayland_output_task) = Self::observe_wayland_layout(&settings, cx);
             Self {
                 board,
                 carousel,
@@ -85,13 +103,20 @@ impl StatusDisplayApp {
                 config,
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,
+                layer_fullscreen: false,
                 keep_awake: false,
                 settings,
                 window: None,
                 display: None,
+                closed_layer_display: None,
                 reconcile_task: None,
                 refresh_task: None,
+                wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
+                #[cfg(target_os = "linux")]
+                wayland_layout,
+                #[cfg(target_os = "linux")]
+                _wayland_output_task: wayland_output_task,
             }
         });
         app.update(cx, |app, cx| {
@@ -161,18 +186,63 @@ impl StatusDisplayApp {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn observe_wayland_layout(
+        settings: &StatusWindowSettings,
+        cx: &mut Context<Self>,
+    ) -> (Option<WaylandOutputLayout>, Option<Task<()>>) {
+        if settings.inherited_wayland_socket || cx.compositor_name() != "Wayland" {
+            return (None, None);
+        }
+        let mut watch = match WaylandOutputWatch::connect(cx) {
+            Ok(watch) => watch,
+            Err(error) => {
+                log::debug!("cannot monitor the Wayland display layout: {error:#}");
+                return (None, None);
+            }
+        };
+        let layout = watch.layout();
+        let task = cx.spawn(async move |app, cx| {
+            loop {
+                let layout = match watch.next_layout().await {
+                    Ok(layout) => layout,
+                    Err(error) => {
+                        log::debug!("Wayland output watch ended: {error:#}");
+                        return;
+                    }
+                };
+                if app
+                    .update(cx, |app, cx| {
+                        if app.wayland_layout.as_ref() != Some(&layout) {
+                            app.wayland_layout = Some(layout);
+                            app.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (Some(layout), Some(task))
+    }
+
+    fn status_displays(&self, cx: &App) -> StatusDisplays {
+        StatusDisplays::read(
+            cx,
+            #[cfg(target_os = "linux")]
+            self.wayland_layout.as_ref(),
+        )
+    }
+
     /// Moves the status window to the next display in left-to-right order.
     pub fn cycle_status_display(&mut self, cx: &mut Context<Self>) {
-        let displays = ordered_status_displays(cx);
-        if displays.is_empty() {
+        let displays = self.status_displays(cx);
+        let Some(next) = displays.next_display(self.display.as_ref().map(|choice| choice.id))
+        else {
             return;
-        }
-        let current = self
-            .display
-            .as_ref()
-            .and_then(|choice| displays.iter().position(|d| d.id() == choice.id))
-            .unwrap_or(0);
-        self.selector = DisplaySelector::Number((current + 1) % displays.len() + 1);
+        };
+        self.selector = next;
         self.schedule_display_reconcile(Duration::ZERO, cx);
     }
 
@@ -186,33 +256,186 @@ impl StatusDisplayApp {
         }));
     }
 
+    /// Recover a compositor-closed fullscreen surface after its monitor disconnects.
+    pub(crate) fn handle_status_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.layer_fullscreen
+            && let Some(display) = &self.display
+        {
+            self.window = None;
+            self.closed_layer_display = Some(display.id);
+            self.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
+        } else {
+            quit_status_display(cx);
+        }
+    }
+
+    /// Whether the dashboard is waiting for its fullscreen wallpaper chooser.
+    pub(super) fn wallpaper_browse_pending(&self) -> bool {
+        self.wallpaper_browse_task.is_some()
+    }
+
+    /// Keep the temporary window open until the wallpaper chooser returns.
+    pub(super) fn browse_wallpaper_file(
+        &mut self,
+        picker: WeakEntity<StatusPicker>,
+        cx: &mut Context<Self>,
+    ) {
+        self.wallpaper_browse_task = Some(cx.spawn(async move |app, cx| {
+            let chosen = StatusPicker::choose_wallpaper_file(cx).await;
+            if let Err(error) = picker.update_in(cx, |picker, window, cx| {
+                picker.apply_wallpaper_file(chosen, window, cx);
+            }) {
+                log::debug!("wallpaper picker closed: {error:#}");
+            }
+            if let Err(error) = app.update(cx, |app, cx| app.finish_wallpaper_browse(cx)) {
+                log::debug!("dashboard closed during wallpaper selection: {error:#}");
+            }
+        }));
+    }
+
+    fn finish_wallpaper_browse(&mut self, cx: &mut Context<Self>) {
+        self.wallpaper_browse_task = None;
+        let Some(window) = self.window else { return };
+        let Ok((view, focus)) =
+            window.update(cx, |_, window, cx| (cx.entity(), window.focused(cx)))
+        else {
+            return;
+        };
+        if self.reopen_status_window(true, view, focus, cx) {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        } else {
+            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+        }
+    }
+
     /// Opens or reopens the status window when the chosen display changed.
     fn reconcile_status_display(&mut self, cx: &mut Context<Self>) {
-        let Some(choice) = choose_status_display(self.selector, cx) else {
+        if self.wallpaper_browse_task.is_some() {
+            return;
+        }
+        if let Some(closed) = self.closed_layer_display.take()
+            && cx.displays().iter().any(|display| display.id() == closed)
+        {
+            // The surface closed while its output remained connected.
+            quit_status_display(cx);
+            return;
+        }
+        let Some(choice) = self.status_displays(cx).choose(self.selector, cx) else {
             log::warn!("no display available for the status window");
             return;
         };
-        let window_is_open = self
-            .window
-            .is_some_and(|window| window.update(cx, |_, _, _| ()).is_ok());
-        if window_is_open && self.display.as_ref() == Some(&choice) {
-            return;
+        if let Some(current) = &self.display
+            && let Some(window) = self.window
+        {
+            if self.layer_fullscreen && current.id == choice.id {
+                let size = choice.bounds.size;
+                if window
+                    .update(cx, |view, window, cx| {
+                        if size != window.viewport_size() {
+                            window.resize(size);
+                        }
+                        view.update_display_label(&choice.label, cx);
+                    })
+                    .is_ok()
+                {
+                    self.display = Some(choice);
+                    return;
+                }
+            } else if *current == choice && window.update(cx, |_, _, _| ()).is_ok() {
+                return;
+            }
         }
         log::info!("opening status window on {}", choice.label);
 
-        if let Some(old) = self.window.take()
-            && let Ok(fullscreen) = old.update(cx, |_, window, _| window.is_fullscreen())
+        if let Some(old) = self.window
+            && let Ok(fullscreen) =
+                old.update(cx, |view, window, _| view.status_is_fullscreen(window))
         {
             self.fullscreen = fullscreen;
-            self.open_status_window(&choice, cx);
-            old.update(cx, |_, window, _| window.remove_window()).ok();
-        } else {
-            self.open_status_window(&choice, cx);
         }
-        self.display = Some(choice);
+        let old = self.window;
+        if self.open_status_window(&choice, cx) {
+            self.display = Some(choice);
+            if let Some(old) = old {
+                old.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+        }
     }
 
-    fn open_status_window(&mut self, choice: &DisplayChoice, cx: &mut Context<Self>) {
+    /// Opens a fullscreen or windowed status window on the current display
+    /// to replace the open one. Returns `true` when the new window opened;
+    /// the caller then closes the old window. On failure the old window
+    /// stays.
+    pub fn reopen_status_window(
+        &mut self,
+        fullscreen: bool,
+        view: Entity<StatusView>,
+        focus: Option<FocusHandle>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let displays = self.status_displays(cx);
+        let Some(choice) = displays.choose(self.selector, cx) else {
+            return false;
+        };
+        if fullscreen && !choice.layer_shell {
+            return false;
+        }
+        let layer_size = fullscreen.then_some(choice.bounds.size);
+        match self.open_status_window_kind(&choice, fullscreen, layer_size, Some((view, focus)), cx)
+        {
+            Ok(window) => {
+                self.window = Some(window);
+                self.display = Some(choice);
+                self.fullscreen = fullscreen;
+                self.layer_fullscreen = layer_size.is_some();
+                true
+            }
+            Err(error) => {
+                log::warn!("cannot replace the status window: {error:#}");
+                false
+            }
+        }
+    }
+
+    /// Opens the status window on `choice`. On Wayland, a fullscreen window
+    /// is a layer-shell surface on the output of `choice`: an xdg toplevel
+    /// cannot ask for fullscreen on one output in GPUI, so the compositor
+    /// would choose the output. Without layer-shell support, the window is
+    /// a normal fullscreen window.
+    fn open_status_window(&mut self, choice: &DisplayChoice, cx: &mut Context<Self>) -> bool {
+        if self.fullscreen && choice.layer_shell {
+            match self.open_status_window_kind(choice, true, Some(choice.bounds.size), None, cx) {
+                Ok(window) => {
+                    self.window = Some(window);
+                    self.layer_fullscreen = true;
+                    return true;
+                }
+                Err(error) => log::warn!(
+                    "cannot open a layer-shell status window, using xdg fullscreen: {error:#}"
+                ),
+            }
+        }
+        match self.open_status_window_kind(choice, self.fullscreen, None, None, cx) {
+            Ok(window) => {
+                self.window = Some(window);
+                self.layer_fullscreen = false;
+                true
+            }
+            Err(error) => {
+                log::error!("failed to open status window: {error:#}");
+                false
+            }
+        }
+    }
+
+    fn open_status_window_kind(
+        &mut self,
+        choice: &DisplayChoice,
+        fullscreen: bool,
+        layer_size: Option<Size<Pixels>>,
+        existing_view: Option<(Entity<StatusView>, Option<FocusHandle>)>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<WindowHandle<StatusView>> {
         let windowed = Bounds::centered(
             Some(choice.id),
             size(
@@ -221,12 +444,31 @@ impl StatusDisplayApp {
             ),
             cx,
         );
+        let layer_fullscreen = layer_size.is_some();
+        let window_bounds = if let Some(size) = layer_size {
+            WindowBounds::Windowed(Bounds::new(Default::default(), size))
+        } else if fullscreen {
+            WindowBounds::Fullscreen(windowed)
+        } else {
+            WindowBounds::Windowed(windowed)
+        };
+        let kind = if layer_fullscreen {
+            WindowKind::LayerShell(LayerShellOptions {
+                namespace: "server-status-display".into(),
+                // The top layer is above panels, as a fullscreen window is.
+                layer: Layer::Top,
+                anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                // Cover the exclusive zones of panels too.
+                exclusive_zone: Some(px(-1.)),
+                keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                ..Default::default()
+            })
+        } else {
+            WindowKind::Normal
+        };
         let options = WindowOptions {
-            window_bounds: Some(if self.fullscreen {
-                WindowBounds::Fullscreen(windowed)
-            } else {
-                WindowBounds::Windowed(windowed)
-            }),
+            window_bounds: Some(window_bounds),
+            kind,
             display_id: Some(choice.id),
             titlebar: Some(TitlebarOptions {
                 title: Some("Server status display".into()),
@@ -244,7 +486,16 @@ impl StatusDisplayApp {
         let keep_awake = self.keep_awake;
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
-        match cx.open_window(options, move |window, cx| {
+        let can_relaunch =
+            !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
+        cx.open_window(options, move |window, cx| {
+            if let Some((view, focus)) = existing_view {
+                view.update(cx, |view, cx| {
+                    view.update_display_label(&label, cx);
+                    view.reattach_status_window(layer_fullscreen, focus, window, cx);
+                });
+                return view;
+            }
             cx.new(|cx| {
                 StatusView::new_status_view(
                     StatusViewSettings {
@@ -252,6 +503,8 @@ impl StatusDisplayApp {
                         display_label: label,
                         local_offset,
                         keep_awake,
+                        layer_fullscreen,
+                        can_relaunch,
                     },
                     board,
                     carousel,
@@ -260,9 +513,6 @@ impl StatusDisplayApp {
                     cx,
                 )
             })
-        }) {
-            Ok(window) => self.window = Some(window),
-            Err(error) => log::error!("failed to open status window: {error:#}"),
-        }
+        })
     }
 }

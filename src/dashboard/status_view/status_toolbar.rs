@@ -186,7 +186,7 @@ impl StatusView {
                 s,
                 theme,
                 "control-fullscreen",
-                if window.is_fullscreen() {
+                if self.status_is_fullscreen(window) {
                     "Windowed"
                 } else {
                     "Fullscreen"
