@@ -63,7 +63,7 @@ pub(crate) enum PresenceFailure {
 }
 
 impl PresenceFailure {
-    /// Text for the Wallpaper settings status line.
+    /// Text for the Advanced page of the Settings menu.
     pub(crate) fn presence_failure_text(&self) -> String {
         match self {
             Self::PermissionDenied => CAMERA_DENIED_TEXT.into(),

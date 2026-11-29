@@ -70,8 +70,8 @@ impl StatusView {
                 control_button(
                     s,
                     theme,
-                    "open-wallpaper-picker",
-                    "Wallpaper",
+                    "open-settings",
+                    "Settings",
                     cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
                 )
                 .flex_none(),

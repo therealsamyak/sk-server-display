@@ -19,7 +19,7 @@ from status_display_bench import NestedSession, start_app, start_nested_session
 WIDTH = 1920
 HEIGHT = 1080
 RELOAD_ERROR = "could not reload configuration"
-# Wallpaper settings content below the tabs. Small button text needs a cropped,
+# Settings menu content below the tabs. Small button text needs a cropped,
 # enlarged, inverted copy for OCR.
 PICKER_REGION = (345, 106, 1230, 500)
 
@@ -195,13 +195,13 @@ def open_advanced_tab(
     running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
     wait_for_qa_frame(session, frames / f"{name}-startup.png", "updated display")
     send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-    words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "wallpaper")
-    click_qa_word(helper, session, words, "Wallpaper")
+    words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "settings")
+    click_qa_word(helper, session, words, "Settings")
     words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "advanced")
     click_qa_word(helper, session, words, "Advanced")
     words = wait_for_qa_frame(
         session, frames / f"{name}-off.png",
-        "use camera detection", "no one is around", absent="sleep after",
+        "use camera detection", "detected nearby", absent="sleep after",
     )
     # Linux cannot hide its taskbar entry, so the page offers no switch for it.
     text = " ".join(word["text"].lower() for word in words)

@@ -12,7 +12,7 @@ Put top-level settings before the first table.
 
 ### `preset_wallpapers`
 
-Folder of JPEG or PNG presets for the Wallpaper menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`.
+Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`.
 
 ```toml
 preset_wallpapers = "wallpapers"
@@ -142,7 +142,7 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 
 ## Sleep
 
-Camera detection is off by default. To turn it on, select **Wallpaper**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
+Camera detection is off by default. To turn it on, select **Settings**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
 
 When camera detection is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
 
@@ -162,7 +162,7 @@ If the camera is denied, missing, or disconnected, the page shows the reason. Th
 
 ## App icon
 
-On macOS and Windows, you can hide the app icon while the app is open. Select **Wallpaper**, select **Advanced**, and turn on **Hide Dock icon** on macOS or **Hide taskbar button** on Windows. The setting is off by default, and the app saves it in the app state file.
+On macOS and Windows, you can hide the app icon while the app is open. Select **Settings**, select **Advanced**, and turn on **Hide Dock icon** on macOS or **Hide taskbar button** on Windows. The setting is off by default, and the app saves it in the app state file.
 
 | OS | Effect |
 | --- | --- |

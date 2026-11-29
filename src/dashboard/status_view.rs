@@ -89,7 +89,7 @@ pub struct StatusViewSettings {
     pub can_relaunch: bool,
     /// Stay awake and camera sleep idle inhibition.
     pub power: Entity<StatusPower>,
-    /// Camera sleep from the Wallpaper settings.
+    /// Camera sleep from the Settings menu.
     pub presence: Entity<StatusPresence>,
 }
 

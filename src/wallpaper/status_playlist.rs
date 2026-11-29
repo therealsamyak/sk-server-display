@@ -164,7 +164,7 @@ pub struct StatusPlayback {
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
-    /// Camera sleep from the Wallpaper settings. Off when absent.
+    /// Camera sleep from the Settings menu. Off when absent.
     #[serde(default)]
     pub presence: PresenceSettings,
 }

@@ -1302,7 +1302,7 @@ impl Render for StatusPicker {
             .justify_center()
             .bg(rgba(0x070b13bd))
             .role(Role::Dialog)
-            .aria_label("Wallpaper picker")
+            .aria_label("Settings")
             .track_focus(&self.focus)
             .tab_group()
             .on_key_down(cx.listener(|picker, event: &KeyDownEvent, window, cx| {

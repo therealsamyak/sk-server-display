@@ -13,8 +13,6 @@ pub(crate) struct AppIconText {
     pub(crate) title: &'static str,
     /// Switch label.
     pub(crate) label: &'static str,
-    /// One-line description under the switch.
-    pub(crate) description: &'static str,
 }
 
 /// Hide app icon text, or `None` where the platform cannot hide the app icon.
@@ -22,13 +20,11 @@ pub(crate) struct AppIconText {
 pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = Some(AppIconText {
     title: "Dock",
     label: "Hide Dock icon",
-    description: "Keep the app out of the Dock and the app switcher.",
 });
 #[cfg(target_os = "windows")]
 pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = Some(AppIconText {
     title: "Taskbar",
     label: "Hide taskbar button",
-    description: "Keep the app off the taskbar.",
 });
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = None;
