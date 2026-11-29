@@ -59,6 +59,7 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
 }
 
 #[cfg(target_os = "windows")]
+#[expect(unsafe_code, reason = "GPUI has no option to hide the taskbar button")]
 fn set_taskbar_button_hidden(hidden: bool, window: &Window) -> anyhow::Result<()> {
     use anyhow::{Context as _, anyhow, bail};
     use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
@@ -76,6 +77,7 @@ fn set_taskbar_button_hidden(hidden: bool, window: &Window) -> anyhow::Result<()
     };
     let hwnd = HWND(handle.hwnd.get() as *mut _);
     // GPUI initializes OLE on the UI thread, so COM is ready here.
+    // SAFETY: `hwnd` is the live status window, and COM is initialized on this thread.
     unsafe {
         let taskbar: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)
             .context("could not open the taskbar")?;
