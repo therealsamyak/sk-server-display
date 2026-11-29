@@ -206,7 +206,7 @@ class NestedSession:
         self.dbus.wait(timeout=10)
 
 
-def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
+def start_nested_session(socket: str, width: int, height: int, outputs: int = 1) -> NestedSession:
     runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
     (runtime_dir / socket).unlink(missing_ok=True)
     dbus = subprocess.Popen(
@@ -221,7 +221,7 @@ def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
     env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
     kwin = subprocess.Popen(
         ["kwin_wayland", "--virtual", "--no-lockscreen", "--socket", socket,
-         "--width", str(width), "--height", str(height)],
+         "--width", str(width), "--height", str(height), "--output-count", str(outputs)],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

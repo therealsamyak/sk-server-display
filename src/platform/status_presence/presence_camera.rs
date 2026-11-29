@@ -285,6 +285,29 @@ pub(super) trait PresenceFrameSource {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure>;
 }
 
+/// Debug-only camera for native UI QA. Each frame is the person fixture
+/// while the scene file contains `person`, and the empty room otherwise.
+#[cfg(debug_assertions)]
+struct PresenceSceneFixture {
+    scene: std::path::PathBuf,
+}
+
+#[cfg(debug_assertions)]
+impl PresenceFrameSource for PresenceSceneFixture {
+    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        let person =
+            std::fs::read_to_string(&self.scene).is_ok_and(|scene| scene.trim() == "person");
+        let bytes: &[u8] = if person {
+            include_bytes!("presence_fixtures/person-silhouette.jpg")
+        } else {
+            include_bytes!("presence_fixtures/empty-room.jpg")
+        };
+        image::load_from_memory(bytes)
+            .map(|frame| frame.to_rgb8())
+            .map_err(|error| PresenceFailure::CameraError(error.to_string()))
+    }
+}
+
 /// Why the worker ends.
 enum WorkerExit {
     /// The controller dropped its channels.
@@ -362,6 +385,26 @@ pub(super) fn run_presence_camera(
         // Detection can stop while the model loads. Do not open the camera then.
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
+        }
+        // Debug builds can replay fixture frames for native UI QA. See `PresenceSceneFixture`.
+        #[cfg(debug_assertions)]
+        if let Ok(scene) = std::env::var("STATUS_DISPLAY_PRESENCE_SCENE") {
+            let name = "Presence scene fixture".to_owned();
+            if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
+                return Err(WorkerExit::Stopped);
+            }
+            let mut camera = PresenceSceneFixture {
+                scene: scene.into(),
+            };
+            run_presence_loop(
+                &mut camera,
+                &detector,
+                preview,
+                &stop,
+                PRESENCE_FRAME_INTERVAL,
+                &mut send,
+            );
+            return Ok(());
         }
         let choice = select_presence_camera(list_presence_cameras()?, camera.as_deref())?;
         // Detection can also stop while the camera list loads.
