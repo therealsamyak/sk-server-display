@@ -61,6 +61,7 @@ pub struct StatusDisplayApp {
     closed_layer_display: Option<DisplayId>,
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
+    refresh_queued: bool,
     wallpaper_browse_task: Option<Task<()>>,
     _display_subscription: Subscription,
     #[cfg(target_os = "linux")]
@@ -111,6 +112,7 @@ impl StatusDisplayApp {
                 closed_layer_display: None,
                 reconcile_task: None,
                 refresh_task: None,
+                refresh_queued: false,
                 wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
                 #[cfg(target_os = "linux")]
@@ -130,6 +132,7 @@ impl StatusDisplayApp {
     /// Read the active profile and poll its feeds as soon as it is valid.
     pub fn refresh_status_profile(&mut self, cx: &mut Context<Self>) {
         if self.refresh_task.is_some() {
+            self.refresh_queued = true;
             return;
         }
         let mut config_file = self.settings.config_file.clone();
@@ -166,6 +169,9 @@ impl StatusDisplayApp {
                         log::warn!("cannot refresh status configuration: {error:#}");
                         app.update_status_view(cx, |view, _, cx| view.show_refresh_error(cx));
                     }
+                }
+                if std::mem::take(&mut app.refresh_queued) {
+                    app.refresh_status_profile(cx);
                 }
             }) {
                 log::debug!("status display closed during refresh: {error:#}");
