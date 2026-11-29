@@ -106,7 +106,7 @@ impl StatusDisplays {
                 {
                     use crate::platform::display_windows::find_physical_windows_display;
                     if let Some((display, detail)) = find_physical_windows_display(&displays) {
-                        return choice(&display, detail);
+                        return choice(&display, &detail);
                     }
                 }
                 let (display, detail) = primary_or_first(cx, &displays)?;

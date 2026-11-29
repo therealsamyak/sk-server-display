@@ -6,9 +6,12 @@ use std::time::Duration;
 use gpui::{
     App, AppContext as _, Bounds, Context, DisplayEvent, DisplayId, Entity, FocusHandle, Pixels,
     Size, Subscription, Task, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    WindowOptions, size,
+};
+#[cfg(target_os = "linux")]
+use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    px, size,
+    px,
 };
 use time::UtcOffset;
 
@@ -458,6 +461,7 @@ impl StatusDisplayApp {
         } else {
             WindowBounds::Windowed(windowed)
         };
+        #[cfg(target_os = "linux")]
         let kind = if layer_fullscreen {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "server-status-display".into(),
@@ -472,6 +476,8 @@ impl StatusDisplayApp {
         } else {
             WindowKind::Normal
         };
+        #[cfg(not(target_os = "linux"))]
+        let kind = WindowKind::Normal;
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             kind,
