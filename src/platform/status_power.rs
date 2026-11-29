@@ -17,6 +17,7 @@ mod platform;
 
 const IDLE_INHIBITION_REASON: &str = "Stay awake is enabled in Server Status Display";
 const PRESENCE_INHIBITION_REASON: &str = "Camera sleep is enabled in Server Status Display";
+const AWAY_INHIBITION_REASON: &str = "The away screen is showing in Server Status Display";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
 
@@ -180,12 +181,16 @@ enum IdleRequest {
     SystemOnly,
 }
 
-/// Selects the idle request for the stay awake choice and the presence hold.
+/// Selects the idle request for the stay awake choice, the presence hold,
+/// and the away screen. The away screen keeps its display on.
 ///
 /// Camera detection blocks only idle system sleep, so detection continues.
 /// A display idle request also stops the automatic screen lock on KDE
-/// Plasma, GNOME, and macOS, so only stay awake asks for it.
-fn idle_request(keep_awake: bool, presence: PresenceHold) -> Option<IdleRequest> {
+/// Plasma, GNOME, and macOS, so only stay awake and the away screen ask for it.
+fn idle_request(keep_awake: bool, presence: PresenceHold, away: bool) -> Option<IdleRequest> {
+    if away {
+        return Some(IdleRequest::DisplayAndSystem);
+    }
     match presence {
         PresenceHold::Asleep => Some(IdleRequest::SystemOnly),
         PresenceHold::Awake if keep_awake => Some(IdleRequest::DisplayAndSystem),
@@ -204,6 +209,8 @@ struct IdleMonitor {
 pub(crate) struct StatusPower {
     keep_awake: bool,
     presence: PresenceHold,
+    /// The away screen is showing.
+    away: bool,
     monitor: Option<IdleMonitor>,
     state: IdlePowerState,
 }
@@ -233,6 +240,14 @@ impl StatusPower {
         }
     }
 
+    /// Keeps the display on while the away screen shows.
+    pub(crate) fn set_away_screen_hold(&mut self, away: bool, cx: &mut Context<Self>) {
+        if self.away != away {
+            self.away = away;
+            self.apply_idle_request(cx);
+        }
+    }
+
     /// Returns the stay awake status for the toolbar.
     pub(crate) fn idle_power_state(&self) -> IdlePowerState {
         if self.keep_awake {
@@ -244,7 +259,7 @@ impl StatusPower {
 
     fn apply_idle_request(&mut self, cx: &mut Context<Self>) {
         let current_request = self.monitor.as_ref().map(|monitor| monitor.request);
-        match idle_request(self.keep_awake, self.presence) {
+        match idle_request(self.keep_awake, self.presence, self.away) {
             None => {
                 self.monitor = None;
                 self.state = IdlePowerState::Off;
@@ -261,6 +276,8 @@ impl StatusPower {
     fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
         let reason = if self.keep_awake {
             IDLE_INHIBITION_REASON
+        } else if self.away {
+            AWAY_INHIBITION_REASON
         } else {
             PRESENCE_INHIBITION_REASON
         };
@@ -432,7 +449,14 @@ mod tests {
             (true, PresenceHold::Asleep, Some(IdleRequest::SystemOnly)),
         ];
         for (keep_awake, hold, expected) in examples {
-            assert_eq!(idle_request(keep_awake, hold), expected);
+            assert_eq!(idle_request(keep_awake, hold, false), expected);
+        }
+        // The away screen keeps its display on, even after camera sleep.
+        for hold in [PresenceHold::Off, PresenceHold::Awake, PresenceHold::Asleep] {
+            assert_eq!(
+                idle_request(false, hold, true),
+                Some(IdleRequest::DisplayAndSystem)
+            );
         }
     }
 

@@ -11,9 +11,12 @@ mod status_update_view;
 mod status_view_layout;
 mod status_wallpaper_view;
 
+use std::time::Instant;
+
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
+    MouseMoveEvent, Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*,
+    relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -30,6 +33,7 @@ use crate::{
 
 use super::{
     quit_status_display,
+    status_away::{AwayInputGuard, end_away_screen_from},
     status_btop::{BtopWindowClosed, BtopWindowView},
     status_format::status_clock_text_valid_for,
     status_panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
@@ -56,6 +60,8 @@ actions!(
         RefreshStatus,
         /// Moves the status window to the next display.
         NextStatusDisplay,
+        /// Shows the away screen.
+        StartAwayScreen,
     ]
 );
 
@@ -70,6 +76,7 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
         KeyBinding::new("escape", ExitFullscreen, context),
         KeyBinding::new("r", RefreshStatus, context),
         KeyBinding::new("d", NextStatusDisplay, context),
+        KeyBinding::new("a", StartAwayScreen, context),
         KeyBinding::new("ctrl-q", QuitStatusDisplay, context),
         KeyBinding::new("cmd-q", QuitStatusDisplay, context),
     ]);
@@ -91,6 +98,8 @@ pub struct StatusViewSettings {
     pub power: Entity<StatusPower>,
     /// Camera sleep from the Settings menu.
     pub presence: Entity<StatusPresence>,
+    /// This window is the away screen: any input ends it.
+    pub away: bool,
 }
 
 /// Status view: clock, alerts, host panels, services, disks, and tailnet.
@@ -125,6 +134,8 @@ pub struct StatusView {
     show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
     redraw: StatusRedrawTimer,
+    /// Input check while this window is the away screen.
+    away: Option<AwayInputGuard>,
     _subscriptions: Vec<Subscription>,
     window_subscriptions: [Subscription; 2],
 }
@@ -156,6 +167,7 @@ impl StatusView {
         // The board emits events and does not notify, so the root view draws
         // again only for its own changes and for panel changes.
         let battery = cx.new(LocalBatteryStatus::new_local_battery_status);
+        let settings_away = settings.away;
         let subscriptions = vec![
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
@@ -187,6 +199,7 @@ impl StatusView {
             show_release_result: false,
             update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             redraw: StatusRedrawTimer::default(),
+            away: settings_away.then(|| AwayInputGuard::new_away_input_guard(Instant::now())),
             _subscriptions: subscriptions,
             window_subscriptions: Self::observe_status_window(window, cx),
         };
@@ -523,6 +536,41 @@ impl StatusView {
             .update(cx, |controller, cx| controller.cycle_status_display(cx))
             .ok();
     }
+
+    fn start_away_screen(&mut self, _: &StartAwayScreen, _: &mut Window, cx: &mut Context<Self>) {
+        self.controller
+            .update(cx, |controller, cx| controller.start_away_screen(cx))
+            .ok();
+    }
+
+    /// Away screen: a key press, click, or pointer move ends it.
+    fn away_input_layer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("away-input")
+            .absolute()
+            .inset_0()
+            .capture_key_down(cx.listener(|view, _, _, cx| view.end_away_on_input(cx)))
+            .on_any_mouse_down(cx.listener(|view, _, _, cx| view.end_away_on_input(cx)))
+            .on_scroll(cx.listener(|view, _, _, cx| view.end_away_on_input(cx)))
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if view
+                    .away
+                    .as_mut()
+                    .is_some_and(|guard| guard.pointer_ends_away(event.position, Instant::now()))
+                {
+                    end_away_screen_from(&view.controller, cx);
+                }
+            }))
+    }
+
+    fn end_away_on_input(&mut self, cx: &mut Context<Self>) {
+        if self
+            .away
+            .is_some_and(|guard| guard.input_ends_away(Instant::now()))
+        {
+            end_away_screen_from(&self.controller, cx);
+        }
+    }
 }
 
 impl Render for StatusView {
@@ -544,7 +592,8 @@ impl Render for StatusView {
                 }
             });
         }
-        let modal = self.picker.is_some() || self.update_dialog.is_some();
+        let away = self.away.is_some();
+        let modal = away || self.picker.is_some() || self.update_dialog.is_some();
         let slideshow_taps =
             !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
         if !slideshow_taps {
@@ -564,7 +613,7 @@ impl Render for StatusView {
 
         let style = self.wallpaper.style;
         let theme = StatusTheme(style.palette);
-        let toolbar_present = !modal || self.preview.is_some();
+        let toolbar_present = !away && (!modal || self.preview.is_some());
         if !toolbar_present {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
@@ -576,15 +625,17 @@ impl Render for StatusView {
         }
         let root = div()
             .id("status-root")
-            .when(self.picker.is_none() || self.preview.is_some(), |root| {
-                root.key_context(STATUS_VIEW_KEY_CONTEXT)
-            })
+            .when(
+                !away && (self.picker.is_none() || self.preview.is_some()),
+                |root| root.key_context(STATUS_VIEW_KEY_CONTEXT),
+            )
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::exit_fullscreen))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::next_display))
+            .on_action(cx.listener(Self::start_away_screen))
             .relative()
             .size_full()
             .bg(theme.background())
@@ -622,7 +673,8 @@ impl Render for StatusView {
                 self.update_dialog
                     .as_ref()
                     .map(|dialog| self.render_update_dialog(dialog, cx)),
-            );
+            )
+            .when(away, |root| root.child(self.away_input_layer(cx)));
         self.redraw.schedule_status_redraw(cx);
         root
     }

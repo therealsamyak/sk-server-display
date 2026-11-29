@@ -1,5 +1,7 @@
 //! Camera sleep: sleep the display after a set time with no person in view,
 //! and wake it when a person returns. The operating system lock still applies.
+//! With the away screen choice, show the away screen instead of sleeping, and
+//! end it when a person returns.
 //!
 //! Frames stay in memory on this device. The bundled detector checks each
 //! frame once, and the worker drops it. Nothing is saved or uploaded.
@@ -15,7 +17,7 @@ use std::{
 
 use anyhow::ensure;
 use futures_lite::future::race;
-use gpui::{App, AppContext as _, Context, Entity, RenderImage, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
 use image::{Frame, RgbImage};
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +60,9 @@ pub struct PresenceSettings {
     /// ID of the chosen camera. `None` uses the first camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<String>,
+    /// With no person, show the away screen instead of sleeping the display.
+    #[serde(default)]
+    pub away_screen: bool,
 }
 
 impl Default for PresenceSettings {
@@ -66,6 +71,7 @@ impl Default for PresenceSettings {
             enabled: false,
             absence_timeout_seconds: DEFAULT_PRESENCE_TIMEOUT_SECONDS,
             camera: None,
+            away_screen: false,
         }
     }
 }
@@ -132,6 +138,15 @@ fn display_hold_step(
 enum PresenceDisplayCommand {
     Sleep,
     Wake,
+}
+
+/// Away screen request from camera detection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresenceAwayEvent {
+    /// No person for the set time: show the away screen.
+    Left,
+    /// A person returned: end the away screen.
+    Returned,
 }
 
 /// Absence timer: decides when the display sleeps and wakes.
@@ -295,7 +310,16 @@ struct PresenceCheck {
     score: u8,
 }
 
+impl EventEmitter<PresenceAwayEvent> for StatusPresence {}
+
 impl StatusPresence {
+    /// Starts a new absence period after the away screen ended for another reason.
+    pub(crate) fn restart_presence_absence(&mut self) {
+        if let Some(tracker) = &mut self.tracker {
+            tracker.cancel_sleep(Instant::now());
+        }
+    }
+
     /// Applies the saved settings. The camera opens only when the user turned it on.
     pub(crate) fn new_status_presence(
         settings: PresenceSettings,
@@ -409,16 +433,21 @@ impl StatusPresence {
 
     /// Camera check line for the Advanced page: what the camera sees now.
     pub(crate) fn presence_status_text(&self) -> Option<String> {
+        let (action, active) = if self.settings.away_screen {
+            ("Away screen", "The away screen shows.")
+        } else {
+            ("Sleep", "The display sleeps.")
+        };
         match &self.phase {
             PresencePhase::Starting => Some("Starting the camera.".into()),
             PresencePhase::Watching => Some(match (self.last_check, self.tracker) {
                 (None, _) => "Camera on. Checking the first frame.".into(),
                 (Some(check), _) if check.person => format!("Person in view ({}%).", check.score),
                 (Some(check), Some(tracker)) if tracker.asleep => {
-                    format!("No one in view ({}%). The display sleeps.", check.score)
+                    format!("No one in view ({}%). {active}", check.score)
                 }
                 (Some(check), Some(tracker)) => format!(
-                    "No one in view ({}%). Sleep in {}.",
+                    "No one in view ({}%). {action} in {}.",
                     check.score,
                     presence_countdown_text(tracker.time_until_sleep(Instant::now()))
                 ),
@@ -631,13 +660,21 @@ impl StatusPresence {
             self.display_error = None;
         }
         self.phase = phase;
-        if asleep {
+        // The away screen stays until the user returns. Only a sleeping display wakes.
+        if asleep && !self.settings.away_screen {
             self.send_display_power(true, cx);
         }
         self.set_power_hold(PresenceHold::Off, cx);
     }
 
     fn run_display_command(&mut self, command: PresenceDisplayCommand, cx: &mut Context<Self>) {
+        if self.settings.away_screen {
+            cx.emit(match command {
+                PresenceDisplayCommand::Sleep => PresenceAwayEvent::Left,
+                PresenceDisplayCommand::Wake => PresenceAwayEvent::Returned,
+            });
+            return;
+        }
         match command {
             PresenceDisplayCommand::Sleep => self.sleep_display(cx),
             PresenceDisplayCommand::Wake => {
@@ -1013,7 +1050,7 @@ mod tests {
             let settings = PresenceSettings {
                 enabled: true,
                 absence_timeout_seconds: NonZeroU32::new(seconds).unwrap(),
-                camera: None,
+                ..PresenceSettings::default()
             };
             assert!(settings.validate_presence_settings().is_err());
         }
