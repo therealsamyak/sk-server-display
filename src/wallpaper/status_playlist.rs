@@ -158,6 +158,12 @@ pub struct StatusPlayback {
     /// Hide the Dock icon on macOS or the taskbar button on Windows. Off when absent.
     #[serde(default)]
     pub hide_app_icon: bool,
+    /// Keep running in the tray after the window closes. Off when absent.
+    #[serde(default)]
+    pub run_in_background: bool,
+    /// Lock the session when the away screen ends. On when absent.
+    #[serde(default = "lock_on_return_default")]
+    pub lock_on_return: bool,
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
@@ -166,10 +172,17 @@ pub struct StatusPlayback {
     pub presence: PresenceSettings,
 }
 
+/// Lock when I return starts on, so the away screen does not leave the desktop open.
+fn lock_on_return_default() -> bool {
+    true
+}
+
 impl Default for StatusPlayback {
     fn default() -> Self {
         Self {
             hide_app_icon: false,
+            run_in_background: false,
+            lock_on_return: lock_on_return_default(),
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),
             imports: Vec::new(),
@@ -649,25 +662,36 @@ mod tests {
             .next()
             .unwrap()
             .trim_end()
-            .replace("hide_app_icon = false\n", "");
+            .replace("hide_app_icon = false\n", "")
+            .replace("run_in_background = false\n", "")
+            .replace("lock_on_return = true\n", "");
         assert!(!older.contains("presence"));
         assert!(!older.contains("hide_app_icon"));
+        assert!(!older.contains("run_in_background"));
+        assert!(!older.contains("lock_on_return"));
         std::fs::write(&path, older).unwrap();
         let mut state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
         assert_eq!(state.presence, PresenceSettings::default());
         assert!(!state.presence.enabled);
         assert!(!state.hide_app_icon);
+        assert!(!state.run_in_background);
+        assert!(state.lock_on_return);
 
         state.presence = PresenceSettings {
             enabled: true,
             absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
             camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
+            away_screen: true,
         };
         state.hide_app_icon = true;
+        state.run_in_background = true;
+        state.lock_on_return = false;
         state.save_status_playback(&path).unwrap();
         let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
         assert_eq!(saved.presence, state.presence);
         assert!(saved.hide_app_icon);
+        assert!(saved.run_in_background);
+        assert!(!saved.lock_on_return);
 
         state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
         assert!(state.save_status_playback(&path).is_err());

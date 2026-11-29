@@ -82,6 +82,12 @@ pub enum StatusPickerEvent {
     SavePresence { settings: PresenceSettings },
     /// Persist and apply the hide app icon choice.
     SaveAppIcon { hidden: bool },
+    /// Persist and apply Run in background.
+    SaveBackground { on: bool },
+    /// Persist Lock when I return.
+    SaveLockOnReturn { on: bool },
+    /// Show the away screen now.
+    StartAwayScreen,
     /// Close the picker.
     Cancel,
 }
@@ -134,6 +140,10 @@ pub struct StatusPicker {
     presence_validation: Option<&'static str>,
     /// Hide the Dock icon or taskbar button.
     app_icon_hidden: bool,
+    /// Keep running in the tray after the window closes.
+    run_in_background: bool,
+    /// Lock the session when the away screen ends.
+    lock_on_return: bool,
     list_scroll: ScrollHandle,
     gallery_scroll: ScrollHandle,
     gallery_press: Option<(Pixels, Pixels)>,
@@ -157,6 +167,8 @@ impl StatusPicker {
     ) -> Self {
         let StatusPlayback {
             hide_app_icon: app_icon_hidden,
+            run_in_background,
+            lock_on_return,
             settings,
             imports,
             ..
@@ -186,6 +198,8 @@ impl StatusPicker {
             presence_timeout: numeric_inputs(status_picker_advanced::PRESENCE_TIMEOUT_FIELDS, cx),
             presence_validation: None,
             app_icon_hidden,
+            run_in_background,
+            lock_on_return,
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             gallery_press: None,

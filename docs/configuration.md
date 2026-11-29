@@ -160,6 +160,33 @@ If the camera is denied, missing, or disconnected, the page shows the reason. Th
 
 `--export-profile` keeps the sleep time but turns camera detection off and clears the selected camera. Turn it on again on the new device.
 
+## Away screen
+
+The away screen shows the dashboard over everything on its display and turns every other display black. Start it in one of these ways:
+
+- Select **Settings** > **Advanced** > **Start away screen**.
+- Press `A` on the dashboard.
+- Select **Start away screen** in the tray menu. See [Background](#background).
+- Turn on camera detection and select **Away screen** under **When no one is around**. The away screen starts after no person is seen for the time under **Away screen after**.
+
+A key press, a click, a pointer move, or a switch to another app ends the away screen. When camera detection started it, a person in view of the camera also ends it. Input in the first second does not count. A display change also ends the away screen. The display stays on while the away screen shows.
+
+The away screen is not a lock. The desktop stays unlocked behind it. **Lock when I return** is on by default: when the away screen ends, the app asks the system to lock the session, waits for the lock screen, and then closes the away screen. Turn it off on the **Advanced** page to return to the desktop without a lock.
+
+| OS | Away window | Lock request |
+| --- | --- | --- |
+| Windows | A borderless window above other windows. | `LockWorkStation`. |
+| macOS | A borderless window above other windows. | The private `SACLockScreenImmediate` function. macOS has no public lock function. |
+| Linux | The overlay layer on Wayland desktops that support it, such as KDE Plasma. A fullscreen window on GNOME and X11, where other windows can cover it. | systemd-logind asks the desktop's screen locker to lock. |
+
+If the lock request fails, the away screen closes anyway, and the log shows the error.
+
+## Background
+
+Turn on **Run in background** on the **Advanced** page to keep the app running after you close its window. The app shows an icon in the Windows notification area, the macOS menu bar, or the Linux system tray. The icon menu has **Show dashboard**, **Start away screen**, and **Quit**. On macOS, the app has no Dock icon while its window is closed. The setting is off by default, and the app saves it in the app state file.
+
+Linux needs a desktop that shows StatusNotifierItem icons, such as KDE Plasma, or GNOME with the AppIndicator extension. Without one, the app logs the problem, and closing the window quits the app. On Windows, the dashboard stops redrawing while the tray menu is open.
+
 ## App icon
 
 On macOS and Windows, you can hide the app icon while the app is open. Select **Settings**, select **Advanced**, and turn on **Hide Dock icon** on macOS or **Hide taskbar button** on Windows. The setting is off by default, and the app saves it in the app state file.

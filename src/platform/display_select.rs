@@ -72,6 +72,21 @@ impl StatusDisplays {
             .then(|| DisplaySelector::Number((index + 1) % self.displays.len() + 1))
     }
 
+    /// Every display in order, as the away screen covers them all.
+    pub(crate) fn every_choice(&self) -> Vec<DisplayChoice> {
+        let count = self.displays.len();
+        self.displays
+            .iter()
+            .enumerate()
+            .map(|(index, (display, bounds))| DisplayChoice {
+                id: display.id(),
+                bounds: *bounds,
+                label: format!("Display {} of {count} (away)", index + 1),
+                layer_shell: self.layer_shell,
+            })
+            .collect()
+    }
+
     /// Choose the display for the requested selector.
     pub(crate) fn choose(&self, selector: DisplaySelector, cx: &App) -> Option<DisplayChoice> {
         let displays = &self.displays;

@@ -501,6 +501,47 @@ impl StatusView {
                 }
                 result
             }
+            StatusPickerEvent::SaveBackground { on } => {
+                let on = *on;
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.run_in_background = on;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_ok() {
+                    self.controller
+                        .update(cx, |app, cx| app.set_run_in_background(on, cx))
+                        .ok();
+                } else {
+                    let lock = self.carousel.read(cx).state.lock_on_return;
+                    picker.update(cx, |picker, cx| {
+                        picker.show_background_settings(!on, lock, cx)
+                    });
+                }
+                result
+            }
+            StatusPickerEvent::SaveLockOnReturn { on } => {
+                let on = *on;
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.lock_on_return = on;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_err() {
+                    let background = self.carousel.read(cx).state.run_in_background;
+                    picker.update(cx, |picker, cx| {
+                        picker.show_background_settings(background, !on, cx)
+                    });
+                }
+                result
+            }
+            StatusPickerEvent::StartAwayScreen => {
+                self.close_picker(window, cx);
+                self.controller
+                    .update(cx, |app, cx| app.start_away_screen(cx))
+                    .ok();
+                return;
+            }
             StatusPickerEvent::Play { choice, settings } => {
                 let result = self.carousel.update(cx, |carousel, _| {
                     carousel.play_status_playlist(choice.clone(), settings.clone())

@@ -1,3 +1,4 @@
+mod status_away;
 mod status_btop;
 mod status_elements;
 mod status_format;

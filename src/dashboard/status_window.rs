@@ -1,12 +1,13 @@
 //! Status window controller: opens the status window on the chosen display
-//! and reopens it when monitors change.
+//! and reopens it when monitors change. It also owns the tray icon for Run
+//! in background and the away screen.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayEvent, Entity, EntityId, FocusHandle, Pixels,
-    Size, Subscription, Task, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayEvent, Entity, EntityId,
+    FocusHandle, Pixels, Size, Subscription, Task, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, size,
 };
 #[cfg(target_os = "linux")]
 use gpui::{
@@ -15,14 +16,17 @@ use gpui::{
 };
 use time::UtcOffset;
 
-use super::quit_status_display;
-
 #[cfg(target_os = "linux")]
 use crate::platform::status_wayland::{WaylandOutputLayout, WaylandOutputWatch};
-use crate::platform::{DisplaySelector, StatusPower, StatusPresence, set_app_icon_hidden};
+use crate::platform::{
+    DisplaySelector, PresenceAwayEvent, StatusPower, StatusPresence, StatusTray, StatusTrayAction,
+    lock_status_session, set_app_icon_hidden, start_status_tray,
+};
 
 use crate::{
     dashboard::{
+        quit_status_display,
+        status_away::{AwayBlankView, away_window_options},
         status_release_check::StatusReleaseCheck,
         status_view::{StatusView, StatusViewSettings},
     },
@@ -30,6 +34,12 @@ use crate::{
     platform::{DisplayChoice, StatusDisplays},
     wallpaper::{StatusCarousel, StatusPicker, find_style_wallpapers},
 };
+
+/// The away screen checks its keyboard focus at this interval.
+const AWAY_FOCUS_POLL: Duration = Duration::from_millis(250);
+/// The away screen ends when the app loses focus for this long, as from
+/// Alt+Tab or the Start menu. Focus moves between away windows in less time.
+const AWAY_FOCUS_LOSS: Duration = Duration::from_millis(500);
 
 /// Wait time after a display event before the window moves. Windows and
 /// macOS report one monitor change as several events.
@@ -48,6 +58,44 @@ pub struct StatusWindowSettings {
     pub config_file: StatusConfigFile,
 }
 
+/// Away screen windows and state while the away screen shows.
+struct AwayScreen {
+    /// Black windows on the displays without the dashboard.
+    blank_windows: Vec<WindowHandle<AwayBlankView>>,
+    /// The dashboard window was closed to the tray before the away screen.
+    was_hidden: bool,
+    /// Lock request in progress. The away screen closes when it finishes.
+    ending: Option<Task<()>>,
+    /// Ends the away screen when another app takes the keyboard focus.
+    _focus_watch: Task<()>,
+}
+
+/// Detects that the away screen lost the keyboard focus to another app.
+///
+/// macOS and some Windows setups never give the away windows focus. The
+/// watch starts only after an away window had focus once.
+#[derive(Debug, Default)]
+struct AwayFocusWatch {
+    had_focus: bool,
+    unfocused_since: Option<std::time::Instant>,
+}
+
+impl AwayFocusWatch {
+    /// Records one check. Returns true when the focus was gone long enough.
+    fn focus_lost(&mut self, focused: bool, now: std::time::Instant) -> bool {
+        if focused {
+            self.had_focus = true;
+            self.unfocused_since = None;
+            return false;
+        }
+        if !self.had_focus {
+            return false;
+        }
+        let since = *self.unfocused_since.get_or_insert(now);
+        now.saturating_duration_since(since) >= AWAY_FOCUS_LOSS
+    }
+}
+
 /// Status display app: owns the status window and its display placement.
 pub struct StatusDisplayApp {
     board: Entity<StatusBoard>,
@@ -64,6 +112,8 @@ pub struct StatusDisplayApp {
     /// Camera sleep. It outlives each window.
     presence: Entity<StatusPresence>,
     window: Option<WindowHandle<StatusView>>,
+    /// The open window is an away window.
+    window_is_away: bool,
     display: Option<DisplayChoice>,
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
@@ -74,6 +124,16 @@ pub struct StatusDisplayApp {
     wayland_layout: Option<WaylandOutputLayout>,
     #[cfg(target_os = "linux")]
     _wayland_output_task: Option<Task<()>>,
+    /// Tray icon while Run in background is on and the desktop hosts tray icons.
+    tray: Option<StatusTray>,
+    /// Starts the tray icon and applies its menu choices.
+    tray_task: Option<Task<()>>,
+    /// The user closed the window, and the app runs in the tray.
+    hidden: bool,
+    away: Option<AwayScreen>,
+    /// Black away windows to close after the away screen ends.
+    closing_windows: Vec<AnyWindowHandle>,
+    _presence_subscription: Subscription,
 }
 
 impl StatusDisplayApp {
@@ -140,6 +200,8 @@ impl StatusDisplayApp {
                         {
                             app.display = None;
                         }
+                        // A display change can uncover a display. End the away screen, as Lively does.
+                        app.end_away_screen(cx);
                         app.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
                     })
                     .ok();
@@ -147,6 +209,13 @@ impl StatusDisplayApp {
             });
             #[cfg(target_os = "linux")]
             let (wayland_layout, wayland_output_task) = Self::observe_wayland_layout(&settings, cx);
+            let presence_subscription = cx.subscribe(
+                &presence,
+                |app, _, event: &PresenceAwayEvent, cx| match event {
+                    PresenceAwayEvent::Left => app.start_away_screen(cx),
+                    PresenceAwayEvent::Returned => app.end_away_screen(cx),
+                },
+            );
             Self {
                 board,
                 carousel,
@@ -159,6 +228,7 @@ impl StatusDisplayApp {
                 presence,
                 settings,
                 window: None,
+                window_is_away: false,
                 display: None,
                 reconcile_task: None,
                 refresh_task: None,
@@ -169,9 +239,18 @@ impl StatusDisplayApp {
                 wayland_layout,
                 #[cfg(target_os = "linux")]
                 _wayland_output_task: wayland_output_task,
+                tray: None,
+                tray_task: None,
+                hidden: false,
+                away: None,
+                closing_windows: Vec::new(),
+                _presence_subscription: presence_subscription,
             }
         });
         app.update(cx, |app, cx| {
+            if app.carousel.read(cx).state.run_in_background {
+                app.start_tray(cx);
+            }
             app.reconcile_status_display(cx);
             app.release_check
                 .update(cx, |check, cx| check.start_release_check(cx));
@@ -312,12 +391,17 @@ impl StatusDisplayApp {
         }));
     }
 
-    /// Recover a compositor-closed fullscreen surface after its monitor disconnects.
+    /// Handle the close of the last window. Recover a compositor-closed
+    /// fullscreen surface after its monitor disconnects. The app keeps
+    /// running in the tray, and during the away screen.
     pub(crate) fn handle_status_window_closed(&mut self, cx: &mut Context<Self>) {
+        if self.away.is_some() || self.hidden {
+            return;
+        }
         if self.layer_fullscreen {
             self.window = None;
             self.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
-        } else {
+        } else if self.tray.is_none() {
             quit_status_display(cx);
         }
     }
@@ -407,7 +491,7 @@ impl StatusDisplayApp {
 
     /// Opens or reopens the status window when the chosen display changed.
     fn reconcile_status_display(&mut self, cx: &mut Context<Self>) {
-        if self.wallpaper_browse_task.is_some() {
+        if self.wallpaper_browse_task.is_some() || (self.hidden && self.away.is_none()) {
             return;
         }
         if self.layer_fullscreen
@@ -428,8 +512,13 @@ impl StatusDisplayApp {
         };
         if let Some(current) = &self.display
             && let Some(window) = self.window
+            && self.window_is_away == self.away.is_some()
         {
-            if self.layer_fullscreen && choice.layer_shell && current.id == choice.id {
+            if self.layer_fullscreen
+                && !self.window_is_away
+                && choice.layer_shell
+                && current.id == choice.id
+            {
                 let size = choice.bounds.size;
                 if window
                     .update(cx, |view, window, cx| {
@@ -449,7 +538,9 @@ impl StatusDisplayApp {
         }
         log::info!("opening status window on {}", choice.label);
 
-        if let Some(old) = self.window
+        // An away window is fullscreen by design. Keep the user's choice.
+        if !self.window_is_away
+            && let Some(old) = self.window
             && let Ok(fullscreen) =
                 old.update(cx, |view, window, _| view.status_is_fullscreen(window))
         {
@@ -483,8 +574,14 @@ impl StatusDisplayApp {
             return false;
         }
         let layer_size = fullscreen.then_some(choice.bounds.size);
-        match self.open_status_window_kind(&choice, fullscreen, layer_size, Some((view, focus)), cx)
-        {
+        let options = self.status_window_options(&choice, fullscreen, layer_size, cx);
+        match self.open_status_window_kind(
+            &choice,
+            options,
+            layer_size.is_some(),
+            Some((view, focus)),
+            cx,
+        ) {
             Ok(window) => {
                 self.window = Some(window);
                 self.display = Some(choice);
@@ -504,11 +601,49 @@ impl StatusDisplayApp {
     /// cannot ask for fullscreen on one output in GPUI, so the compositor
     /// would choose the output. Without layer-shell support, the window is
     /// a normal fullscreen window.
+    ///
+    /// During the away screen, the window is an away window: an overlay
+    /// layer surface on Wayland, or a fullscreen or pop-up window elsewhere.
     fn open_status_window(&mut self, choice: &DisplayChoice, cx: &mut Context<Self>) -> bool {
-        if self.fullscreen && choice.layer_shell {
-            match self.open_status_window_kind(choice, true, Some(choice.bounds.size), None, cx) {
+        if self.away.is_some() {
+            log::debug!("away window on the overlay layer: {}", choice.layer_shell);
+            let mut result = self.open_status_window_kind(
+                choice,
+                away_window_options(choice, choice.layer_shell),
+                choice.layer_shell,
+                None,
+                cx,
+            );
+            if let Err(error) = &result
+                && choice.layer_shell
+            {
+                log::debug!("overlay layer refused: {error:#}");
+                result = self.open_status_window_kind(
+                    choice,
+                    away_window_options(choice, false),
+                    false,
+                    None,
+                    cx,
+                );
+            }
+            return match result {
                 Ok(window) => {
                     self.window = Some(window);
+                    self.window_is_away = true;
+                    true
+                }
+                Err(error) => {
+                    log::error!("failed to open the away window: {error:#}");
+                    false
+                }
+            };
+        }
+        if self.fullscreen && choice.layer_shell {
+            let options = self.status_window_options(choice, true, Some(choice.bounds.size), cx);
+            match self.open_status_window_kind(choice, options, true, None, cx) {
+                Ok(window) => {
+                    self.window = Some(window);
+                    self.window_is_away = false;
                     self.layer_fullscreen = true;
                     return true;
                 }
@@ -517,9 +652,11 @@ impl StatusDisplayApp {
                 ),
             }
         }
-        match self.open_status_window_kind(choice, self.fullscreen, None, None, cx) {
+        let options = self.status_window_options(choice, self.fullscreen, None, cx);
+        match self.open_status_window_kind(choice, options, false, None, cx) {
             Ok(window) => {
                 self.window = Some(window);
+                self.window_is_away = false;
                 self.layer_fullscreen = false;
                 true
             }
@@ -530,14 +667,15 @@ impl StatusDisplayApp {
         }
     }
 
-    fn open_status_window_kind(
-        &mut self,
+    /// Window options of a dashboard window. `layer_size` selects a Wayland
+    /// layer-shell surface of that size.
+    fn status_window_options(
+        &self,
         choice: &DisplayChoice,
         fullscreen: bool,
         layer_size: Option<Size<Pixels>>,
-        existing_view: Option<(Entity<StatusView>, Option<FocusHandle>)>,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<WindowHandle<StatusView>> {
+        cx: &App,
+    ) -> WindowOptions {
         let windowed = Bounds::centered(
             Some(choice.id),
             size(
@@ -546,7 +684,6 @@ impl StatusDisplayApp {
             ),
             cx,
         );
-        let layer_fullscreen = layer_size.is_some();
         let window_bounds = if let Some(size) = layer_size {
             WindowBounds::Windowed(Bounds::new(Default::default(), size))
         } else if fullscreen {
@@ -555,7 +692,7 @@ impl StatusDisplayApp {
             WindowBounds::Windowed(windowed)
         };
         #[cfg(target_os = "linux")]
-        let kind = if layer_fullscreen {
+        let kind = if layer_size.is_some() {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "server-status-display".into(),
                 // Let ordinary windows come forward on the dashboard's display.
@@ -571,7 +708,7 @@ impl StatusDisplayApp {
         };
         #[cfg(not(target_os = "linux"))]
         let kind = WindowKind::Normal;
-        let options = WindowOptions {
+        WindowOptions {
             window_bounds: Some(window_bounds),
             kind,
             display_id: Some(choice.id),
@@ -583,7 +720,20 @@ impl StatusDisplayApp {
             show: true,
             app_id: Some("server-status-display".into()),
             ..Default::default()
-        };
+        }
+    }
+
+    /// Opens a status window with `options`. `layer_fullscreen` tells the
+    /// view that the window is a layer surface that covers its display.
+    fn open_status_window_kind(
+        &mut self,
+        choice: &DisplayChoice,
+        options: WindowOptions,
+        layer_fullscreen: bool,
+        existing_view: Option<(Entity<StatusView>, Option<FocusHandle>)>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<WindowHandle<StatusView>> {
+        let away = self.away.is_some();
         let board = self.board.clone();
         let controller = cx.weak_entity();
         let label = choice.label.clone();
@@ -595,11 +745,18 @@ impl StatusDisplayApp {
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
         let hide_app_icon = carousel.read(cx).state.hide_app_icon;
+        let close_controller = controller.clone();
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.
                 window.on_next_frame(|window, cx| set_app_icon_hidden(true, window, cx));
             }
+            window.on_window_should_close(cx, move |_, cx| {
+                close_controller
+                    .update(cx, |app, cx| app.status_window_closing(cx))
+                    .ok();
+                true
+            });
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
                     view.update_display_label(&label, cx);
@@ -617,6 +774,7 @@ impl StatusDisplayApp {
                         can_relaunch,
                         power,
                         presence,
+                        away,
                     },
                     board,
                     carousel,
@@ -626,5 +784,254 @@ impl StatusDisplayApp {
                 )
             })
         })
+    }
+
+    /// The user closes the status window. With a tray icon, the app keeps running.
+    fn status_window_closing(&mut self, cx: &mut Context<Self>) {
+        if self.tray.is_none() || self.away.is_some() {
+            return;
+        }
+        self.hidden = true;
+        self.window = None;
+        // macOS: no Dock icon while the app runs in the menu bar only.
+        #[cfg(target_os = "macos")]
+        cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        let _ = cx;
+        log::info!("status window closed; running in the tray");
+    }
+
+    /// Turns Run in background on or off.
+    pub fn set_run_in_background(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on {
+            if self.tray_task.is_none() {
+                self.start_tray(cx);
+            }
+            return;
+        }
+        self.tray_task = None;
+        self.tray = None;
+        if self.hidden {
+            self.show_status_dashboard(cx);
+        }
+    }
+
+    fn start_tray(&mut self, cx: &mut Context<Self>) {
+        let (actions, choices) = async_channel::bounded(8);
+        self.tray_task = Some(cx.spawn(async move |app, cx| {
+            match start_status_tray(actions).await {
+                Ok(tray) => {
+                    let stored = app.update(cx, |app, _| app.tray = Some(tray));
+                    if stored.is_err() {
+                        return;
+                    }
+                    log::info!("tray icon is running");
+                }
+                Err(error) => {
+                    log::warn!("cannot run in the background: {error:#}");
+                    return;
+                }
+            }
+            while let Ok(action) = choices.recv().await {
+                if app
+                    .update(cx, |app, cx| app.apply_tray_action(action, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn apply_tray_action(&mut self, action: StatusTrayAction, cx: &mut Context<Self>) {
+        match action {
+            StatusTrayAction::ShowDashboard => self.show_status_dashboard(cx),
+            StatusTrayAction::StartAwayScreen => self.start_away_screen(cx),
+            StatusTrayAction::Quit => quit_status_display(cx),
+        }
+    }
+
+    /// Opens the dashboard window again after it closed to the tray.
+    fn show_status_dashboard(&mut self, cx: &mut Context<Self>) {
+        if self.away.is_some() {
+            return;
+        }
+        if self.hidden {
+            self.hidden = false;
+            #[cfg(target_os = "macos")]
+            if !self.carousel.read(cx).state.hide_app_icon {
+                cx.set_activation_policy(gpui::ActivationPolicy::Regular);
+            }
+        }
+        self.reconcile_status_display(cx);
+        cx.activate(true);
+        if let Some(window) = self.window {
+            window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+    }
+
+    /// Shows the dashboard on its display and black windows on the others.
+    pub fn start_away_screen(&mut self, cx: &mut Context<Self>) {
+        if self.away.is_some() {
+            return;
+        }
+        log::info!("starting the away screen");
+        self.away = Some(AwayScreen {
+            blank_windows: Vec::new(),
+            was_hidden: self.hidden,
+            ending: None,
+            _focus_watch: cx.spawn(async move |app, cx| {
+                let mut watch = AwayFocusWatch::default();
+                loop {
+                    cx.background_executor().timer(AWAY_FOCUS_POLL).await;
+                    let focused = cx.update(|cx| cx.active_window().is_some());
+                    if watch.focus_lost(focused, std::time::Instant::now()) {
+                        log::info!("the away screen lost the keyboard focus");
+                        app.update(cx, |app, cx| app.end_away_screen(cx)).ok();
+                        return;
+                    }
+                }
+            }),
+        });
+        self.power
+            .update(cx, |power, cx| power.set_away_screen_hold(true, cx));
+        self.schedule_away_windows(cx);
+    }
+
+    /// Opens or closes the away windows after the current update.
+    ///
+    /// The request can come from a status window's own input handler. That
+    /// window cannot close while it handles the event, so wait one turn.
+    fn schedule_away_windows(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_task = Some(cx.spawn(async move |this, cx| {
+            this.update(cx, |app, cx| app.apply_away_windows(cx)).ok();
+        }));
+    }
+
+    fn apply_away_windows(&mut self, cx: &mut Context<Self>) {
+        if let Some(away) = &self.away {
+            let open_blank_windows = away.blank_windows.is_empty();
+            self.reconcile_status_display(cx);
+            if open_blank_windows {
+                self.open_away_blank_windows(cx);
+            }
+            return;
+        }
+        for window in self.closing_windows.drain(..) {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
+        if self.hidden {
+            if let Some(window) = self.window.take() {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+            return;
+        }
+        self.reconcile_status_display(cx);
+        // The away window held the keyboard. Ask for focus on the dashboard again.
+        if let Some(window) = self.window {
+            window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+    }
+
+    fn open_away_blank_windows(&mut self, cx: &mut Context<Self>) {
+        let dashboard = self.display.as_ref().map(|choice| choice.id);
+        let mut blank_windows = Vec::new();
+        for choice in self.status_displays(cx).every_choice() {
+            if Some(choice.id) == dashboard {
+                continue;
+            }
+            let controller = cx.weak_entity();
+            let open = |options, cx: &mut Context<Self>| {
+                let controller = controller.clone();
+                cx.open_window(options, move |window, cx| {
+                    cx.new(|cx| AwayBlankView::new_away_blank_view(controller, window, cx))
+                })
+            };
+            let window = match open(away_window_options(&choice, choice.layer_shell), cx) {
+                Err(error) if choice.layer_shell => {
+                    log::debug!("overlay layer refused: {error:#}");
+                    open(away_window_options(&choice, false), cx)
+                }
+                result => result,
+            };
+            match window {
+                Ok(window) => blank_windows.push(window),
+                Err(error) => log::warn!("could not black out {}: {error:#}", choice.label),
+            }
+        }
+        log::info!("away screen covers {} other displays", blank_windows.len());
+        if let Some(away) = &mut self.away {
+            away.blank_windows = blank_windows;
+        }
+    }
+
+    /// Ends the away screen. With Lock when I return, the session locks first.
+    pub fn end_away_screen(&mut self, cx: &mut Context<Self>) {
+        let lock = self.carousel.read(cx).state.lock_on_return;
+        let Some(away) = &mut self.away else {
+            return;
+        };
+        if away.ending.is_some() {
+            return;
+        }
+        if !lock {
+            self.finish_away_screen(cx);
+            return;
+        }
+        log::info!("locking the session before the away screen closes");
+        let request = cx.background_spawn(lock_status_session(cx.background_executor().clone()));
+        away.ending = Some(cx.spawn(async move |app, cx| {
+            if let Err(error) = request.await {
+                log::warn!("could not lock the session: {error:#}");
+            }
+            app.update(cx, |app, cx| app.finish_away_screen(cx)).ok();
+        }));
+    }
+
+    fn finish_away_screen(&mut self, cx: &mut Context<Self>) {
+        let Some(away) = self.away.take() else {
+            return;
+        };
+        log::info!("the away screen ended");
+        self.closing_windows
+            .extend(away.blank_windows.into_iter().map(AnyWindowHandle::from));
+        self.power
+            .update(cx, |power, cx| power.set_away_screen_hold(false, cx));
+        self.presence
+            .update(cx, |presence, _| presence.restart_presence_absence());
+        self.hidden = away.was_hidden && self.tray.is_some();
+        self.schedule_away_windows(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn away_focus_watch_waits_for_focus_and_ignores_short_gaps() {
+        let start = Instant::now();
+        let mut watch = AwayFocusWatch::default();
+        // No focus yet, as on macOS: never ends the away screen.
+        assert!(!watch.focus_lost(false, start));
+        assert!(!watch.focus_lost(false, start + Duration::from_secs(5)));
+        assert!(!watch.focus_lost(true, start + Duration::from_secs(6)));
+        // Focus moves between away windows: a short gap does not count.
+        let gap = start + Duration::from_secs(7);
+        assert!(!watch.focus_lost(false, gap));
+        assert!(!watch.focus_lost(true, gap + Duration::from_millis(250)));
+        // Another app keeps the focus.
+        let lost = start + Duration::from_secs(8);
+        assert!(!watch.focus_lost(false, lost));
+        assert!(watch.focus_lost(false, lost + AWAY_FOCUS_LOSS));
     }
 }

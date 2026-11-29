@@ -1,8 +1,10 @@
 //! Advanced page of the Settings menu.
 //!
-//! Sleep: a switch for camera detection and, while it is on, the camera and
-//! the time with no person before the display sleeps. App icon: a switch that
-//! hides the Dock icon or taskbar button, where the platform supports it.
+//! Sleep: a switch for camera detection and, while it is on, the camera, what
+//! happens with no person, and the time before it happens. Away screen: Lock
+//! when I return and a start button. Background: Run in background. App icon:
+//! a switch that hides the Dock icon or taskbar button, where the platform
+//! supports it.
 
 use std::{num::NonZeroU32, sync::Arc};
 
@@ -175,6 +177,8 @@ impl StatusPicker {
                     .w_full()
                     .max_w(px(SLEEP_SETTINGS_WIDTH))
                     .child(self.sleep_section(cx))
+                    .child(self.away_section(cx))
+                    .child(self.background_section(cx))
                     .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
             )
     }
@@ -208,7 +212,8 @@ impl StatusPicker {
                         section.child(self.camera_choices(&settings, &cameras, cx))
                     })
                     .child(camera_check(status, preview))
-                    .child(self.sleep_after_fields(cx))
+                    .child(self.absence_action_choices(&settings, cx))
+                    .child(self.sleep_after_fields(settings.away_screen, cx))
                     .children(notice.map(|notice| {
                         div()
                             .id("sleep-notice")
@@ -217,6 +222,96 @@ impl StatusPicker {
                     }))
                     .child(model_license_line())
             })
+    }
+
+    /// What happens with no person: sleep the display, or show the away screen.
+    fn absence_action_choices(&self, settings: &PresenceSettings, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("When no one is around"),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        ("absence-sleep", "Sleep", false),
+                        ("absence-away", "Away screen", true),
+                    ]
+                    .map(|(id, label, away_screen)| {
+                        let selected = settings.away_screen == away_screen;
+                        let choice = PresenceSettings {
+                            away_screen,
+                            ..settings.clone()
+                        };
+                        button(id, label, selected_tone(selected))
+                            .aria_selected(selected)
+                            .on_click(cx.listener(move |picker, _, _, cx| {
+                                picker.save_presence(choice.clone(), cx);
+                            }))
+                    }),
+                ),
+            )
+    }
+
+    /// Lock when I return, and a button that starts the away screen now.
+    fn away_section(&self, cx: &mut Context<Self>) -> Div {
+        let lock = self.lock_on_return;
+        settings_section("Away screen")
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_5()
+            .child(settings_switch_row(
+                "Lock when I return",
+                None,
+                settings_switch("lock-on-return-switch", "Lock when I return", lock).on_click(
+                    cx.listener(move |picker, _, _, cx| {
+                        picker.lock_on_return = !lock;
+                        cx.emit(StatusPickerEvent::SaveLockOnReturn { on: !lock });
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(div().flex().child(
+                button("start-away-screen", "Start away screen", ButtonTone::Normal).on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(StatusPickerEvent::StartAwayScreen)),
+                ),
+            ))
+    }
+
+    /// Run in background: keep the app in the tray after the window closes.
+    fn background_section(&self, cx: &mut Context<Self>) -> Div {
+        let on = self.run_in_background;
+        settings_section("Background")
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_5()
+            .child(settings_switch_row(
+                "Run in background",
+                Some("Keep the app in the tray after you close its window."),
+                settings_switch("run-in-background-switch", "Run in background", on).on_click(
+                    cx.listener(move |picker, _, _, cx| {
+                        picker.run_in_background = !on;
+                        cx.emit(StatusPickerEvent::SaveBackground { on: !on });
+                        cx.notify();
+                    }),
+                ),
+            ))
+    }
+
+    /// Shows the saved background choices after a failed save.
+    pub fn show_background_settings(
+        &mut self,
+        run_in_background: bool,
+        lock_on_return: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_in_background = run_in_background;
+        self.lock_on_return = lock_on_return;
+        cx.notify();
     }
 
     /// Hide Dock icon on macOS, or hide taskbar button on Windows.
@@ -293,9 +388,13 @@ impl StatusPicker {
             )
     }
 
-    fn sleep_after_fields(&self, cx: &mut Context<Self>) -> Div {
+    fn sleep_after_fields(&self, away_screen: bool, cx: &mut Context<Self>) -> Div {
         Self::duration_editor(
-            "Sleep after",
+            if away_screen {
+                "Away screen after"
+            } else {
+                "Sleep after"
+            },
             self.presence_timeout.iter().zip(PRESENCE_TIMEOUT_FIELDS),
             (
                 button("save-sleep-time", "Save", ButtonTone::Normal).on_click(cx.listener(
