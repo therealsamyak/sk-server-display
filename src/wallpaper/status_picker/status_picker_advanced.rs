@@ -1,4 +1,4 @@
-//! Advanced page of the Wallpaper settings.
+//! Advanced page of the Settings menu.
 //!
 //! Sleep: a switch for camera detection and, while it is on, the camera and
 //! the time with no person before the display sleeps. App icon: a switch that
@@ -194,7 +194,9 @@ impl StatusPicker {
         settings_section("Sleep")
             .child(settings_switch_row(
                 "Use camera detection",
-                "Use the camera to sleep automatically when no one is around.",
+                Some(
+                    "Use the camera to wake and sleep automatically if people are detected nearby.",
+                ),
                 settings_switch(
                     "camera-detection-switch",
                     "Use camera detection",
@@ -222,11 +224,7 @@ impl StatusPicker {
 
     /// Hide Dock icon on macOS, or hide taskbar button on Windows.
     fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
-        let AppIconText {
-            title,
-            label,
-            description,
-        } = text;
+        let AppIconText { title, label } = text;
         let hidden = self.app_icon_hidden;
         settings_section(title)
             .border_t_1()
@@ -234,7 +232,7 @@ impl StatusPicker {
             .pt_5()
             .child(settings_switch_row(
                 label,
-                description,
+                None,
                 settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
                     move |picker, _, _, cx| {
                         picker.app_icon_hidden = !hidden;
@@ -339,10 +337,10 @@ fn settings_section(title: &'static str) -> Div {
     )
 }
 
-/// Setting label with its switch on the right and a one-line description below.
+/// Setting label with its switch on the right and an optional one-line description below.
 fn settings_switch_row(
     label: &'static str,
-    description: &'static str,
+    description: Option<&'static str>,
     switch: Stateful<Div>,
 ) -> Div {
     div()
@@ -358,7 +356,9 @@ fn settings_switch_row(
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(switch),
         )
-        .child(div().text_color(rgb(PICKER_MUTED)).child(description))
+        .children(
+            description.map(|description| div().text_color(rgb(PICKER_MUTED)).child(description)),
+        )
 }
 
 /// On/off switch. Add the click handler at the call site.

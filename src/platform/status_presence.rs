@@ -34,7 +34,7 @@ const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The controller checks the absence timer at this interval.
 const PRESENCE_TICK: Duration = Duration::from_secs(1);
 
-/// Saved camera sleep settings from the Wallpaper settings.
+/// Saved camera sleep settings from the Settings menu.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PresenceSettings {
