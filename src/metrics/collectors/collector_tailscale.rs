@@ -157,6 +157,8 @@ pub(crate) fn find_tailnet_device(
 fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> {
     let mut command = Command::new(command_name);
     command.args(["status", "--json"]);
+    #[cfg(target_os = "macos")]
+    command.env("TAILSCALE_BE_CLI", "1");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt as _;
@@ -172,23 +174,7 @@ fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> 
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    parse_tailscale_status(&output.stdout)
-}
-
-fn parse_tailscale_status(stdout: &[u8]) -> anyhow::Result<TailscaleStatus> {
-    let stdout = stdout.strip_prefix(b"\xef\xbb\xbf").unwrap_or(stdout);
-    let stdout = stdout.trim_ascii_start();
-    // Some CLI wrappers print a notice before the status object. Parse the
-    // rest of stdout as one document so trailing junk still fails.
-    let json = if stdout.starts_with(b"{") {
-        stdout
-    } else {
-        stdout
-            .windows(2)
-            .position(|bytes| bytes == b"\n{")
-            .map_or(stdout, |start| &stdout[start + 1..])
-    };
-    serde_json::from_slice(json).context(
+    serde_json::from_slice(&output.stdout).context(
         "Tailscale status is not valid JSON. Check that `tailscale.command` runs the Tailscale CLI",
     )
 }
@@ -237,34 +223,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_status_with_a_stdout_preamble() {
-        let stdout = b"Warning: CLI startup notice\r\n{\"Self\":{\"HostName\":\"fixture\"}}\n";
-        let status = parse_tailscale_status(stdout).expect("read JSON after the startup notice");
-        assert_eq!(status.this_machine.host_name, "fixture");
-    }
-
-    #[test]
-    fn reads_status_with_a_utf8_bom() {
-        let stdout = b"\xef\xbb\xbf{\"Self\":{\"HostName\":\"fixture\"}}";
-        let status = parse_tailscale_status(stdout).expect("read JSON after the UTF-8 BOM");
-        assert_eq!(status.this_machine.host_name, "fixture");
-    }
-
-    #[test]
-    fn rejects_status_without_a_complete_json_object() {
-        for stdout in [
-            b"Warning: Tailscale is unavailable\n".as_slice(),
-            b"Warning: CLI startup notice\n{\"Self\":{\"HostName\":\"fixture\"}}\ntrailing text"
-                .as_slice(),
-        ] {
-            assert!(parse_tailscale_status(stdout).is_err());
-        }
-    }
-
-    #[test]
     fn orders_devices_and_formats_operating_systems() {
-        let status = parse_tailscale_status(
-            br#"{
+        let status: TailscaleStatus = serde_json::from_str(
+            r#"{
               "Self": {"HostName": "Laptop", "DNSName": "laptop.example.ts.net.", "OS": "windows", "Online": true},
               "Peer": {
                 "a": {"HostName": "Old Tablet", "DNSName": "old-tablet.example.ts.net.", "OS": "android",
