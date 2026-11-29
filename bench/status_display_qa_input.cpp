@@ -41,6 +41,9 @@ int main(int argc, char **argv) {
     if (action == "refresh" && argc == 2) {
         input->requestKeyboardKeyPress(KEY_R);
         input->requestKeyboardKeyRelease(KEY_R);
+    } else if (action == "away" && argc == 2) {
+        input->requestKeyboardKeyPress(KEY_A);
+        input->requestKeyboardKeyRelease(KEY_A);
     } else if ((action == "move" || action == "click") && argc == 4) {
         input->requestPointerMoveAbsolute(QPointF(std::strtol(argv[2], nullptr, 10),
                                                   std::strtol(argv[3], nullptr, 10)));
