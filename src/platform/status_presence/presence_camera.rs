@@ -149,10 +149,11 @@ fn select_presence_camera(
 /// Windows and macOS give each camera a stable ID in `misc`.
 #[cfg(not(target_os = "linux"))]
 fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
-    let id = if info.misc().is_empty() {
-        info.description()
+    let misc = info.misc();
+    let id = if misc.is_empty() {
+        info.description().to_owned()
     } else {
-        info.misc()
+        misc
     };
     Some(PresenceCameraChoice {
         id,

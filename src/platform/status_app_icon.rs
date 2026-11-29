@@ -62,15 +62,15 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
 #[expect(unsafe_code, reason = "GPUI has no option to hide the taskbar button")]
 fn set_taskbar_button_hidden(hidden: bool, window: &Window) -> anyhow::Result<()> {
     use anyhow::{Context as _, anyhow, bail};
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
         Foundation::HWND,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         UI::Shell::{ITaskbarList, TaskbarList},
     };
 
-    let handle = window
-        .window_handle()
+    // GPUI's own `Window::window_handle` returns its window ID, so call the raw handle trait.
+    let handle = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow!("the status window has no native handle: {error:?}"))?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         bail!("the status window is not a Win32 window");
