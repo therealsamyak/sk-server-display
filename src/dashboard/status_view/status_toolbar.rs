@@ -15,6 +15,7 @@ use super::{
 use crate::dashboard::status_theme::{Scale, StatusTheme};
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
+const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_CLEARANCE: f32 = 110.;
 
 /// Every label of the stay awake button. The button keeps the width of the
@@ -58,7 +59,7 @@ impl StatusView {
             .flex()
             .items_center()
             .min_w_0()
-            .gap(s(8.))
+            .gap(s(TOOLBAR_CONTROL_GAP))
             .when(show_window_controls, |row| {
                 row.child(
                     self.window_controls(s, theme, window, cx)
@@ -180,7 +181,7 @@ impl StatusView {
             .flex_wrap()
             .justify_end()
             .items_center()
-            .gap(s(8.))
+            .gap(s(TOOLBAR_CONTROL_GAP))
             .child(control_button(
                 s,
                 theme,
@@ -244,10 +245,11 @@ impl StatusView {
         })
     }
 
-    /// Show a second, matching button below Refresh while either button is hovered.
+    /// Show a matching button below Refresh and keep it visible across the gap.
     fn refresh_controls(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Div {
         const REFRESH_LABEL: &str = "Refresh";
         const RELOAD_LABEL: &str = "Reload App";
+        let gap = s(TOOLBAR_CONTROL_GAP);
         div()
             .relative()
             .flex_none()
@@ -264,7 +266,6 @@ impl StatusView {
             )
             .child(
                 div()
-                    .id("refresh-controls-hover")
                     .absolute()
                     .top_0()
                     .left_0()
@@ -274,13 +275,20 @@ impl StatusView {
                     } else {
                         1.
                     }))
-                    .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                        if view.refresh_controls_hovered != *hovered {
-                            view.refresh_controls_hovered = *hovered;
-                            cx.notify();
-                        }
-                    })),
+                    .child(
+                        div()
+                            .id("refresh-controls-hover")
+                            .absolute()
+                            .inset_0()
+                            .when(self.refresh_controls_hovered, |area| area.bottom(-gap))
+                            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                                if view.refresh_controls_hovered != *hovered {
+                                    view.refresh_controls_hovered = *hovered;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
             .when(self.refresh_controls_hovered, |controls| {
                 controls.child(deferred(
@@ -293,6 +301,7 @@ impl StatusView {
                     )
                     .absolute()
                     .top(relative(1.))
+                    .mt(gap)
                     .left_0()
                     .w_full()
                     .justify_center(),
