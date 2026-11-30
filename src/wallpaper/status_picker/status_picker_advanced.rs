@@ -4,11 +4,11 @@
 //! the time with no person before the display sleeps. App icon: a switch that
 //! hides the Dock icon or taskbar button, where the platform supports it.
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, sync::Arc};
 
 use gpui::{
-    App, Context, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
-    px, rgb,
+    App, Context, Div, FontWeight, ObjectFit, RenderImage, Role, SharedString, Stateful,
+    StyledImage as _, Toggled, Window, div, img, prelude::*, px, rgb,
 };
 
 use super::{
@@ -33,6 +33,11 @@ const YOLOX_LICENSE_URL: &str = "https://github.com/Megvii-BaseDetection/YOLOX/b
 const SLEEP_SETTINGS_WIDTH: f32 = 640.;
 const SWITCH_WIDTH: f32 = 44.;
 const SWITCH_HEIGHT: f32 = 24.;
+/// Size of the camera preview box: 4:3, like most camera frames.
+const CAMERA_PREVIEW_WIDTH: f32 = 240.;
+const CAMERA_PREVIEW_HEIGHT: f32 = 180.;
+/// Height of the camera status line, so its text never moves the fields below.
+const CAMERA_STATUS_HEIGHT: f32 = 24.;
 const SWITCH_KNOB: f32 = 18.;
 
 /// Splits a sleep time into minutes and seconds for the fields.
@@ -191,6 +196,8 @@ impl StatusPicker {
         let settings = presence.presence_settings().clone();
         let cameras = presence.presence_cameras().to_vec();
         let notice = presence.presence_notice_text();
+        let status = presence.presence_status_text();
+        let preview = presence.presence_preview_image();
         settings_section("Sleep")
             .child(settings_switch_row(
                 "Use camera detection",
@@ -211,6 +218,7 @@ impl StatusPicker {
                     .when(!cameras.is_empty(), |section| {
                         section.child(self.camera_choices(&settings, &cameras, cx))
                     })
+                    .child(camera_check(status, preview))
                     .child(self.sleep_after_fields(cx))
                     .children(notice.map(|notice| {
                         div()
@@ -393,6 +401,48 @@ fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<
                 .size(px(SWITCH_KNOB))
                 .rounded_full()
                 .bg(rgb(PICKER_TEXT)),
+        )
+}
+
+/// Camera check: the newest camera frame and what the detector sees in it.
+/// It helps the user check the camera, its permission, and its view.
+fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Div {
+    let frame = div()
+        .id("camera-preview")
+        .w(px(CAMERA_PREVIEW_WIDTH))
+        .h(px(CAMERA_PREVIEW_HEIGHT))
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .bg(rgb(PICKER_SURFACE))
+        .border_1()
+        .border_color(rgb(PICKER_BORDER));
+    let frame = match preview {
+        Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Contain)),
+        None => frame
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(rgb(PICKER_MUTED))
+            .child("No camera image"),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Camera check"),
+        )
+        .child(frame)
+        // The line keeps its height with no status, so the fields below stay in place.
+        .child(
+            div()
+                .id("camera-status")
+                .min_h(px(CAMERA_STATUS_HEIGHT))
+                .children(status),
         )
 }
 

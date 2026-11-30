@@ -194,6 +194,9 @@ impl StatusPicker {
         picker.reset_presence_timeout(window, cx);
         picker.load_thumbnails(cx);
         cx.on_release(|picker, cx| {
+            picker
+                .presence
+                .update(cx, |presence, cx| presence.set_presence_preview(false, cx));
             for thumbnail in picker.thumbnails.values() {
                 if let WallpaperThumbnail::Ready(image) = thumbnail {
                     cx.drop_image(image.clone(), None);
@@ -324,6 +327,9 @@ impl StatusPicker {
         if page == PickerPage::Advanced {
             self.open_advanced_page(window, cx);
         }
+        self.presence.update(cx, |presence, cx| {
+            presence.set_presence_preview(page == PickerPage::Advanced, cx)
+        });
         self.focus_status_picker(window, cx);
         cx.notify();
     }

@@ -9,18 +9,20 @@ mod presence_detector;
 
 use std::{
     num::NonZeroU32,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::ensure;
 use futures_lite::future::race;
-use gpui::{App, AppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, RenderImage, Task};
+use image::{Frame, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use super::status_power::{PresenceHold, StatusPower, set_status_display_power};
 pub(crate) use presence_camera::PresenceCameraChoice;
 use presence_camera::{
-    PresenceFailure, PresenceSignal, list_presence_cameras, run_presence_camera,
+    PresenceFailure, PresencePreview, PresenceSignal, list_presence_cameras, run_presence_camera,
 };
 
 /// Default time with no person before the display sleeps: five minutes.
@@ -112,6 +114,12 @@ impl PresenceTracker {
         self.check_absence(now)
     }
 
+    /// Time left before the display sleeps with no person.
+    fn time_until_sleep(&self, now: Instant) -> Duration {
+        self.timeout
+            .saturating_sub(now.saturating_duration_since(self.last_seen))
+    }
+
     /// Sleeps the display after the timeout with no person.
     fn check_absence(&mut self, now: Instant) -> Option<PresenceDisplayCommand> {
         if !self.asleep && now.saturating_duration_since(self.last_seen) >= self.timeout {
@@ -126,6 +134,23 @@ impl PresenceTracker {
         self.asleep = false;
         self.last_seen = now;
     }
+}
+
+/// Time left as minutes and seconds, such as `4:05`.
+fn presence_countdown_text(left: Duration) -> String {
+    let seconds = left.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Converts a preview frame to a GPUI image. GPUI images are BGRA.
+fn presence_preview_render_image(frame: RgbImage) -> Arc<RenderImage> {
+    // Mirror the frame, as camera previews usually do.
+    let frame = image::imageops::flip_horizontal(&frame);
+    let mut pixels = image::DynamicImage::ImageRgb8(frame).into_rgba8();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
 }
 
 /// Whether the app can sleep its display with a session-wide power command.
@@ -194,6 +219,19 @@ pub(crate) struct StatusPresence {
     session: Option<Task<()>>,
     cameras: Vec<PresenceCameraChoice>,
     camera_list: Option<Task<()>>,
+    /// Result of the newest checked frame, for the camera check.
+    last_check: Option<PresenceCheck>,
+    /// Shared with the camera worker. Filled only while the Advanced page is open.
+    preview: Arc<PresencePreview>,
+    preview_image: Option<Arc<RenderImage>>,
+}
+
+/// Result of one checked frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PresenceCheck {
+    person: bool,
+    /// Person score in percent.
+    score: u8,
 }
 
 impl StatusPresence {
@@ -213,6 +251,9 @@ impl StatusPresence {
             session: None,
             cameras: Vec::new(),
             camera_list: None,
+            last_check: None,
+            preview: Arc::default(),
+            preview_image: None,
         };
         presence.apply_presence_settings(settings, cx);
         presence
@@ -282,6 +323,57 @@ impl StatusPresence {
         }
     }
 
+    /// Camera check line for the Advanced page: what the camera sees now.
+    pub(crate) fn presence_status_text(&self) -> Option<String> {
+        match &self.phase {
+            PresencePhase::Starting => Some("Starting the camera.".into()),
+            PresencePhase::Watching => Some(match (self.last_check, self.tracker) {
+                (None, _) => "Camera on. Checking the first frame.".into(),
+                (Some(check), _) if check.person => format!("Person in view ({}%).", check.score),
+                (Some(check), Some(tracker)) if tracker.asleep => {
+                    format!("No one in view ({}%). The display sleeps.", check.score)
+                }
+                (Some(check), Some(tracker)) => format!(
+                    "No one in view ({}%). Sleep in {}.",
+                    check.score,
+                    presence_countdown_text(tracker.time_until_sleep(Instant::now()))
+                ),
+                (Some(check), None) => format!("No one in view ({}%).", check.score),
+            }),
+            PresencePhase::Off
+            | PresencePhase::WaitingForPermission
+            | PresencePhase::Unavailable(_) => None,
+        }
+    }
+
+    /// The newest camera frame for the Advanced page, while the page is open.
+    pub(crate) fn presence_preview_image(&self) -> Option<Arc<RenderImage>> {
+        self.preview_image.clone()
+    }
+
+    /// Starts the camera preview while the Advanced page is open, and stops it after.
+    pub(crate) fn set_presence_preview(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.preview.set_preview_wanted(open);
+        if !open {
+            self.clear_presence_preview(cx);
+        }
+    }
+
+    fn clear_presence_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(image) = self.preview_image.take() {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// Shows the newest preview frame and releases the one it replaces.
+    fn show_presence_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(frame) = self.preview.take_preview_frame() else {
+            return;
+        };
+        self.clear_presence_preview(cx);
+        self.preview_image = Some(presence_preview_render_image(frame));
+    }
+
     fn start_presence_session(&mut self, cx: &mut Context<Self>) {
         self.phase = PresencePhase::Starting;
         self.refresh_presence_cameras(cx);
@@ -291,9 +383,13 @@ impl StatusPresence {
                 let (stop_sender, stop) = std::sync::mpsc::channel::<()>();
                 let (signal_sender, signals) = async_channel::bounded(8);
                 let camera = camera.clone();
+                let Ok(preview) = presence.update(cx, |presence, _| presence.preview.clone())
+                else {
+                    return;
+                };
                 let worker = std::thread::Builder::new()
                     .name("presence-camera".into())
-                    .spawn(move || run_presence_camera(stop, signal_sender, camera));
+                    .spawn(move || run_presence_camera(stop, signal_sender, camera, &preview));
                 if let Err(error) = worker {
                     let failure = PresenceFailure::CameraError(format!(
                         "could not start the camera thread: {error}"
@@ -367,7 +463,10 @@ impl StatusPresence {
                 self.set_power_hold(PresenceHold::Awake, cx);
                 true
             }
-            PresenceSignal::FrameChecked { person } => {
+            PresenceSignal::FrameChecked { person, score } => {
+                log::debug!("camera sleep frame: person {person}, score {score}%");
+                self.last_check = Some(PresenceCheck { person, score });
+                self.show_presence_preview(cx);
                 let command = self
                     .tracker
                     .as_mut()
@@ -400,6 +499,8 @@ impl StatusPresence {
     fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
         let asleep = self.tracker.is_some_and(|tracker| tracker.asleep);
         self.tracker = None;
+        self.last_check = None;
+        self.clear_presence_preview(cx);
         if phase == PresencePhase::Off {
             self.session = None;
             self.display_error = None;
@@ -500,6 +601,35 @@ mod tests {
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn camera_check_counts_down_to_sleep() {
+        let start = Instant::now();
+        let tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
+        assert_eq!(tracker.time_until_sleep(start), TIMEOUT);
+        assert_eq!(
+            tracker.time_until_sleep(start + Duration::from_secs(25)),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            tracker.time_until_sleep(start + TIMEOUT * 2),
+            Duration::ZERO
+        );
+        assert_eq!(presence_countdown_text(Duration::from_secs(245)), "4:05");
+        assert_eq!(presence_countdown_text(Duration::ZERO), "0:00");
+    }
+
+    #[test]
+    fn camera_preview_is_mirrored_bgra() {
+        let mut frame = RgbImage::new(2, 1);
+        frame.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        frame.put_pixel(1, 0, image::Rgb([0, 0, 255]));
+        let image = presence_preview_render_image(frame);
+        let bytes = image.as_bytes(0).unwrap();
+        // Blue moves to the left. BGRA puts blue first.
+        assert_eq!(&bytes[..4], &[255, 0, 0, 255]);
+        assert_eq!(&bytes[4..8], &[0, 0, 255, 255]);
+    }
 
     #[test]
     fn display_sleeps_after_the_absence_timeout() {
