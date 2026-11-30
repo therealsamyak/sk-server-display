@@ -21,7 +21,7 @@ HEIGHT = 1080
 RELOAD_ERROR = "could not reload configuration"
 # Settings menu content below the tabs. Small button text needs a cropped,
 # enlarged, inverted copy for OCR.
-PICKER_REGION = (345, 106, 1230, 500)
+PICKER_REGION = (345, 106, 1230, 934)
 
 
 def build_qa_input(output: Path) -> None:
@@ -254,8 +254,8 @@ def check_sleep_camera_choice(
     try:
         click_camera_detection_switch(helper, session, words)
         words = wait_for_qa_frame(
-            session, frames / "camera-on.png", "integrated camera", "usb webcam", "sleep after",
-            "view license", region=PICKER_REGION,
+            session, frames / "camera-on.png", "integrated camera", "usb webcam", "camera check",
+            "no camera image", "sleep after", "view license", region=PICKER_REGION,
         )
         click_qa_word(helper, session, words, "USB")
         wait_for_qa_state(state, 'camera = "fixture-camera-2"', "The camera choice was not saved")

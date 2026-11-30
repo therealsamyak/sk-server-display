@@ -5,11 +5,15 @@
 //! frame leaves this thread, and no frame is written to disk.
 
 use std::{
-    sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    },
     time::Duration,
 };
 
-use image::{ImageFormat, RgbImage};
+use image::{ImageFormat, RgbImage, imageops::FilterType};
 use nokhwa::{
     Buffer, Camera, NokhwaError,
     pixel_format::RgbFormat,
@@ -19,13 +23,57 @@ use nokhwa::{
     },
 };
 
-use super::presence_detector::PersonDetector;
+use super::presence_detector::{PERSON_SCORE_THRESHOLD, PersonDetector};
 
 /// Time between camera frames that the detector reads.
 pub(super) const PRESENCE_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 /// Camera resolution that the format choice tries to match.
 const PREFERRED_CAMERA_WIDTH: u32 = 640;
 const PREFERRED_CAMERA_HEIGHT: u32 = 480;
+/// Width of the camera preview on the Advanced page, in pixels.
+const PRESENCE_PREVIEW_WIDTH: u32 = 240;
+
+/// Camera preview for the Advanced page. The worker fills it only while the
+/// page is open. The frame stays in memory and is replaced by the next one.
+#[derive(Debug, Default)]
+pub(crate) struct PresencePreview {
+    wanted: AtomicBool,
+    frame: Mutex<Option<RgbImage>>,
+}
+
+impl PresencePreview {
+    /// Starts or stops the camera preview.
+    pub(crate) fn set_preview_wanted(&self, wanted: bool) {
+        self.wanted.store(wanted, Ordering::Relaxed);
+        if !wanted {
+            self.take_preview_frame();
+        }
+    }
+
+    /// Takes the newest preview frame, if the worker stored one.
+    pub(crate) fn take_preview_frame(&self) -> Option<RgbImage> {
+        self.frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// Stores a small copy of the frame while the preview is open.
+    fn offer_preview_frame(&self, frame: &RgbImage) {
+        if !self.wanted.load(Ordering::Relaxed) || frame.width() == 0 {
+            return;
+        }
+        let height = (u64::from(frame.height()) * u64::from(PRESENCE_PREVIEW_WIDTH)
+            / u64::from(frame.width()))
+        .max(1) as u32;
+        let small =
+            image::imageops::resize(frame, PRESENCE_PREVIEW_WIDTH, height, FilterType::Triangle);
+        *self
+            .frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(small);
+    }
+}
 
 /// Message from the camera worker to the presence controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +89,8 @@ pub(crate) enum PresenceSignal {
     WaitingForPermission,
     /// The camera streams frames.
     CameraReady { name: String },
-    /// The detector checked one frame.
-    FrameChecked { person: bool },
+    /// The detector checked one frame. `score` is the person score in percent.
+    FrameChecked { person: bool, score: u8 },
     /// Detection stopped. The controller retries later.
     Failed(PresenceFailure),
 }
@@ -220,18 +268,23 @@ fn presence_stopped(stop: &Receiver<()>) -> bool {
 pub(super) fn run_presence_loop(
     source: &mut impl PresenceFrameSource,
     detector: &PersonDetector,
+    preview: &PresencePreview,
     stop: &Receiver<()>,
     interval: Duration,
     send: &mut impl FnMut(PresenceSignal) -> bool,
 ) {
     loop {
         let checked = source.read_presence_frame().and_then(|frame| {
+            preview.offer_preview_frame(&frame);
             detector
-                .detect_person(&frame)
+                .person_score(&frame)
                 .map_err(PresenceFailure::DetectorError)
         });
         let signal = match checked {
-            Ok(person) => PresenceSignal::FrameChecked { person },
+            Ok(score) => PresenceSignal::FrameChecked {
+                person: score >= PERSON_SCORE_THRESHOLD,
+                score: (score.clamp(0.0, 1.0) * 100.0).round() as u8,
+            },
             Err(failure) => {
                 send(PresenceSignal::Failed(failure));
                 return;
@@ -256,6 +309,7 @@ pub(super) fn run_presence_camera(
     stop: Receiver<()>,
     signals: async_channel::Sender<PresenceSignal>,
     camera: Option<String>,
+    preview: &PresencePreview,
 ) {
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
@@ -270,6 +324,7 @@ pub(super) fn run_presence_camera(
         run_presence_loop(
             &mut camera,
             &detector,
+            preview,
             &stop,
             PRESENCE_FRAME_INTERVAL,
             &mut send,
@@ -350,7 +405,10 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
             "fixture cameras do not open".into(),
         ));
     }
-    let any_format = RequestedFormat::new::<RgbFormat>(RequestedFormatType::None);
+    // macOS lists both ends of each frame rate range but opens only the top
+    // end, so the first listed format can fail. The highest rate always opens.
+    let any_format =
+        RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut camera = Camera::with_backend(choice.index, any_format, backend)
         .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
     match camera.compatible_camera_formats() {
@@ -358,39 +416,47 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
             if let Some(format) = choose_presence_camera_format(&formats) {
                 let exact = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(format));
                 if let Err(error) = camera.set_camera_requset(exact) {
-                    log::debug!("keeping the default camera format: {error}");
+                    log::warn!("keeping the default camera format: {error}");
                 }
             }
         }
-        Err(error) => log::debug!("could not list camera formats: {error}"),
+        Err(error) => log::warn!("could not list camera formats: {error}"),
     }
     camera
         .open_stream()
         .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
+    log::info!(
+        "camera sleep opened {} at {}",
+        choice.name,
+        camera.camera_format()
+    );
     Ok((PresenceCamera { camera }, choice.name))
 }
 
 /// Chooses a small camera format that the decoder reads, near 640 × 480.
+///
+/// It takes the highest listed frame rate of the format. macOS lists both
+/// ends of a frame rate range, and only the top end opens.
 fn choose_presence_camera_format(formats: &[CameraFormat]) -> Option<CameraFormat> {
     let format_rank = |format: FrameFormat| match format {
-        FrameFormat::MJPEG => Some(0),
-        FrameFormat::YUYV => Some(1),
-        FrameFormat::NV12 => Some(2),
-        FrameFormat::RAWRGB | FrameFormat::RAWBGR => Some(3),
-        FrameFormat::GRAY => Some(4),
+        FrameFormat::MJPEG => 0,
+        FrameFormat::YUYV => 1,
+        FrameFormat::NV12 => 2,
+        FrameFormat::RAWRGB | FrameFormat::RAWBGR => 3,
+        FrameFormat::GRAY => 4,
     };
     formats
         .iter()
         .filter(|format| format.frame_rate() > 0)
-        .filter_map(|format| {
-            let rank = format_rank(format.format())?;
+        .map(|format| {
             let width = i64::from(format.width()) - i64::from(PREFERRED_CAMERA_WIDTH);
             let height = i64::from(format.height()) - i64::from(PREFERRED_CAMERA_HEIGHT);
-            let frame_rate = i64::from(format.frame_rate()) - 15;
-            Some((
-                (width * width + height * height, rank, frame_rate.abs()),
-                *format,
-            ))
+            let key = (
+                width * width + height * height,
+                format_rank(format.format()),
+                std::cmp::Reverse(format.frame_rate()),
+            );
+            (key, *format)
         })
         .min_by_key(|(key, _)| *key)
         .map(|(_, format)| format)
@@ -462,11 +528,14 @@ mod tests {
             Ok(person),
         ]));
         let detector = PersonDetector::new_person_detector().unwrap();
+        let preview = PresencePreview::default();
+        preview.set_preview_wanted(true);
         let (_stop_sender, stop) = mpsc::channel();
         let mut signals = Vec::new();
         run_presence_loop(
             &mut camera,
             &detector,
+            &preview,
             &stop,
             Duration::ZERO,
             &mut |signal| {
@@ -474,17 +543,27 @@ mod tests {
                 true
             },
         );
+        let people: Vec<_> = signals
+            .iter()
+            .filter_map(|signal| match signal {
+                PresenceSignal::FrameChecked { person, score } => {
+                    assert_eq!(*person, *score >= 50, "score {score}");
+                    Some(*person)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(people, [true, false, true]);
         assert_eq!(
-            signals,
-            [
-                PresenceSignal::FrameChecked { person: true },
-                PresenceSignal::FrameChecked { person: false },
-                PresenceSignal::FrameChecked { person: true },
-                PresenceSignal::Failed(PresenceFailure::CameraError(
-                    "the camera stopped sending frames".into()
-                )),
-            ]
+            signals.last(),
+            Some(&PresenceSignal::Failed(PresenceFailure::CameraError(
+                "the camera stopped sending frames".into()
+            )))
         );
+        // The preview keeps the newest frame at the preview width.
+        let frame = preview.take_preview_frame().unwrap();
+        assert_eq!(frame.width(), PRESENCE_PREVIEW_WIDTH);
+        assert!(preview.take_preview_frame().is_none());
     }
 
     #[test]
@@ -494,12 +573,14 @@ mod tests {
             Ok(RgbImage::new(64, 48)),
         ]));
         let detector = PersonDetector::new_person_detector().unwrap();
+        let preview = PresencePreview::default();
         let (stop_sender, stop) = mpsc::channel::<()>();
         drop(stop_sender);
         let mut signals = Vec::new();
         run_presence_loop(
             &mut camera,
             &detector,
+            &preview,
             &stop,
             Duration::from_secs(60),
             &mut |signal| {
@@ -507,7 +588,15 @@ mod tests {
                 true
             },
         );
-        assert_eq!(signals, [PresenceSignal::FrameChecked { person: false }]);
+        assert_eq!(
+            signals,
+            [PresenceSignal::FrameChecked {
+                person: false,
+                score: 0
+            }]
+        );
+        // The preview stays empty while the Advanced page is closed.
+        assert!(preview.take_preview_frame().is_none());
     }
 
     #[test]
@@ -516,10 +605,18 @@ mod tests {
         let detector = PersonDetector::new_person_detector().unwrap();
         let (_stop_sender, stop) = mpsc::channel();
         let mut sent = 0;
-        run_presence_loop(&mut camera, &detector, &stop, Duration::ZERO, &mut |_| {
-            sent += 1;
-            false
-        });
+        let preview = PresencePreview::default();
+        run_presence_loop(
+            &mut camera,
+            &detector,
+            &preview,
+            &stop,
+            Duration::ZERO,
+            &mut |_| {
+                sent += 1;
+                false
+            },
+        );
         assert_eq!(sent, 1);
     }
 
@@ -557,9 +654,10 @@ mod tests {
             format(640, 480, FrameFormat::MJPEG, 15),
             format(320, 240, FrameFormat::MJPEG, 30),
         ];
+        // macOS lists 15 and 30 for a 15–30 range. Only 30 opens.
         assert_eq!(
             choose_presence_camera_format(&formats),
-            Some(format(640, 480, FrameFormat::MJPEG, 15))
+            Some(format(640, 480, FrameFormat::MJPEG, 30))
         );
         assert_eq!(choose_presence_camera_format(&[]), None);
     }

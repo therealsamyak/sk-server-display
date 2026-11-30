@@ -63,11 +63,6 @@ impl PersonDetector {
             .map(|row| row[OBJECTNESS_INDEX] * row[PERSON_CLASS_INDEX])
             .fold(0.0, f32::max))
     }
-
-    /// Returns whether a frame shows at least one person.
-    pub(super) fn detect_person(&self, frame: &RgbImage) -> Result<bool, String> {
-        Ok(self.person_score(frame)? >= PERSON_SCORE_THRESHOLD)
-    }
 }
 
 /// Scales a frame into the model input: BGR order, 0–255 values, and a gray
@@ -109,15 +104,15 @@ mod tests {
         let empty_score = detector.person_score(&empty).unwrap();
         assert!(person_score >= 0.8, "person score {person_score}");
         assert!(empty_score < 0.2, "empty room score {empty_score}");
-        assert!(detector.detect_person(&person).unwrap());
-        assert!(!detector.detect_person(&empty).unwrap());
+        assert!(person_score >= PERSON_SCORE_THRESHOLD);
+        assert!(empty_score < PERSON_SCORE_THRESHOLD);
     }
 
     #[test]
     fn blank_frames_have_no_person() {
         let detector = PersonDetector::new_person_detector().unwrap();
         for frame in [RgbImage::new(640, 480), RgbImage::new(1, 1)] {
-            assert!(!detector.detect_person(&frame).unwrap());
+            assert!(detector.person_score(&frame).unwrap() < PERSON_SCORE_THRESHOLD);
         }
     }
 }
