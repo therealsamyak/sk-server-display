@@ -411,16 +411,23 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
         RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut camera = Camera::with_backend(choice.index, any_format, backend)
         .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
-    match camera.compatible_camera_formats() {
-        Ok(formats) => {
-            if let Some(format) = choose_presence_camera_format(&formats) {
-                let exact = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(format));
-                if let Err(error) = camera.set_camera_requset(exact) {
-                    log::warn!("keeping the default camera format: {error}");
-                }
-            }
+    let opened = camera.camera_format();
+    let listed = camera.compatible_camera_formats().unwrap_or_else(|error| {
+        log::warn!("could not list camera formats: {error}");
+        Vec::new()
+    });
+    log::debug!("camera formats: {listed:?}");
+    // Try formats near 640 × 480 first. Stop at the open format: later
+    // candidates are farther from that size.
+    for format in presence_camera_format_candidates(&listed, opened) {
+        if format == opened {
+            break;
         }
-        Err(error) => log::warn!("could not list camera formats: {error}"),
+        let exact = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(format));
+        match camera.set_camera_requset(exact) {
+            Ok(_) => break,
+            Err(error) => log::debug!("camera format {format} refused: {error}"),
+        }
     }
     camera
         .open_stream()
@@ -433,11 +440,39 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
     Ok((PresenceCamera { camera }, choice.name))
 }
 
-/// Chooses a small camera format that the decoder reads, near 640 × 480.
+/// Common camera sizes to try on macOS, where nokhwa lists formats wrongly.
+#[cfg(target_os = "macos")]
+const MACOS_PRESENCE_CAMERA_SIZES: [(u32, u32); 3] = [(640, 480), (960, 540), (1280, 720)];
+
+/// Formats to try, best first: near 640 × 480, then by decoder cost.
 ///
-/// It takes the highest listed frame rate of the format. macOS lists both
-/// ends of a frame rate range, and only the top end opens.
-fn choose_presence_camera_format(formats: &[CameraFormat]) -> Option<CameraFormat> {
+/// The open format is a candidate too. A small format keeps camera copies
+/// and decoding light. On macOS, nokhwa lists the wrong formats, so the list
+/// also has common sizes at the open format's type and frame rate.
+fn presence_camera_format_candidates(
+    listed: &[CameraFormat],
+    opened: CameraFormat,
+) -> Vec<CameraFormat> {
+    let mut formats = listed.to_vec();
+    formats.push(opened);
+    #[cfg(target_os = "macos")]
+    formats.extend(MACOS_PRESENCE_CAMERA_SIZES.map(|(width, height)| {
+        CameraFormat::new(
+            nokhwa::utils::Resolution::new(width, height),
+            opened.format(),
+            opened.frame_rate(),
+        )
+    }));
+    let mut ranked = rank_presence_camera_formats(&formats);
+    ranked.dedup();
+    ranked
+}
+
+/// Sorts formats that the decoder reads by closeness to 640 × 480.
+///
+/// Each format comes first at its highest frame rate. macOS lists both ends
+/// of a frame rate range, and only the top end opens.
+fn rank_presence_camera_formats(formats: &[CameraFormat]) -> Vec<CameraFormat> {
     let format_rank = |format: FrameFormat| match format {
         FrameFormat::MJPEG => 0,
         FrameFormat::YUYV => 1,
@@ -445,7 +480,7 @@ fn choose_presence_camera_format(formats: &[CameraFormat]) -> Option<CameraForma
         FrameFormat::RAWRGB | FrameFormat::RAWBGR => 3,
         FrameFormat::GRAY => 4,
     };
-    formats
+    let mut ranked: Vec<_> = formats
         .iter()
         .filter(|format| format.frame_rate() > 0)
         .map(|format| {
@@ -458,8 +493,9 @@ fn choose_presence_camera_format(formats: &[CameraFormat]) -> Option<CameraForma
             );
             (key, *format)
         })
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, format)| format)
+        .collect();
+    ranked.sort_by_key(|(key, _)| *key);
+    ranked.into_iter().map(|(_, format)| format).collect()
 }
 
 /// Converts one camera buffer to RGB pixels in memory.
@@ -655,11 +691,27 @@ mod tests {
             format(320, 240, FrameFormat::MJPEG, 30),
         ];
         // macOS lists 15 and 30 for a 15–30 range. Only 30 opens.
+        let ranked = rank_presence_camera_formats(&formats);
         assert_eq!(
-            choose_presence_camera_format(&formats),
-            Some(format(640, 480, FrameFormat::MJPEG, 30))
+            ranked.first(),
+            Some(&format(640, 480, FrameFormat::MJPEG, 30))
         );
-        assert_eq!(choose_presence_camera_format(&[]), None);
+        assert_eq!(
+            ranked.last(),
+            Some(&format(1920, 1080, FrameFormat::MJPEG, 30))
+        );
+        assert!(rank_presence_camera_formats(&[]).is_empty());
+        // The open format stays a candidate, after the smaller formats.
+        let opened = format(1920, 1080, FrameFormat::MJPEG, 30);
+        let candidates = presence_camera_format_candidates(&formats[..1], opened);
+        assert!(candidates.contains(&opened));
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|&&format| format == opened)
+                .count(),
+            1
+        );
     }
 
     fn camera_choice(id: &str) -> PresenceCameraChoice {
