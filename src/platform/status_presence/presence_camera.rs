@@ -215,8 +215,9 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
 /// Linux lists each video node. A webcam can have more than one node, such as
 /// a metadata node. Keep only the first node of each device. The ID is the
 /// `/dev/v4l/by-id` link, which stays the same when device numbers change.
-/// Without that link, the ID is the node path and the camera name, because
-/// another camera can get the same node later.
+/// Without that link, the ID is the camera's sysfs device path and name.
+/// The device path names the bus port, so another camera that later gets the
+/// same `/dev/videoN` node has another ID, even when it is the same model.
 #[cfg(target_os = "linux")]
 fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     use std::{fs, path::PathBuf};
@@ -238,7 +239,11 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     let name = info.human_name();
     let id = match stable_link {
         Some(link) => link.to_string_lossy().into_owned(),
-        None => format!("{}#{name}", node.to_string_lossy()),
+        None => {
+            let device = fs::canonicalize(format!("/sys/class/video4linux/video{number}/device"))
+                .unwrap_or(node);
+            format!("{}#{name}", device.to_string_lossy())
+        }
     };
     Some(PresenceCameraChoice {
         id,
@@ -327,6 +332,10 @@ pub(super) fn run_presence_camera(
         // Load the detector first, so a detector failure never turns on the camera.
         let detector = PersonDetector::new_person_detector()
             .map_err(|error| WorkerExit::Failed(PresenceFailure::DetectorError(error)))?;
+        // Detection can stop while the model loads. Do not open the camera then.
+        if presence_stopped(&stop) {
+            return Err(WorkerExit::Stopped);
+        }
         let (mut camera, name) =
             open_presence_camera(camera.as_deref()).map_err(WorkerExit::Failed)?;
         if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {

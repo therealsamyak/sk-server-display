@@ -780,13 +780,9 @@ impl StatusPresence {
             }
             self.display_error = Some(text);
             if on {
-                // The display can still be dark. While detection runs, the
-                // next frame with a person tries again. Otherwise a timer does.
-                if let Some(tracker) = &mut self.tracker {
-                    tracker.asleep = true;
-                } else {
-                    self.schedule_wake_retry(cx);
-                }
+                // The display can still be dark. Try again until a wake
+                // succeeds, whether or not the camera sees a person.
+                self.schedule_wake_retry(cx);
             } else {
                 // The sleep can still take effect late, for example after a
                 // timeout. Keep the display on and send a wake to settle it.
