@@ -17,7 +17,7 @@ use crate::platform::PresenceSettings;
 
 use super::{
     status_import::{ImportedWallpaper, WallpaperId},
-    status_style::{ALL_STATUS_STYLES, StatusStyle, StatusStyleName, status_style_by_name},
+    status_style::{ALL_STATUS_STYLES, StatusStyle, StatusStyleName},
 };
 
 /// The default one-hour slideshow interval.
@@ -49,42 +49,43 @@ pub struct StatusPlaylist {
 }
 
 impl StatusPlaylist {
+    /// Create an empty slideshow with the default interval.
+    pub(super) fn empty_playlist(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            styles: Vec::new(),
+            interval_minutes: DEFAULT_SLIDESHOW_INTERVAL,
+        }
+    }
+
     /// Time to show each available wallpaper.
     pub fn slide_duration(&self) -> Duration {
         Duration::from_secs(u64::from(self.interval_minutes.get()) * 60)
     }
 
-    /// Select the next available slide after the current one, with wraparound.
-    pub fn next_slide(
+    /// Select the next or previous available slide, with wraparound.
+    fn adjacent_playlist_slide(
         &self,
         current: Option<WallpaperId>,
+        forward: bool,
         available: impl Fn(WallpaperId) -> bool,
     ) -> Option<WallpaperId> {
-        let start = current
-            .and_then(|style| self.styles.iter().position(|item| *item == style))
-            .map_or(0, |index| index + 1);
-        self.styles[start..]
-            .iter()
-            .chain(&self.styles[..start])
-            .copied()
-            .find(|style| available(*style))
-    }
-
-    /// Select the previous available slide before the current one, with wraparound.
-    pub fn previous_slide(
-        &self,
-        current: Option<WallpaperId>,
-        available: impl Fn(WallpaperId) -> bool,
-    ) -> Option<WallpaperId> {
-        let end = current
-            .and_then(|style| self.styles.iter().position(|item| *item == style))
-            .unwrap_or(self.styles.len());
-        self.styles[..end]
-            .iter()
-            .rev()
-            .chain(self.styles[end..].iter().rev())
-            .copied()
-            .find(|style| available(*style))
+        let index =
+            current.and_then(|current| self.styles.iter().position(|&style| style == current));
+        let pivot = match (index, forward) {
+            (Some(index), true) => index + 1,
+            (Some(index), false) => index,
+            (None, true) => 0,
+            (None, false) => self.styles.len(),
+        };
+        let (before, after) = self.styles.split_at(pivot);
+        let mut slides = after.iter().chain(before).copied();
+        let available = |style: &WallpaperId| available(*style);
+        if forward {
+            slides.find(available)
+        } else {
+            slides.rfind(available)
+        }
     }
 }
 
@@ -99,11 +100,7 @@ pub struct PlaylistSettings {
 impl Default for PlaylistSettings {
     fn default() -> Self {
         Self {
-            favorites: StatusPlaylist {
-                name: "Favorites".into(),
-                styles: Vec::new(),
-                interval_minutes: DEFAULT_SLIDESHOW_INTERVAL,
-            },
+            favorites: StatusPlaylist::empty_playlist("Favorites"),
             slideshows: Vec::new(),
         }
     }
@@ -181,6 +178,12 @@ impl Default for StatusPlayback {
     }
 }
 
+fn slideshow_profile_directory(path: &Path) -> anyhow::Result<PathBuf> {
+    let mut directory = std::path::absolute(path).context("cannot resolve slideshow state path")?;
+    ensure!(directory.pop(), "slideshow state has no parent directory");
+    Ok(directory)
+}
+
 impl StatusPlayback {
     /// Load the saved collection, or use Favorites on first launch.
     pub fn load_status_playback(path: Option<&Path>) -> anyhow::Result<Self> {
@@ -193,10 +196,7 @@ impl StatusPlayback {
             Err(error) => return Err(error).context("cannot read slideshow state"),
         };
         let mut state: Self = toml::from_str(&text).context("invalid slideshow state")?;
-        let absolute = std::path::absolute(path).context("cannot resolve slideshow state path")?;
-        let directory = absolute
-            .parent()
-            .context("slideshow state has no parent directory")?;
+        let directory = slideshow_profile_directory(path)?;
         for import in &mut state.imports {
             if import.path.is_relative() {
                 import.path = directory.join(&import.path);
@@ -214,12 +214,9 @@ impl StatusPlayback {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let mut state = self.clone();
-        let absolute = std::path::absolute(path).context("cannot resolve slideshow state path")?;
-        let profile_directory = absolute
-            .parent()
-            .context("slideshow state has no parent directory")?;
+        let profile_directory = slideshow_profile_directory(path)?;
         for import in &mut state.imports {
-            if let Ok(relative) = import.path.strip_prefix(profile_directory) {
+            if let Ok(relative) = import.path.strip_prefix(&profile_directory) {
                 let components = relative
                     .components()
                     .map(|part| {
@@ -259,10 +256,7 @@ impl StatusPlayback {
 
     /// Find an imported wallpaper by its stable selection.
     pub fn imported_wallpaper(&self, wallpaper: WallpaperId) -> Option<&ImportedWallpaper> {
-        match wallpaper {
-            WallpaperId::Preset(_) => None,
-            WallpaperId::Imported(id) => self.imports.iter().find(|entry| entry.id == id),
-        }
+        wallpaper.find_imported_wallpaper(&self.imports)
     }
 
     /// Return the current saved playlist when the display plays Favorites or a custom list.
@@ -299,11 +293,7 @@ impl StatusCarousel {
             current: WallpaperId::PLAIN,
             last_switch: Instant::now(),
             failed: HashSet::new(),
-            all_playlist: StatusPlaylist {
-                name: ALL_SLIDESHOW_NAME.into(),
-                styles: Vec::new(),
-                interval_minutes: DEFAULT_SLIDESHOW_INTERVAL,
-            },
+            all_playlist: StatusPlaylist::empty_playlist(ALL_SLIDESHOW_NAME),
         };
         carousel.select_initial_slide();
         carousel
@@ -394,26 +384,12 @@ impl StatusCarousel {
         if self.failed.contains(&style) {
             return None;
         }
-        match style {
-            WallpaperId::Preset(preset) => {
-                self.presets.as_ref()?.get(&preset).map(PathBuf::as_path)
-            }
-            WallpaperId::Imported(_) => self
-                .state
-                .imported_wallpaper(style)
-                .map(|entry| entry.path.as_path()),
-        }
+        style.wallpaper_path(self.presets.as_deref(), &self.state.imports)
     }
 
     /// Resolve the layout and palette belonging to a wallpaper.
     pub fn wallpaper_style(&self, wallpaper: WallpaperId) -> StatusStyle {
-        match wallpaper {
-            WallpaperId::Preset(preset) => *status_style_by_name(preset),
-            WallpaperId::Imported(_) => self.state.imported_wallpaper(wallpaper).map_or(
-                *status_style_by_name(StatusStyleName::Plain),
-                ImportedWallpaper::wallpaper_style,
-            ),
-        }
+        wallpaper.resolve_wallpaper_style(&self.state.imports)
     }
 
     /// Save an import or edit and show it as a fixed wallpaper.
@@ -455,19 +431,13 @@ impl StatusCarousel {
     /// Find the next slideshow entry with an available wallpaper.
     pub fn next_available_slide(&self, current: Option<WallpaperId>) -> Option<WallpaperId> {
         self.playing_playlist()?
-            .next_slide(current, |style| self.available(style))
+            .adjacent_playlist_slide(current, true, |style| self.available(style))
     }
 
     /// The slideshow wallpaper that a step forward or back shows, with wraparound.
     pub fn adjacent_slide(&self, forward: bool) -> Option<WallpaperId> {
-        let list = self.playing_playlist()?;
-        let current = Some(self.current);
-        let available = |style| self.available(style);
-        if forward {
-            list.next_slide(current, available)
-        } else {
-            list.previous_slide(current, available)
-        }
+        self.playing_playlist()?
+            .adjacent_playlist_slide(Some(self.current), forward, |style| self.available(style))
     }
 
     /// Show the next or previous slideshow wallpaper and restart its slide timer.
@@ -512,10 +482,15 @@ mod tests {
     use StatusStyleName::*;
     use WallpaperId::Preset;
 
+    fn temporary_playlist_state() -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let path = directory.path().join("state.toml");
+        (directory, path)
+    }
+
     #[test]
     fn all_slideshow_shuffles_and_loops_the_preset_gallery() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("state.toml");
+        let (directory, path) = temporary_playlist_state();
         let gallery = [CyreneBow, FurinaDeep, YolandaKokomi, Plain];
         let presets = gallery
             .into_iter()
@@ -564,8 +539,7 @@ mod tests {
 
     #[test]
     fn all_slideshow_tracks_preset_source_changes_after_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("state.toml");
+        let (directory, path) = temporary_playlist_state();
         let state = StatusPlayback {
             playback: StatusPlaybackMode::Slideshow(PlaylistChoice::All),
             ..StatusPlayback::default()
@@ -654,29 +628,20 @@ mod tests {
             interval_minutes: NonZeroU32::MIN,
         };
         let available = |style| style != Preset(FurinaDeep);
-        assert_eq!(
-            list.next_slide(Some(Preset(CyreneBow)), available),
-            Some(Preset(YolandaKokomi))
-        );
-        assert_eq!(
-            list.next_slide(Some(Preset(YolandaKokomi)), available),
-            Some(Preset(CyreneBow))
-        );
-        assert_eq!(list.next_slide(None, |_| false), None);
-        assert_eq!(
-            list.previous_slide(Some(Preset(CyreneBow)), available),
-            Some(Preset(YolandaKokomi))
-        );
-        assert_eq!(
-            list.previous_slide(Some(Preset(YolandaKokomi)), available),
-            Some(Preset(CyreneBow))
-        );
+        for forward in [true, false] {
+            for (current, expected) in [(CyreneBow, YolandaKokomi), (YolandaKokomi, CyreneBow)] {
+                assert_eq!(
+                    list.adjacent_playlist_slide(Some(Preset(current)), forward, available),
+                    Some(Preset(expected))
+                );
+            }
+        }
+        assert_eq!(list.adjacent_playlist_slide(None, true, |_| false), None);
     }
 
     #[test]
     fn advanced_settings_persist_and_default_to_off() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("state.toml");
+        let (_directory, path) = temporary_playlist_state();
         // A 0.2.2 state file has no presence table and no app icon setting.
         let mut older = toml::to_string_pretty(&StatusPlayback::default()).unwrap();
         older = older
@@ -716,8 +681,7 @@ mod tests {
 
     #[test]
     fn round_trip_replaces_saved_selection_and_preserves_long_minute_interval() {
-        let directory = tempfile::tempdir().expect("temp directory");
-        let path = directory.path().join("state.toml");
+        let (_directory, path) = temporary_playlist_state();
         let mut state = StatusPlayback::load_status_playback(Some(&path)).expect("default state");
         state.save_status_playback(&path).expect("initial save");
         state.settings.slideshows.push(StatusPlaylist {
@@ -743,8 +707,7 @@ mod tests {
         use crate::wallpaper::status_import::{PanelAppearance, PanelPlacement};
         use crate::wallpaper::status_style::StyleArrangement;
 
-        let directory = tempfile::tempdir().unwrap();
-        let state = directory.path().join("state.toml");
+        let (directory, state) = temporary_playlist_state();
         let mut carousel = StatusCarousel::new_status_carousel(
             StatusPlayback::default(),
             Some(state.clone()),
@@ -788,14 +751,11 @@ mod tests {
     fn failed_import_yields_solid_background_and_preserves_saved_selection() {
         use crate::wallpaper::status_import::{PanelAppearance, PanelPlacement};
 
-        let directory = tempfile::tempdir().unwrap();
+        let (directory, state) = temporary_playlist_state();
         let id = NonZeroU32::MIN;
         let imported = WallpaperId::Imported(id);
-        let mut carousel = StatusCarousel::new_status_carousel(
-            StatusPlayback::default(),
-            Some(directory.path().join("state.toml")),
-            None,
-        );
+        let mut carousel =
+            StatusCarousel::new_status_carousel(StatusPlayback::default(), Some(state), None);
         carousel
             .apply_imported_wallpaper(ImportedWallpaper {
                 id,

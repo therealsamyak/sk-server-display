@@ -23,10 +23,10 @@ use crate::{
     status_fonts::STATUS_SANS_FONT_FAMILY,
     wallpaper::status_import::{ImportedWallpaper, WallpaperId},
     wallpaper::status_playlist::{
-        ALL_SLIDESHOW_NAME, DEFAULT_SLIDESHOW_INTERVAL, PlaylistChoice, PlaylistSettings,
-        StatusPlayback, StatusPlaylist, preset_slideshow_styles,
+        ALL_SLIDESHOW_NAME, PlaylistChoice, PlaylistSettings, StatusPlayback, StatusPlaylist,
+        preset_slideshow_styles,
     },
-    wallpaper::status_style::{ALL_STATUS_STYLES, StatusStyleName, status_style_by_name},
+    wallpaper::status_style::{ALL_STATUS_STYLES, StatusStyleName},
     wallpaper::status_wallpaper::load_status_wallpaper,
 };
 
@@ -43,6 +43,12 @@ const PICKER_FOCUS: u32 = 0xa4d9ff;
 const PICKER_ERROR: u32 = 0xffb3ab;
 const MINUTES_PER_HOUR: u32 = 60;
 const MINUTES_PER_DAY: u32 = 24 * MINUTES_PER_HOUR;
+const PICKER_TABS: [(PickerPage, &str, &str); 4] = [
+    (PickerPage::Presets, "presets-tab", "Presets"),
+    (PickerPage::Slideshows, "slideshows-tab", "Slideshows"),
+    (PickerPage::Styles, "styles-tab", "Wallpapers"),
+    (PickerPage::Advanced, "advanced-tab", "Advanced"),
+];
 const INTERVAL_FIELDS: [(&str, u32); 3] = [
     ("Days", u32::MAX / MINUTES_PER_DAY),
     ("Hours", 23),
@@ -175,11 +181,9 @@ impl StatusPicker {
             name_form: None,
             focus,
             name: cx.new(|cx| PickerInput::new_picker_input("Slideshow name", "Name", false, cx)),
-            interval: INTERVAL_FIELDS
-                .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
+            interval: numeric_inputs(INTERVAL_FIELDS, cx),
             presence,
-            presence_timeout: status_picker_advanced::PRESENCE_TIMEOUT_FIELDS
-                .map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx))),
+            presence_timeout: numeric_inputs(status_picker_advanced::PRESENCE_TIMEOUT_FIELDS, cx),
             presence_validation: None,
             app_icon_hidden,
             list_scroll: ScrollHandle::new(),
@@ -258,22 +262,8 @@ impl StatusPicker {
         .detach();
     }
 
-    fn imported_wallpaper(&self, style: WallpaperId) -> Option<&ImportedWallpaper> {
-        match style {
-            WallpaperId::Preset(_) => None,
-            WallpaperId::Imported(id) => self.imports.iter().find(|entry| entry.id == id),
-        }
-    }
-
     fn wallpaper_path(&self, style: WallpaperId) -> Option<&Path> {
-        match style {
-            WallpaperId::Preset(preset) => {
-                self.presets.as_ref()?.get(&preset).map(PathBuf::as_path)
-            }
-            WallpaperId::Imported(_) => self
-                .imported_wallpaper(style)
-                .map(|entry| entry.path.as_path()),
-        }
+        style.wallpaper_path(self.presets.as_deref(), &self.imports)
     }
 
     fn preview_available(&self, style: WallpaperId) -> bool {
@@ -286,7 +276,8 @@ impl StatusPicker {
     }
 
     fn wallpaper_title(&self, style: WallpaperId) -> String {
-        self.imported_wallpaper(style)
+        style
+            .find_imported_wallpaper(&self.imports)
             .map_or_else(|| style.wallpaper_title(), |entry| entry.name.clone())
     }
 
@@ -314,6 +305,14 @@ impl StatusPicker {
         cx.notify();
     }
 
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == PickerPage::Import {
+            self.set_page(PickerPage::Styles, window, cx);
+        } else {
+            cx.emit(StatusPickerEvent::Cancel);
+        }
+    }
+
     fn set_page(&mut self, page: PickerPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.gallery_scroll.set_offset(Default::default());
@@ -322,8 +321,7 @@ impl StatusPicker {
         self.gallery_press = None;
         self.gallery_dragged = false;
         self.import = None;
-        self.name_form = None;
-        self.validation = None;
+        self.clear_name_form();
         if page == PickerPage::Advanced {
             self.open_advanced_page(window, cx);
         }
@@ -336,8 +334,7 @@ impl StatusPicker {
 
     fn select_playlist(&mut self, choice: PlaylistChoice, window: &Window, cx: &mut Context<Self>) {
         self.playlist = choice;
-        self.name_form = None;
-        self.validation = None;
+        self.clear_name_form();
         self.reset_interval(window, cx);
         self.list_scroll.set_offset(Default::default());
         cx.notify();
@@ -351,23 +348,15 @@ impl StatusPicker {
                 minutes % MINUTES_PER_DAY / MINUTES_PER_HOUR,
                 minutes % MINUTES_PER_HOUR,
             ];
-            for (field, value) in self.interval.iter().zip(parts) {
-                field.update(cx, |field, cx| {
-                    field.set_picker_input(value.to_string(), window, cx)
-                });
-            }
+            write_numeric_inputs(&self.interval, parts, window, cx);
         }
     }
 
     fn read_interval(&self, cx: &App) -> Option<NonZeroU32> {
-        let [days, hours, minutes] = self.interval.each_ref().map(|field| {
-            let text = field.read(cx).picker_input_text();
-            if text.is_empty() {
-                Some(0)
-            } else {
-                text.parse::<u32>().ok()
-            }
-        });
+        let [days, hours, minutes] = self
+            .interval
+            .each_ref()
+            .map(|field| read_numeric_input(field.read(cx).picker_input_text()));
         let (days, hours, minutes) = (days?, hours?, minutes?);
         if hours >= 24 || minutes >= MINUTES_PER_HOUR {
             return None;
@@ -406,6 +395,11 @@ impl StatusPicker {
                 settings: self.settings.clone(),
             });
         }
+    }
+
+    fn clear_name_form(&mut self) {
+        self.name_form = None;
+        self.validation = None;
     }
 
     fn show_name_form(&mut self, form: NameForm, window: &mut Window, cx: &mut Context<Self>) {
@@ -450,11 +444,9 @@ impl StatusPicker {
         let name = name.to_owned();
         let rename = match form {
             NameForm::Create => {
-                self.settings.slideshows.push(StatusPlaylist {
-                    name: name.clone(),
-                    styles: Vec::new(),
-                    interval_minutes: DEFAULT_SLIDESHOW_INTERVAL,
-                });
+                self.settings
+                    .slideshows
+                    .push(StatusPlaylist::empty_playlist(name.clone()));
                 None
             }
             NameForm::Rename => {
@@ -531,22 +523,19 @@ impl StatusPicker {
         }
     }
 
+    fn release_gallery(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.gallery_press = None;
+    }
+
     fn gallery_click_allowed(&self, event: &ClickEvent) -> bool {
         !self.gallery_dragged || matches!(event, ClickEvent::Keyboard(_))
     }
 
     fn gallery(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let columns = if width >= 1060. {
-            5
-        } else if width >= 816. {
-            4
-        } else if width >= 612. {
-            3
-        } else if width >= 384. {
-            2
-        } else {
-            1
-        };
+        let columns = 1 + [384., 612., 816., 1060.]
+            .into_iter()
+            .map(|min_width| u16::from(width >= min_width))
+            .sum::<u16>();
         let adding = self.page == PickerPage::AddStyles;
         let show_presets = self.page == PickerPage::Presets;
         let imported = self
@@ -570,9 +559,7 @@ impl StatusPicker {
         } else {
             &self.settings.favorites.styles
         };
-        div()
-            .flex()
-            .flex_col()
+        picker_column()
             .flex_1()
             .min_h_0()
             .when(adding, |body| {
@@ -621,61 +608,40 @@ impl StatusPicker {
                     .on_mouse_move(
                         cx.listener(|picker, event, _, cx| picker.scroll_gallery(event, cx)),
                     )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|picker, _, _, _| picker.gallery_press = None),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|picker, _, _, _| picker.gallery_press = None),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .flex_none()
-                            .grid_cols(columns)
-                            .gap_3()
-                            .p_5()
-                            .children(entries.map(|style| {
-                                self.style_card(style, styles.contains(&style), adding, cx)
-                            })),
-                    ),
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::release_gallery))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_gallery))
+                    .child(wallpaper_grid(columns).flex_none().p_5().children(
+                        entries.map(|style| {
+                            self.style_card(style, styles.contains(&style), adding, cx)
+                        }),
+                    )),
             )
     }
 
     /// Wallpaper thumbnail at 16:9, or a status line while it is missing or loading.
     fn wallpaper_artwork(&self, style: WallpaperId) -> Div {
         let thumbnail = self.thumbnails.get(&style);
-        let swatch = match style {
-            WallpaperId::Preset(preset) => status_style_by_name(preset).palette,
-            WallpaperId::Imported(_) => self.imported_wallpaper(style).map_or(
-                status_style_by_name(StatusStyleName::Plain).palette,
-                |entry| entry.wallpaper_style().palette,
-            ),
-        }
-        .background
-        .status_color();
+        let swatch = style
+            .resolve_wallpaper_style(&self.imports)
+            .palette
+            .background
+            .status_color();
         let artwork = div()
             .relative()
             .aspect_ratio(16. / 9.)
             .w_full()
             .overflow_hidden()
             .bg(swatch);
-        match thumbnail {
+        let status = match thumbnail {
             Some(WallpaperThumbnail::Ready(image)) => {
-                artwork.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                return artwork.child(wallpaper_thumbnail(image));
             }
-            Some(WallpaperThumbnail::Failed) => {
-                artwork.child(artwork_status("Cannot read wallpaper"))
-            }
-            None if self.wallpaper_path(style).is_some() => {
-                artwork.child(artwork_status("Loading wallpaper"))
-            }
-            None if style == WallpaperId::PLAIN => {
-                artwork.child(artwork_status("Solid background"))
-            }
-            None => artwork.child(artwork_status("Missing wallpaper")),
-        }
+            Some(WallpaperThumbnail::Failed) => "Cannot read wallpaper",
+            None if self.wallpaper_path(style).is_some() => "Loading wallpaper",
+            None if style == WallpaperId::PLAIN => "Solid background",
+            None => "Missing wallpaper",
+        };
+        artwork.child(artwork_status(status))
     }
 
     fn style_card(
@@ -720,23 +686,13 @@ impl StatusPicker {
         } else {
             ButtonTone::Disabled
         };
-        div()
+        wallpaper_card()
             .id(SharedString::from(style.wallpaper_key().into_owned()))
             .flex()
             .flex_col()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(PICKER_BORDER))
-            .bg(rgb(PICKER_SURFACE))
             .child(artwork)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                picker_heading_row()
                     .px_3()
                     .pt_2()
                     .child(
@@ -757,10 +713,7 @@ impl StatusPicker {
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                wrapping_picker_row()
                     .p_2()
                     .child(
                         button("style-membership", list_label, list_tone)
@@ -774,18 +727,76 @@ impl StatusPicker {
                                 }))
                             }),
                     )
-                    .when(!adding && self.imported_wallpaper(style).is_some(), |row| {
-                        row.child(
-                            button("edit-wallpaper", "Edit", ButtonTone::Normal)
-                                .aria_label(format!("Edit {title}"))
-                                .on_click(cx.listener(move |picker, event, window, cx| {
-                                    if picker.gallery_click_allowed(event) {
-                                        picker.open_import_form(Some(style), window, cx);
-                                    }
-                                })),
-                        )
-                    }),
+                    .when(
+                        !adding && style.find_imported_wallpaper(&self.imports).is_some(),
+                        |row| {
+                            row.child(
+                                button("edit-wallpaper", "Edit", ButtonTone::Normal)
+                                    .aria_label(format!("Edit {title}"))
+                                    .on_click(cx.listener(move |picker, event, window, cx| {
+                                        if picker.gallery_click_allowed(event) {
+                                            picker.open_import_form(Some(style), window, cx);
+                                        }
+                                    })),
+                            )
+                        },
+                    ),
             )
+    }
+
+    fn picker_header(&self, cx: &mut Context<Self>) -> Div {
+        let title = if self.page == PickerPage::Import {
+            let editing = self.import.as_ref().is_some_and(|form| form.is_edit());
+            picker_heading(if editing {
+                "Edit wallpaper"
+            } else {
+                "Import wallpaper"
+            })
+        } else {
+            self.picker_tabs(cx)
+        };
+        let actions = wrapping_picker_row()
+            .when(self.page == PickerPage::Styles, |actions| {
+                actions.child(
+                    button("import-wallpaper", "Import image", ButtonTone::Primary).on_click(
+                        cx.listener(|picker, _, window, cx| {
+                            picker.open_import_form(None, window, cx);
+                        }),
+                    ),
+                )
+            })
+            .child(
+                button("close-style-picker", "Cancel", ButtonTone::Normal)
+                    .on_click(cx.listener(|picker, _, window, cx| picker.close_picker(window, cx))),
+            );
+        picker_heading_row()
+            .flex_wrap()
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(PICKER_BORDER))
+            .child(title)
+            .child(actions)
+    }
+
+    fn picker_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let selected_page = if self.page == PickerPage::AddStyles {
+            PickerPage::Slideshows
+        } else {
+            self.page
+        };
+        wrapping_picker_row().children(
+            PICKER_TABS
+                .into_iter()
+                .filter(|(page, _, _)| *page != PickerPage::Presets || self.presets.is_some())
+                .map(|(page, id, label)| {
+                    button(id, label, selected_tone(page == selected_page)).on_click(cx.listener(
+                        move |picker, _, window, cx| {
+                            picker.set_page(page, window, cx);
+                        },
+                    ))
+                }),
+        )
     }
 
     fn slideshows(&self, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -855,9 +866,7 @@ impl StatusPicker {
             .flex_1()
             .min_h_0()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                picker_column()
                     .flex_none()
                     .min_h_0()
                     .when(compact, |nav| nav.h(px(188.)).border_b_1())
@@ -888,16 +897,10 @@ impl StatusPicker {
         let styles = preset_slideshow_styles(self.presets.as_deref())
             .filter(|&style| self.preview_available(style));
         let can_play = styles.clone().next().is_some();
-        div()
-            .flex()
-            .flex_col()
+        picker_column()
             .gap_4()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                picker_heading_row()
                     .child(picker_heading(ALL_SLIDESHOW_NAME))
                     .child(self.play_slideshow_button(can_play, cx)),
             )
@@ -908,30 +911,16 @@ impl StatusPicker {
                         .child("No preset wallpapers available."),
                 )
             })
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(columns)
-                    .gap_3()
-                    .children(styles.map(|style| {
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(rgb(PICKER_BORDER))
-                            .bg(rgb(PICKER_SURFACE))
-                            .child(self.wallpaper_artwork(style))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .px_2()
-                                    .py_1()
-                                    .text_sm()
-                                    .child(self.wallpaper_title(style)),
-                            )
-                    })),
-            )
+            .child(wallpaper_grid(columns).children(styles.map(|style| {
+                wallpaper_card().child(self.wallpaper_artwork(style)).child(
+                    div()
+                        .truncate()
+                        .px_2()
+                        .py_1()
+                        .text_sm()
+                        .child(self.wallpaper_title(style)),
+                )
+            })))
     }
 
     fn play_slideshow_button(&self, can_play: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -954,9 +943,7 @@ impl StatusPicker {
             NameForm::Create => ("New slideshow", "Create"),
             NameForm::Rename => ("Rename slideshow", "Save name"),
         };
-        div()
-            .flex()
-            .flex_col()
+        picker_column()
             .gap_3()
             .max_w(px(480.))
             .child(picker_heading(title))
@@ -982,8 +969,7 @@ impl StatusPicker {
                     .child(
                         button("cancel-name-form", "Cancel", ButtonTone::Normal).on_click(
                             cx.listener(|picker, _, window, cx| {
-                                picker.name_form = None;
-                                picker.validation = None;
+                                picker.clear_name_form();
                                 picker.focus_status_picker(window, cx);
                                 cx.notify();
                             }),
@@ -1002,137 +988,112 @@ impl StatusPicker {
             .styles
             .iter()
             .any(|style| self.preview_available(*style));
-        div()
-            .flex()
-            .flex_col()
+        let actions = wrapping_picker_row()
+            .when(self.playlist != PlaylistChoice::Favorites, |row| {
+                row.child(
+                    button("rename-slideshow", "Rename", ButtonTone::Normal).on_click(cx.listener(
+                        |picker, _, window, cx| {
+                            picker.show_name_form(NameForm::Rename, window, cx);
+                        },
+                    )),
+                )
+            })
+            .child(self.play_slideshow_button(can_play, cx));
+        let save = button(
+            "save-slideshow-interval",
+            "Save interval",
+            ButtonTone::Normal,
+        )
+        .on_click(cx.listener(|picker, _, _, cx| picker.save_interval(cx)));
+        picker_column()
             .gap_4()
             .child(
-                div()
-                    .flex()
+                picker_heading_row()
                     .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
                     .child(picker_heading(playlist.name.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .when(self.playlist != PlaylistChoice::Favorites, |row| {
-                                row.child(
-                                    button("rename-slideshow", "Rename", ButtonTone::Normal)
-                                        .on_click(cx.listener(|picker, _, window, cx| {
-                                            picker.show_name_form(NameForm::Rename, window, cx);
-                                        })),
-                                )
-                            })
-                            .child(self.play_slideshow_button(can_play, cx)),
-                    ),
+                    .child(actions),
             )
+            .child(Self::duration_editor(
+                "Time per wallpaper",
+                self.interval.iter().zip(INTERVAL_FIELDS),
+                (save, self.validation),
+                cx,
+            ))
+            .child(self.play_order_editor(&playlist.styles, columns, cx))
+    }
+
+    fn play_order_editor(
+        &self,
+        styles: &[WallpaperId],
+        columns: u16,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Play order"))
+            .when(styles.len() > 1, |heading| {
+                heading.child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(PICKER_MUTED))
+                        .child("Drag to reorder"),
+                )
+            });
+        let add = button("add-slideshow-styles", "Add wallpapers", ButtonTone::Normal).on_click(
+            cx.listener(|picker, _, window, cx| {
+                picker.set_page(PickerPage::AddStyles, window, cx);
+            }),
+        );
+        picker_column()
+            .gap_2()
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_3()
+            .child(picker_heading_row().child(title).child(add))
+            .when(styles.is_empty(), |list| {
+                list.child(
+                    div()
+                        .text_color(rgb(PICKER_MUTED))
+                        .child("Add wallpapers to start this slideshow."),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Time per wallpaper"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap_2()
-                            .children(INTERVAL_FIELDS.iter().enumerate().map(
-                                |(index, &(label, limit))| {
-                                    self.number_field(&self.interval[index], label, limit, cx)
-                                },
-                            ))
-                            .child(
-                                button(
-                                    "save-slideshow-interval",
-                                    "Save interval",
-                                    ButtonTone::Normal,
-                                )
-                                .on_click(cx.listener(
-                                    |picker, _, _, cx| {
-                                        picker.save_interval(cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .children(self.validation.map(validation_notice)),
+                wallpaper_grid(columns).children(
+                    styles
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &style)| self.playlist_tile(index, style, cx)),
+                ),
             )
+    }
+
+    fn duration_editor<'a>(
+        title: &'static str,
+        fields: impl IntoIterator<Item = (&'a Entity<PickerInput>, (&'static str, u32))>,
+        (save, validation): (Stateful<Div>, Option<&'static str>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        picker_column()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(rgb(PICKER_BORDER))
-                    .pt_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        div().font_weight(FontWeight::SEMIBOLD).child("Play order"),
-                                    )
-                                    .when(playlist.styles.len() > 1, |heading| {
-                                        heading.child(
-                                            div()
-                                                .truncate()
-                                                .text_color(rgb(PICKER_MUTED))
-                                                .child("Drag to reorder"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                button(
-                                    "add-slideshow-styles",
-                                    "Add wallpapers",
-                                    ButtonTone::Normal,
-                                )
-                                .on_click(cx.listener(
-                                    |picker, _, window, cx| {
-                                        picker.set_page(PickerPage::AddStyles, window, cx);
-                                    },
-                                )),
-                            ),
+                wrapping_picker_row()
+                    .items_end()
+                    .children(
+                        fields.into_iter().map(|(input, (label, limit))| {
+                            Self::number_field(input, label, limit, cx)
+                        }),
                     )
-                    .when(playlist.styles.is_empty(), |list| {
-                        list.child(
-                            div()
-                                .text_color(rgb(PICKER_MUTED))
-                                .child("Add wallpapers to start this slideshow."),
-                        )
-                    })
-                    .child(
-                        div().grid().grid_cols(columns).gap_3().children(
-                            playlist
-                                .styles
-                                .iter()
-                                .enumerate()
-                                .map(|(index, &style)| self.playlist_tile(index, style, cx)),
-                        ),
-                    ),
+                    .child(save),
             )
+            .children(validation.map(validation_notice))
     }
 
     /// Numeric input with decrease and increase buttons.
     fn number_field(
-        &self,
         input: &Entity<PickerInput>,
         label: &'static str,
         limit: u32,
@@ -1189,17 +1150,11 @@ impl StatusPicker {
                 _ => None,
             },
         };
-        div()
+        wallpaper_card()
             .id(SharedString::from(style.wallpaper_key().into_owned()))
             .relative()
             .flex()
             .flex_col()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(PICKER_BORDER))
-            .bg(rgb(PICKER_SURFACE))
             .cursor_grab()
             .on_drag(dragged, |tile, _, _, cx| cx.new(|_| tile.clone()))
             .drag_over::<DraggedPlaylistTile>(|style, _, _, _| {
@@ -1272,9 +1227,7 @@ impl Render for DraggedPlaylistTile {
             .bg(rgb(PICKER_SELECTED))
             .opacity(0.9);
         match &self.image {
-            Some(image) => {
-                preview.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
-            }
+            Some(image) => preview.child(wallpaper_thumbnail(image)),
             None => preview
                 .flex()
                 .items_center()
@@ -1313,10 +1266,7 @@ impl Render for StatusPicker {
             .tab_group()
             .on_key_down(cx.listener(|picker, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" if picker.page == PickerPage::Import => {
-                        picker.set_page(PickerPage::Styles, window, cx)
-                    }
-                    "escape" => cx.emit(StatusPickerEvent::Cancel),
+                    "escape" => picker.close_picker(window, cx),
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
                     _ => return,
@@ -1324,9 +1274,7 @@ impl Render for StatusPicker {
                 cx.stop_propagation();
             }))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                picker_column()
                     .w(px(width))
                     .h((viewport.height - px(2. * inset)).max(px(1.)))
                     .min_h_0()
@@ -1339,124 +1287,7 @@ impl Render for StatusPicker {
                     .text_size(px(15.))
                     .line_height(px(20.))
                     .text_color(rgb(PICKER_TEXT))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_5()
-                            .py_3()
-                            .border_b_1()
-                            .border_color(rgb(PICKER_BORDER))
-                            .when(self.page != PickerPage::Import, |header| {
-                                header.child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_2()
-                                        .when(self.presets.is_some(), |tabs| {
-                                            tabs.child(
-                                                button(
-                                                    "presets-tab",
-                                                    "Presets",
-                                                    selected_tone(self.page == PickerPage::Presets),
-                                                )
-                                                .on_click(cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(PickerPage::Presets, window, cx)
-                                                })),
-                                            )
-                                        })
-                                        .child(
-                                            button(
-                                                "slideshows-tab",
-                                                "Slideshows",
-                                                selected_tone(matches!(
-                                                    self.page,
-                                                    PickerPage::Slideshows | PickerPage::AddStyles
-                                                )),
-                                            )
-                                            .on_click(
-                                                cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(
-                                                        PickerPage::Slideshows,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            button(
-                                                "styles-tab",
-                                                "Wallpapers",
-                                                selected_tone(self.page == PickerPage::Styles),
-                                            )
-                                            .on_click(
-                                                cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(PickerPage::Styles, window, cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            button(
-                                                "advanced-tab",
-                                                "Advanced",
-                                                selected_tone(self.page == PickerPage::Advanced),
-                                            )
-                                            .on_click(
-                                                cx.listener(|picker, _, window, cx| {
-                                                    picker.set_page(
-                                                        PickerPage::Advanced,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
-                                        ),
-                                )
-                            })
-                            .when(self.page == PickerPage::Import, |header| {
-                                header.child(picker_heading(
-                                    if self.import.as_ref().is_some_and(|form| form.is_edit()) {
-                                        "Edit wallpaper"
-                                    } else {
-                                        "Import wallpaper"
-                                    },
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .when(self.page == PickerPage::Styles, |actions| {
-                                        actions.child(
-                                            button(
-                                                "import-wallpaper",
-                                                "Import image",
-                                                ButtonTone::Primary,
-                                            )
-                                            .on_click(
-                                                cx.listener(|picker, _, window, cx| {
-                                                    picker.open_import_form(None, window, cx)
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .child(
-                                        button("close-style-picker", "Cancel", ButtonTone::Normal)
-                                            .on_click(cx.listener(|picker, _, window, cx| {
-                                                if picker.page == PickerPage::Import {
-                                                    picker.set_page(PickerPage::Styles, window, cx);
-                                                } else {
-                                                    cx.emit(StatusPickerEvent::Cancel);
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    )
+                    .child(self.picker_header(cx))
                     .children(
                         self.save_error.as_ref().map(|error| {
                             div().px_5().py_2().child(validation_notice(error.clone()))
@@ -1471,6 +1302,64 @@ impl Render for StatusPicker {
                         PickerPage::Advanced => self.advanced_page(cx),
                     }),
             )
+    }
+}
+
+fn picker_column() -> Div {
+    div().flex().flex_col()
+}
+
+fn wrapping_picker_row() -> Div {
+    div().flex().flex_wrap().gap_2()
+}
+
+fn picker_heading_row() -> Div {
+    div().flex().items_center().justify_between().gap_2()
+}
+
+fn wallpaper_grid(columns: u16) -> Div {
+    div().grid().grid_cols(columns).gap_3()
+}
+
+fn wallpaper_card() -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(PICKER_BORDER))
+        .bg(rgb(PICKER_SURFACE))
+}
+
+fn wallpaper_thumbnail(image: &Arc<RenderImage>) -> impl IntoElement {
+    img(image.clone()).size_full().object_fit(ObjectFit::Cover)
+}
+
+fn numeric_inputs<const N: usize>(
+    fields: [(&'static str, u32); N],
+    cx: &mut Context<StatusPicker>,
+) -> [Entity<PickerInput>; N] {
+    fields.map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx)))
+}
+
+fn write_numeric_inputs<const N: usize>(
+    fields: &[Entity<PickerInput>; N],
+    values: [u32; N],
+    window: &Window,
+    cx: &mut Context<StatusPicker>,
+) {
+    for (field, value) in fields.iter().zip(values) {
+        field.update(cx, |field, cx| {
+            field.set_picker_input(value.to_string(), window, cx)
+        });
+    }
+}
+
+fn read_numeric_input(text: &str) -> Option<u32> {
+    if text.is_empty() {
+        Some(0)
+    } else {
+        text.parse().ok()
     }
 }
 

@@ -10,7 +10,7 @@ use gpui::{
 
 use super::{
     ButtonTone, PICKER_MUTED, PickerInput, PickerPage, StatusPicker, StatusPickerEvent, button,
-    selected_tone,
+    picker_column, selected_tone, wrapping_picker_row,
 };
 use crate::wallpaper::status_import::{
     ImportedWallpaper, PanelAppearance, PanelPlacement, WallpaperId,
@@ -63,20 +63,23 @@ impl StatusPicker {
         cx: &mut Context<Self>,
     ) {
         let existing = wallpaper
-            .and_then(|id| self.imported_wallpaper(id))
+            .and_then(|id| id.find_imported_wallpaper(&self.imports))
             .cloned();
         self.set_page(PickerPage::Import, window, cx);
-        let path = cx
-            .new(|cx| PickerInput::new_picker_input("Image file", "/path/to/image.jpg", false, cx));
-        let name =
-            cx.new(|cx| PickerInput::new_picker_input("Wallpaper name", "Display name", false, cx));
+        let [path, name] = [
+            ("Image file", "/path/to/image.jpg"),
+            ("Wallpaper name", "Display name"),
+        ]
+        .map(|(label, placeholder)| {
+            cx.new(|cx| PickerInput::new_picker_input(label, placeholder, false, cx))
+        });
         if let Some(entry) = &existing {
-            path.update(cx, |path, cx| {
-                path.set_picker_input(entry.path.to_string_lossy().into_owned(), window, cx)
-            });
-            name.update(cx, |name, cx| {
-                name.set_picker_input(entry.name.clone(), window, cx)
-            });
+            for (field, text) in [
+                (&path, entry.path.to_string_lossy().into_owned()),
+                (&name, entry.name.clone()),
+            ] {
+                field.update(cx, |field, cx| field.set_picker_input(text, window, cx));
+            }
         }
         self.import = Some(WallpaperImportForm {
             existing: existing.as_ref().map(|entry| entry.id),
@@ -220,9 +223,7 @@ impl StatusPicker {
             (PanelAppearance::Glass, "Glass"),
             (PanelAppearance::Opaque, "Opaque"),
         ];
-        div()
-            .flex()
-            .flex_col()
+        picker_column()
             .min_h_0()
             .flex_1()
             .child(
@@ -268,48 +269,20 @@ impl StatusPicker {
                                     )),
                             )
                             .child(field_label("Wallpaper name").child(form.name.clone()))
-                            .child(field_label("Panel placement").child(
-                                div().flex().flex_wrap().gap_2().children(placements.map(
-                                    |(placement, label)| {
-                                        let selected = form.placement == placement;
-                                        button(
-                                            (gpui::ElementId::from("panel-placement"), label),
-                                            label,
-                                            selected_tone(selected),
-                                        )
-                                        .aria_selected(selected)
-                                        .on_click(
-                                            cx.listener(move |picker, _, _, cx| {
-                                                if let Some(form) = &mut picker.import {
-                                                    form.placement = placement;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )
-                                    },
-                                )),
-                            ))
-                            .child(field_label("Panel appearance").child(
-                                div().flex().flex_wrap().gap_2().children(appearances.map(
-                                    |(appearance, label)| {
-                                        let selected = form.appearance == appearance;
-                                        button(
-                                            (gpui::ElementId::from("panel-appearance"), label),
-                                            label,
-                                            selected_tone(selected),
-                                        )
-                                        .aria_selected(selected)
-                                        .on_click(
-                                            cx.listener(move |picker, _, _, cx| {
-                                                if let Some(form) = &mut picker.import {
-                                                    form.appearance = appearance;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )
-                                    },
-                                )),
-                            )),
+                            .child(field_label("Panel placement").child(import_options(
+                                "panel-placement",
+                                placements,
+                                form.placement,
+                                |form| &mut form.placement,
+                                cx,
+                            )))
+                            .child(field_label("Panel appearance").child(import_options(
+                                "panel-appearance",
+                                appearances,
+                                form.appearance,
+                                |form| &mut form.appearance,
+                                cx,
+                            ))),
                     ),
             )
             .child(
@@ -321,6 +294,30 @@ impl StatusPicker {
     }
 }
 
+fn import_options<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: impl IntoIterator<Item = (T, &'static str)>,
+    selected: T,
+    field: fn(&mut WallpaperImportForm) -> &mut T,
+    cx: &mut Context<StatusPicker>,
+) -> Div {
+    wrapping_picker_row().children(options.into_iter().map(|(value, label)| {
+        let selected = value == selected;
+        button(
+            (gpui::ElementId::from(id), label),
+            label,
+            selected_tone(selected),
+        )
+        .aria_selected(selected)
+        .on_click(cx.listener(move |picker, _, _, cx| {
+            if let Some(form) = &mut picker.import {
+                *field(form) = value;
+                cx.notify();
+            }
+        }))
+    }))
+}
+
 fn field_label(label: &'static str) -> Div {
-    div().flex().flex_col().gap_2().child(div().child(label))
+    picker_column().gap_2().child(div().child(label))
 }
