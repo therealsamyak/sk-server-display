@@ -40,6 +40,9 @@ const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 const PRESENCE_TICK: Duration = Duration::from_secs(1);
 /// Wait time before a failed wake runs again while detection is off.
 const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Longest wait for the previous camera thread to stop before a new one starts.
+const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(5);
+const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
 /// so a stalled camera never reads as absence.
 const PRESENCE_FRAME_DEADLINE: Duration = Duration::from_secs(20);
@@ -462,14 +465,24 @@ impl StatusPresence {
                 let (stop_sender, stop) = std::sync::mpsc::channel::<()>();
                 let (signal_sender, signals) = async_channel::bounded(8);
                 let camera = camera.clone();
-                let Ok((preview, busy)) = presence.update(cx, |presence, _| {
-                    let busy = presence
-                        .camera_worker
-                        .as_ref()
-                        .is_some_and(|worker| !worker.is_finished());
-                    (presence.preview.clone(), busy)
-                }) else {
-                    return;
+                // A healthy camera thread stops within about a second after
+                // its session ends. Give it time before calling it stuck.
+                let mut waited = Duration::ZERO;
+                let (preview, busy) = loop {
+                    let Ok((preview, busy)) = presence.update(cx, |presence, _| {
+                        let busy = presence
+                            .camera_worker
+                            .as_ref()
+                            .is_some_and(|worker| !worker.is_finished());
+                        (presence.preview.clone(), busy)
+                    }) else {
+                        return;
+                    };
+                    if !busy || waited >= CAMERA_WORKER_STOP_GRACE {
+                        break (preview, busy);
+                    }
+                    cx.background_executor().timer(CAMERA_WORKER_POLL).await;
+                    waited += CAMERA_WORKER_POLL;
                 };
                 let worker = if busy {
                     Err(PresenceFailure::CameraError(
@@ -564,6 +577,7 @@ impl StatusPresence {
                 true
             }
             PresenceSignal::FrameChecked { person, score } => {
+                self.check_power_limit_while_asleep(cx);
                 log::debug!("camera sleep frame: person {person}, score {score}%");
                 self.last_check = Some(PresenceCheck { person, score });
                 self.last_frame_at = Some(now);
@@ -593,6 +607,7 @@ impl StatusPresence {
     /// this timer, so missing frames never read as absence.
     fn check_presence_timer(&mut self, cx: &mut Context<Self>) -> bool {
         if !presence_frames_stalled(self.last_frame_at, Instant::now()) {
+            self.check_power_limit_while_asleep(cx);
             return true;
         }
         self.handle_presence_signal(
@@ -672,6 +687,18 @@ impl StatusPresence {
                 self.cancel_display_sleep(DISPLAY_HOLD_FAILED_TEXT.into(), cx);
                 self.wake_display(cx);
             }
+        }
+    }
+
+    /// Wakes a sleeping display when the power state stops allowing sleep,
+    /// such as a Windows Modern Standby laptop that goes on battery.
+    fn check_power_limit_while_asleep(&mut self, cx: &mut Context<Self>) {
+        if !self.tracker.is_some_and(|tracker| tracker.asleep) || self.sleep_pending {
+            return;
+        }
+        if let Some(limitation) = display_sleep_power_limit() {
+            self.cancel_display_sleep(limitation, cx);
+            self.wake_display(cx);
         }
     }
 
@@ -761,12 +788,13 @@ impl StatusPresence {
                     self.schedule_wake_retry(cx);
                 }
             } else {
-                // The display did not sleep. Do not wait for a wake that has nothing to undo.
-                self.wake_owed = false;
+                // The sleep can still take effect late, for example after a
+                // timeout. Keep the display on and send a wake to settle it.
                 if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
                     tracker.cancel_sleep(Instant::now());
                     self.set_power_hold(PresenceHold::Awake, cx);
                 }
+                self.display_power.request_display_power(true);
             }
         } else if on {
             self.wake_owed = false;

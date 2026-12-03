@@ -215,6 +215,8 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
 /// Linux lists each video node. A webcam can have more than one node, such as
 /// a metadata node. Keep only the first node of each device. The ID is the
 /// `/dev/v4l/by-id` link, which stays the same when device numbers change.
+/// Without that link, the ID is the node path and the camera name, because
+/// another camera can get the same node later.
 #[cfg(target_os = "linux")]
 fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     use std::{fs, path::PathBuf};
@@ -233,9 +235,14 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
             .map(|link| link.path())
             .find(|link| fs::canonicalize(link).is_ok_and(|target| target == node))
     });
+    let name = info.human_name();
+    let id = match stable_link {
+        Some(link) => link.to_string_lossy().into_owned(),
+        None => format!("{}#{name}", node.to_string_lossy()),
+    };
     Some(PresenceCameraChoice {
-        id: stable_link.unwrap_or(node).to_string_lossy().into_owned(),
-        name: info.human_name(),
+        id,
+        name,
         index: info.index().clone(),
     })
 }
@@ -390,8 +397,26 @@ struct PresenceCamera {
     camera: Camera,
 }
 
+/// Queued frames to skip before each check, so the detector sees a new frame.
+///
+/// Linux V4L2 streams queue four buffers. At one check each second, the oldest
+/// queued frame is seconds old. On macOS, nokhwa returns the oldest queued
+/// frame and drops the rest, so one skipped read is enough. The Windows source
+/// reader returns the next frame.
+#[cfg(target_os = "linux")]
+const STALE_CAMERA_FRAMES: usize = 4;
+#[cfg(target_os = "macos")]
+const STALE_CAMERA_FRAMES: usize = 1;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const STALE_CAMERA_FRAMES: usize = 0;
+
 impl PresenceFrameSource for PresenceCamera {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        for _ in 0..STALE_CAMERA_FRAMES {
+            self.camera.frame().map_err(|error| {
+                classify_camera_error(&error, "the camera stopped sending frames")
+            })?;
+        }
         let buffer = self
             .camera
             .frame()
@@ -451,9 +476,8 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
 
 /// True when the opened camera is the camera that the list chose.
 ///
-/// The ID and the name must both match. On Linux without a `/dev/v4l/by-id`
-/// link, the ID is the reusable `/dev/videoN` path, so the name catches a
-/// different camera at the same node.
+/// The ID and the name must both match, so a different camera at the same
+/// index never passes.
 fn opened_presence_camera_matches(opened: &CameraInfo, choice: &PresenceCameraChoice) -> bool {
     presence_camera_choice(opened)
         .is_some_and(|opened| opened.id == choice.id && opened.name == choice.name)
