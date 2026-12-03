@@ -144,7 +144,7 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 
 Camera detection is off by default. To turn it on, select **Settings**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
 
-When camera detection is on, the app keeps the display on while a person is in view of the camera. After no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
+When camera detection is on and no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. Camera detection does not stop the automatic screen lock. To lock the computer when you walk away, set your screen lock in your system settings. While a person is in view, the system idle time can still turn off the display. To keep the display on, also turn on **Stay awake**, which stops the automatic screen lock on most systems. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
 
 The app uses the first camera that the system reports. A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
 

@@ -177,7 +177,8 @@ pub(crate) enum PresenceHold {
     /// Presence detection is off or not watching. Normal idle rules apply.
     #[default]
     Off,
-    /// A person was seen recently. Keep the display and computer awake.
+    /// A person was seen recently. The computer stays awake. The display
+    /// follows normal idle rules, so the operating system can still lock.
     Awake,
     /// No person was seen. The display sleeps, and the computer stays awake.
     Asleep,
@@ -193,10 +194,15 @@ enum IdleRequest {
 }
 
 /// Selects the idle request for the stay awake choice and the presence hold.
+///
+/// Camera detection blocks only idle system sleep, so detection continues.
+/// A display idle request also stops the automatic screen lock on KDE
+/// Plasma, GNOME, and macOS, so only stay awake asks for it.
 fn idle_request(keep_awake: bool, presence: PresenceHold) -> Option<IdleRequest> {
     match presence {
         PresenceHold::Asleep => Some(IdleRequest::SystemOnly),
-        PresenceHold::Awake => Some(IdleRequest::DisplayAndSystem),
+        PresenceHold::Awake if keep_awake => Some(IdleRequest::DisplayAndSystem),
+        PresenceHold::Awake => Some(IdleRequest::SystemOnly),
         PresenceHold::Off => keep_awake.then_some(IdleRequest::DisplayAndSystem),
     }
 }
@@ -424,11 +430,8 @@ mod tests {
         let examples = [
             (false, PresenceHold::Off, None),
             (true, PresenceHold::Off, Some(IdleRequest::DisplayAndSystem)),
-            (
-                false,
-                PresenceHold::Awake,
-                Some(IdleRequest::DisplayAndSystem),
-            ),
+            // Without stay awake, the screen lock timeout stays active.
+            (false, PresenceHold::Awake, Some(IdleRequest::SystemOnly)),
             (
                 true,
                 PresenceHold::Awake,
