@@ -306,17 +306,73 @@ impl StatusPower {
     }
 }
 
+/// Window that sends the display power command. Only Windows uses it: the
+/// monitor command goes to the app's own status window.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DisplayPowerWindow {
+    #[cfg(target_os = "windows")]
+    hwnd: Option<isize>,
+}
+
+/// Finds the window for the display power command.
+pub(crate) fn display_power_window(cx: &mut gpui::App) -> DisplayPowerWindow {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let hwnd = cx.windows().into_iter().find_map(|handle| {
+            handle
+                .update(cx, |_, window, _| {
+                    // GPUI's own `Window::window_handle` returns its window ID.
+                    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+                        Ok(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+                        _ => None,
+                    }
+                })
+                .ok()
+                .flatten()
+        });
+        DisplayPowerWindow { hwnd }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cx;
+        DisplayPowerWindow::default()
+    }
+}
+
+/// Why the display must stay on now, if the power state does not allow
+/// display sleep. Only Windows limits it, on battery with Modern Standby.
+pub(crate) fn display_sleep_power_limit() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        platform::display_sleep_power_limit()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Turns the physical display off or on for camera presence detection.
 ///
 /// The computer stays awake. Run it on the background executor: it can wait
-/// for a desktop service or a helper program.
-pub(crate) async fn set_status_display_power(on: bool) -> anyhow::Result<()> {
+/// for a desktop service, a helper program, or the status window.
+pub(crate) async fn set_status_display_power(
+    on: bool,
+    window: DisplayPowerWindow,
+) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
+        let _ = window;
         platform::set_display_power(on).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
+        platform::set_display_power(on, window)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
         platform::set_display_power(on)
     }
 }

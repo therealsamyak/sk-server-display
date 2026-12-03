@@ -213,16 +213,50 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
         }
         Some(LinuxDisplayPower::Gnome) => set_mutter_power_save(on).await,
         Some(LinuxDisplayPower::X11) => {
+            // GPUI counts X screens, and one screen can span several monitors.
+            // `xset` turns all of them off, so count the monitors first.
+            if !on {
+                ensure_one_x11_monitor()?;
+            }
             run_display_power_command("xset", &["dpms", "force", if on { "on" } else { "off" }])
         }
         None => bail!("display sleep is not supported on this desktop"),
     }
 }
 
+/// Fails unless the X11 session has exactly one active monitor.
+fn ensure_one_x11_monitor() -> Result<()> {
+    let output = std::process::Command::new("xrandr")
+        .arg("--listactivemonitors")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .context("could not count monitors with xrandr")?;
+    if !output.status.success() {
+        bail!("xrandr failed with {}", output.status);
+    }
+    match x11_monitor_count(&String::from_utf8_lossy(&output.stdout)) {
+        Some(1) => Ok(()),
+        Some(count) => bail!("sleep needs one display, and {count} are connected"),
+        None => bail!("xrandr did not report the monitor count"),
+    }
+}
+
+/// Reads `Monitors: N` from `xrandr --listactivemonitors`.
+fn x11_monitor_count(listing: &str) -> Option<usize> {
+    listing
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Monitors:"))
+        .and_then(|count| count.trim().parse().ok())
+}
+
 async fn set_mutter_power_save(on: bool) -> Result<()> {
     const POWER_SAVE_ON: i32 = 0;
     const POWER_SAVE_OFF: i32 = 3;
-    let session = Connection::session()
+    // A timeout keeps a stuck Mutter from blocking later wake commands.
+    let session = zbus::connection::Builder::session()?
+        .method_timeout(Duration::from_secs(5))
+        .build()
         .await
         .context("could not open the desktop session bus")?;
     let display_config = Builder::<Proxy<'_>>::new(&session)
@@ -243,7 +277,15 @@ async fn set_mutter_power_save(on: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxDisplayPower, linux_display_power};
+    use super::{LinuxDisplayPower, linux_display_power, x11_monitor_count};
+
+    #[test]
+    fn x11_monitor_count_reads_xrandr() {
+        let two = "Monitors: 2\n 0: +*DP-1 2560/597x1440/336+0+0  DP-1\n 1: +HDMI-1 1920/527x1080/296+2560+0  HDMI-1\n";
+        assert_eq!(x11_monitor_count(two), Some(2));
+        assert_eq!(x11_monitor_count("Monitors: 1\n"), Some(1));
+        assert_eq!(x11_monitor_count("garbage"), None);
+    }
 
     #[test]
     fn display_power_follows_the_desktop_session() {
