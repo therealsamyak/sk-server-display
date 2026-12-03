@@ -357,17 +357,13 @@ pub(super) fn run_presence_camera(
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
         // Load the detector first, so a detector failure never turns on the camera.
-        let detector = PersonDetector::new_person_detector()
-            .map_err(|error| WorkerExit::Failed(PresenceFailure::DetectorError(error)))?;
+        let detector =
+            PersonDetector::new_person_detector().map_err(PresenceFailure::DetectorError)?;
         // Detection can stop while the model loads. Do not open the camera then.
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
         }
-        let choice = select_presence_camera(
-            list_presence_cameras().map_err(WorkerExit::Failed)?,
-            camera.as_deref(),
-        )
-        .map_err(WorkerExit::Failed)?;
+        let choice = select_presence_camera(list_presence_cameras()?, camera.as_deref())?;
         // Detection can also stop while the camera list loads.
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
@@ -384,7 +380,7 @@ pub(super) fn run_presence_camera(
             PRESENCE_FRAME_INTERVAL,
             &mut send,
         );
-        if let Err(error) = camera.camera.stop_stream() {
+        if let Err(error) = camera.stop_stream() {
             log::debug!("could not stop the presence camera: {error}");
         }
         Ok(())
@@ -418,7 +414,7 @@ fn request_camera_permission(
         match granted.recv_timeout(Duration::from_millis(200)) {
             Ok(true) => return Ok(()),
             Ok(false) | Err(RecvTimeoutError::Disconnected) => {
-                return Err(WorkerExit::Failed(PresenceFailure::PermissionDenied));
+                return Err(PresenceFailure::PermissionDenied.into());
             }
             Err(RecvTimeoutError::Timeout) if presence_stopped(stop) => {
                 return Err(WorkerExit::Stopped);
@@ -436,11 +432,6 @@ fn request_camera_permission(
     Ok(())
 }
 
-/// An open camera stream for presence detection.
-struct PresenceCamera {
-    camera: Camera,
-}
-
 /// Queued frames to skip before each check, so the detector sees a new frame.
 ///
 /// Linux V4L2 streams queue four buffers. At one check each second, the oldest
@@ -454,18 +445,16 @@ const STALE_CAMERA_FRAMES: usize = 1;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const STALE_CAMERA_FRAMES: usize = 0;
 
-impl PresenceFrameSource for PresenceCamera {
+impl PresenceFrameSource for Camera {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        let mut capture = || {
+            self.frame()
+                .map_err(|error| classify_camera_error(&error, "the camera stopped sending frames"))
+        };
         for _ in 0..STALE_CAMERA_FRAMES {
-            self.camera.frame().map_err(|error| {
-                classify_camera_error(&error, "the camera stopped sending frames")
-            })?;
+            capture()?;
         }
-        let buffer = self
-            .camera
-            .frame()
-            .map_err(|error| classify_camera_error(&error, "the camera stopped sending frames"))?;
-        decode_presence_frame(&buffer).map_err(PresenceFailure::CameraError)
+        decode_presence_frame(&capture()?).map_err(PresenceFailure::CameraError)
     }
 }
 
@@ -473,13 +462,11 @@ impl PresenceFrameSource for PresenceCamera {
 fn open_presence_camera(
     choice: PresenceCameraChoice,
     stop: &Receiver<()>,
-) -> Result<(PresenceCamera, String), WorkerExit> {
+) -> Result<(Camera, String), WorkerExit> {
     let backend = presence_camera_backend()?;
     #[cfg(debug_assertions)]
     if choice.id.starts_with("fixture-camera-") {
-        return Err(WorkerExit::Failed(PresenceFailure::CameraError(
-            "fixture cameras do not open".into(),
-        )));
+        return Err(PresenceFailure::CameraError("fixture cameras do not open".into()).into());
     }
     // macOS lists both ends of each frame rate range but opens only the top
     // end, so the first listed format can fail. The highest rate always opens.
@@ -500,7 +487,7 @@ fn open_presence_camera(
     log::debug!("camera formats: {listed:?}");
     // Try formats near 640 × 480 first. Stop at the open format: later
     // candidates are farther from that size.
-    for format in presence_camera_format_candidates(&listed, opened) {
+    for format in presence_camera_format_candidates(listed, opened) {
         if format == opened {
             break;
         }
@@ -521,7 +508,7 @@ fn open_presence_camera(
         choice.name,
         camera.camera_format()
     );
-    Ok((PresenceCamera { camera }, choice.name))
+    Ok((camera, choice.name))
 }
 
 /// True when the opened camera is the camera that the list chose.
@@ -566,10 +553,9 @@ const MACOS_PRESENCE_CAMERA_SIZES: [(u32, u32); 3] = [(640, 480), (960, 540), (1
 /// and decoding light. On macOS, nokhwa lists the wrong formats, so the list
 /// also has common sizes at the open format's type and frame rate.
 fn presence_camera_format_candidates(
-    listed: &[CameraFormat],
+    mut formats: Vec<CameraFormat>,
     opened: CameraFormat,
 ) -> Vec<CameraFormat> {
-    let mut formats = listed.to_vec();
     formats.push(opened);
     #[cfg(target_os = "macos")]
     formats.extend(MACOS_PRESENCE_CAMERA_SIZES.map(|(width, height)| {
@@ -579,16 +565,16 @@ fn presence_camera_format_candidates(
             opened.frame_rate(),
         )
     }));
-    let mut ranked = rank_presence_camera_formats(&formats);
-    ranked.dedup();
-    ranked
+    rank_presence_camera_formats(&mut formats);
+    formats.dedup();
+    formats
 }
 
 /// Sorts formats that the decoder reads by closeness to 640 × 480.
 ///
 /// Each format comes first at its highest frame rate. macOS lists both ends
 /// of a frame rate range, and only the top end opens.
-fn rank_presence_camera_formats(formats: &[CameraFormat]) -> Vec<CameraFormat> {
+fn rank_presence_camera_formats(formats: &mut Vec<CameraFormat>) {
     let format_rank = |format: FrameFormat| match format {
         FrameFormat::MJPEG => 0,
         FrameFormat::YUYV => 1,
@@ -596,22 +582,16 @@ fn rank_presence_camera_formats(formats: &[CameraFormat]) -> Vec<CameraFormat> {
         FrameFormat::RAWRGB | FrameFormat::RAWBGR => 3,
         FrameFormat::GRAY => 4,
     };
-    let mut ranked: Vec<_> = formats
-        .iter()
-        .filter(|format| format.frame_rate() > 0)
-        .map(|format| {
-            let width = i64::from(format.width()) - i64::from(PREFERRED_CAMERA_WIDTH);
-            let height = i64::from(format.height()) - i64::from(PREFERRED_CAMERA_HEIGHT);
-            let key = (
-                width * width + height * height,
-                format_rank(format.format()),
-                std::cmp::Reverse(format.frame_rate()),
-            );
-            (key, *format)
-        })
-        .collect();
-    ranked.sort_by_key(|(key, _)| *key);
-    ranked.into_iter().map(|(_, format)| format).collect()
+    formats.retain(|format| format.frame_rate() > 0);
+    formats.sort_by_key(|format| {
+        let width = i64::from(format.width()) - i64::from(PREFERRED_CAMERA_WIDTH);
+        let height = i64::from(format.height()) - i64::from(PREFERRED_CAMERA_HEIGHT);
+        (
+            width * width + height * height,
+            format_rank(format.format()),
+            std::cmp::Reverse(format.frame_rate()),
+        )
+    });
 }
 
 /// Converts one camera buffer to RGB pixels in memory.
@@ -807,7 +787,8 @@ mod tests {
             format(320, 240, FrameFormat::MJPEG, 30),
         ];
         // macOS lists 15 and 30 for a 15–30 range. Only 30 opens.
-        let ranked = rank_presence_camera_formats(&formats);
+        let mut ranked = formats.to_vec();
+        rank_presence_camera_formats(&mut ranked);
         assert_eq!(
             ranked.first(),
             Some(&format(640, 480, FrameFormat::MJPEG, 30))
@@ -816,10 +797,12 @@ mod tests {
             ranked.last(),
             Some(&format(1920, 1080, FrameFormat::MJPEG, 30))
         );
-        assert!(rank_presence_camera_formats(&[]).is_empty());
+        let mut empty = Vec::new();
+        rank_presence_camera_formats(&mut empty);
+        assert!(empty.is_empty());
         // The open format stays a candidate, after the smaller formats.
         let opened = format(1920, 1080, FrameFormat::MJPEG, 30);
-        let candidates = presence_camera_format_candidates(&formats[..1], opened);
+        let candidates = presence_camera_format_candidates(vec![formats[0]], opened);
         assert!(candidates.contains(&opened));
         assert_eq!(
             candidates
@@ -854,27 +837,20 @@ mod tests {
     #[test]
     fn camera_selection_uses_the_saved_camera_or_the_first_camera() {
         let cameras = || vec![camera_choice("front"), camera_choice("usb")];
-        assert_eq!(
-            select_presence_camera(cameras(), None),
-            Ok(camera_choice("front"))
-        );
-        assert_eq!(
-            select_presence_camera(cameras(), Some("usb")),
-            Ok(camera_choice("usb"))
-        );
-        // A disconnected camera never falls back to another camera.
-        assert_eq!(
-            select_presence_camera(cameras(), Some("gone")),
-            Err(PresenceFailure::CameraMissing)
-        );
-        assert_eq!(
-            select_presence_camera(Vec::new(), Some("usb")),
-            Err(PresenceFailure::NoCamera)
-        );
-        assert_eq!(
-            select_presence_camera(Vec::new(), None),
-            Err(PresenceFailure::NoCamera)
-        );
+        for (saved, expected) in [
+            (None, Ok(camera_choice("front"))),
+            (Some("usb"), Ok(camera_choice("usb"))),
+            // A disconnected camera never falls back to another camera.
+            (Some("gone"), Err(PresenceFailure::CameraMissing)),
+        ] {
+            assert_eq!(select_presence_camera(cameras(), saved), expected);
+        }
+        for saved in [Some("usb"), None] {
+            assert_eq!(
+                select_presence_camera(Vec::new(), saved),
+                Err(PresenceFailure::NoCamera)
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

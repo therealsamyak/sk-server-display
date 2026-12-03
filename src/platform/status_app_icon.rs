@@ -29,34 +29,29 @@ pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = Some(AppIconText {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = None;
 
-/// Shows or hides the app icon for the status window.
-///
-/// macOS switches the app to an accessory app, which has no Dock icon and no
-/// menu bar. Windows removes the taskbar button of `window`. Linux does nothing.
-pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        cx.set_activation_policy(if hidden {
-            gpui::ActivationPolicy::Accessory
-        } else {
-            gpui::ActivationPolicy::Regular
-        });
-        // A policy change can move the app to the background. Keep the dashboard in front.
-        cx.activate(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = cx;
-        if let Err(error) = set_taskbar_button_hidden(hidden, window) {
-            log::warn!("could not change the taskbar button: {error:#}");
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (hidden, window, cx);
+/// Shows or hides the Dock icon and menu bar.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_app_icon_hidden(hidden: bool, _: &Window, cx: &mut App) {
+    cx.set_activation_policy(if hidden {
+        gpui::ActivationPolicy::Accessory
+    } else {
+        gpui::ActivationPolicy::Regular
+    });
+    // A policy change can move the app to the background. Keep the dashboard in front.
+    cx.activate(true);
+}
+
+/// Shows or hides the window's taskbar button.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, _: &mut App) {
+    if let Err(error) = set_taskbar_button_hidden(hidden, window) {
+        log::warn!("could not change the taskbar button: {error:#}");
     }
 }
+
+/// Leaves the app icon under compositor control.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) fn set_app_icon_hidden(_: bool, _: &Window, _: &mut App) {}
 
 #[cfg(target_os = "windows")]
 #[expect(unsafe_code, reason = "GPUI has no option to hide the taskbar button")]
@@ -76,18 +71,17 @@ fn set_taskbar_button_hidden(hidden: bool, window: &Window) -> anyhow::Result<()
         bail!("the status window is not a Win32 window");
     };
     let hwnd = HWND(handle.hwnd.get() as *mut _);
-    // GPUI initializes OLE on the UI thread, so COM is ready here.
-    // SAFETY: `hwnd` is the live status window, and COM is initialized on this thread.
-    unsafe {
-        let taskbar: ITaskbarList = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+    // SAFETY: GPUI initializes OLE on this UI thread.
+    let taskbar: ITaskbarList =
+        unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER) }
             .context("could not open the taskbar")?;
-        taskbar.HrInit().context("could not open the taskbar")?;
-        if hidden {
-            taskbar.DeleteTab(hwnd)
-        } else {
-            taskbar.AddTab(hwnd)
-        }
-        .context("the taskbar refused the change")?;
-    }
-    Ok(())
+    // SAFETY: taskbar is the live interface returned by CoCreateInstance.
+    unsafe { taskbar.HrInit() }.context("could not open the taskbar")?;
+    let change_tab: unsafe fn(&ITaskbarList, HWND) -> windows::core::Result<()> = if hidden {
+        ITaskbarList::DeleteTab
+    } else {
+        ITaskbarList::AddTab
+    };
+    // SAFETY: the taskbar interface is initialized and hwnd is the status window.
+    unsafe { change_tab(&taskbar, hwnd) }.context("the taskbar refused the change")
 }
