@@ -77,6 +77,8 @@ futures-lite = "2"
 wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "unstable"] }
 uuid = { version = "1", features = ["v5"] }
+# The same version and features as nokhwa, to skip video output devices.
+v4l = { version = "0.14", features = ["v4l2-sys"] }
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.

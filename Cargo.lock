@@ -5098,6 +5098,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "ureq",
  "uuid",
+ "v4l",
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2",
