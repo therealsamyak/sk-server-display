@@ -23,14 +23,6 @@ pub enum StartupMilestone {
 }
 
 impl StartupMilestone {
-    fn milestone_index(self) -> usize {
-        match self {
-            Self::FirstViewBuilt => 0,
-            Self::FirstFramePresented => 1,
-            Self::AllFeedsPolled => 2,
-        }
-    }
-
     fn milestone_text(self) -> &'static str {
         match self {
             Self::FirstViewBuilt => "first view built",
@@ -40,11 +32,8 @@ impl StartupMilestone {
     }
 }
 
-static LOGGED: [AtomicBool; 3] = [
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-];
+static LOGGED: [AtomicBool; StartupMilestone::AllFeedsPolled as usize + 1] =
+    [const { AtomicBool::new(false) }; StartupMilestone::AllFeedsPolled as usize + 1];
 
 /// Records the start of the process. Call it first in `main`.
 pub fn record_process_start() {
@@ -54,7 +43,7 @@ pub fn record_process_start() {
 /// Logs the time from process start to a milestone. Only the first call for
 /// each milestone logs, so callers can call it on every frame.
 pub fn log_startup_milestone(milestone: StartupMilestone) {
-    if LOGGED[milestone.milestone_index()].swap(true, Ordering::Relaxed) {
+    if LOGGED[milestone as usize].swap(true, Ordering::Relaxed) {
         return;
     }
     let Some(start) = PROCESS_START.get() else {

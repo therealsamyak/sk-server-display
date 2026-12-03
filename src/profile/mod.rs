@@ -1,6 +1,7 @@
 //! Copy a display profile and its artwork into a portable directory.
 
 use std::{
+    ffi::OsStr,
     fs,
     io::Write as _,
     path::{Path, PathBuf},
@@ -96,7 +97,7 @@ fn copy_profile(
     config_file.sync_all()?;
     drop(config_file);
 
-    publish_profile(staging_path, destination, &staged_config)
+    publish_profile(staging_path, destination, filename)
 }
 
 fn copy_imports(
@@ -118,8 +119,7 @@ fn copy_imports(
             image.name
         );
         let format = ImageReader::open(&source)
-            .with_context(context)?
-            .with_guessed_format()
+            .and_then(ImageReader::with_guessed_format)
             .with_context(context)?
             .format();
         let extension = match format {
@@ -171,21 +171,18 @@ fn portable_asset(path: &Path, portable_root: Option<&Path>) -> anyhow::Result<P
     Ok(path)
 }
 
-fn publish_profile(staging: &Path, destination: &Path, config: &Path) -> anyhow::Result<()> {
+fn publish_profile(staging: &Path, destination: &Path, filename: &OsStr) -> anyhow::Result<()> {
     fs::create_dir(destination)
         .with_context(|| format!("cannot create new profile at {}", destination.display()))?;
-    let publish = || -> anyhow::Result<()> {
+    let publish = || -> std::io::Result<()> {
         for entry in fs::read_dir(staging)? {
             let entry = entry?;
-            if entry.path() != config {
-                fs::rename(entry.path(), destination.join(entry.file_name()))?;
+            let name = entry.file_name();
+            if name != filename {
+                fs::rename(entry.path(), destination.join(name))?;
             }
         }
-        let filename = config
-            .file_name()
-            .context("profile needs a configuration filename")?;
-        fs::rename(config, destination.join(filename))?;
-        Ok(())
+        fs::rename(staging.join(filename), destination.join(filename))
     };
     if let Err(error) = publish() {
         if let Err(cleanup) = fs::remove_dir_all(destination) {
@@ -202,30 +199,37 @@ mod tests {
     use crate::wallpaper::{ImportedWallpaper, StatusPlaybackMode, WallpaperId};
     use std::num::NonZeroU32;
 
+    fn write_profile_config(directory: &Path, text: &str) -> PathBuf {
+        fs::create_dir(directory).unwrap();
+        let config = directory.join(PROFILE_CONFIG_NAME);
+        fs::write(&config, text).unwrap();
+        config
+    }
+
+    fn playback_with_wallpaper(name: &str, path: PathBuf) -> StatusPlayback {
+        let mut state = StatusPlayback::default();
+        state.imports.push(ImportedWallpaper {
+            id: NonZeroU32::MIN,
+            name: name.into(),
+            path,
+            placement: Default::default(),
+            appearance: Default::default(),
+        });
+        state
+    }
+
     #[test]
     fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let source = root.join("source");
-        fs::create_dir(&source).unwrap();
-        let config = source.join(PROFILE_CONFIG_NAME);
-        fs::write(
-            &config,
+        let config = write_profile_config(
+            &root.join("source"),
             "[[host]]\nname = 'Example host'\nsource = 'glances'\nurl = 'http://127.0.0.1:61208'\n",
-        )
-        .unwrap();
+        );
         let art = root.join("photo.png");
         image::RgbaImage::new(2, 2).save(&art).unwrap();
-        let id = NonZeroU32::MIN;
-        let selection = WallpaperId::Imported(id);
-        let mut original = StatusPlayback::default();
-        original.imports.push(ImportedWallpaper {
-            id,
-            name: "Photo".into(),
-            path: art.clone(),
-            placement: Default::default(),
-            appearance: Default::default(),
-        });
+        let mut original = playback_with_wallpaper("Photo", art.clone());
+        let selection = WallpaperId::Imported(original.imports[0].id);
         original.settings.favorites.styles.push(selection);
         original.playback = StatusPlaybackMode::Fixed(selection);
         original.presence.enabled = true;
@@ -270,20 +274,10 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         let portable = root.join("portable");
-        fs::create_dir(&portable).unwrap();
-        let config = portable.join(PROFILE_CONFIG_NAME);
-        fs::write(&config, "").unwrap();
+        let config = write_profile_config(&portable, "");
         let art = root.join("outside.png");
         image::RgbaImage::new(1, 1).save(&art).unwrap();
-        let mut state = StatusPlayback::default();
-        state.imports.push(ImportedWallpaper {
-            id: NonZeroU32::MIN,
-            name: "Outside".into(),
-            path: art,
-            placement: Default::default(),
-            appearance: Default::default(),
-        });
-        state
+        playback_with_wallpaper("Outside", art)
             .save_status_playback(&status_state_path(Some(&config)).unwrap())
             .unwrap();
 

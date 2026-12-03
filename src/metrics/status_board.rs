@@ -61,23 +61,19 @@ impl StatusBoard {
                 _wake_subscription: wake_subscription,
             }
         });
-        board.update(cx, |board, cx| board.poll_due_feeds(cx));
+        board.update(cx, |board, cx| board.poll_feeds(false, cx));
         board
     }
 
     /// Starts a poll of every feed now, unless one is already running.
     pub fn refresh_all_feeds(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        for index in 0..self.feeds.len() {
-            self.start_feed_poll(index, now, cx);
-        }
-        self.schedule_next_poll(cx);
+        self.poll_feeds(true, cx);
     }
 
-    fn poll_due_feeds(&mut self, cx: &mut Context<Self>) {
+    fn poll_feeds(&mut self, refresh_all: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
         for index in 0..self.polls.len() {
-            if self.polls[index].due_at <= now {
+            if refresh_all || self.polls[index].due_at <= now {
                 self.start_feed_poll(index, now, cx);
             }
         }
@@ -88,8 +84,7 @@ impl StatusBoard {
         let due = self
             .polls
             .iter()
-            .filter(|poll| poll.task.is_none())
-            .map(|poll| poll.due_at)
+            .filter_map(|poll| poll.task.is_none().then_some(poll.due_at))
             .min();
         if due == self.poll_timer.as_ref().map(|(at, _)| *at) {
             return;
@@ -101,7 +96,7 @@ impl StatusBoard {
                     .await;
                 if let Err(error) = this.update(cx, |board, cx| {
                     board.poll_timer = None;
-                    board.poll_due_feeds(cx);
+                    board.poll_feeds(false, cx);
                 }) {
                     log::debug!("poll timer ended with its status board: {error}");
                 }
