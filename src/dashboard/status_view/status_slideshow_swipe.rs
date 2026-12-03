@@ -44,7 +44,7 @@ pub(super) enum SlideshowSwipe {
 
 /// Live feed views for the preset coming into view, kept separate from the shown widgets.
 pub(super) struct IncomingPanels {
-    id: Option<WallpaperId>,
+    id: WallpaperId,
     panels: Vec<Entity<FeedPanelView>>,
 }
 
@@ -104,13 +104,17 @@ impl StatusView {
         )
     }
 
-    /// Advance after the slide interval once the next wallpaper is ready.
-    pub(super) fn update_slideshow(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.picker.is_some()
-            || !self.details.is_empty()
+    fn slideshow_controls_active(&self) -> bool {
+        self.picker.is_some()
             || self.btop.is_some()
             || self.update_dialog.is_some()
             || self.refresh_controls_hovered
+    }
+
+    /// Advance after the slide interval once the next wallpaper is ready.
+    pub(super) fn update_slideshow(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.slideshow_controls_active()
+            || !self.details.is_empty()
             || self.pointer_pressed
             || self.swipe_in_motion()
         {
@@ -156,11 +160,8 @@ impl StatusView {
     fn begin_swipe(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
         self.swipe_consumed = false;
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
-            && self.picker.is_none()
-            && self.update_dialog.is_none()
-            && !self.refresh_controls_hovered
+            && !self.slideshow_controls_active()
             && self.preview.is_none()
-            && self.btop.is_none()
             && self.carousel.read(cx).playing_playlist().is_some()
         {
             self.swipe = Some(SlideshowSwipe::Pressed(position));
@@ -218,15 +219,10 @@ impl StatusView {
             }
             return;
         };
+        let edge = if forward { -width } else { width };
         self.swipe = Some(SlideshowSwipe::Settling {
             from: offset,
-            to: if !commit {
-                px(0.)
-            } else if forward {
-                -width
-            } else {
-                width
-            },
+            to: if commit { edge } else { px(0.) },
             neighbor,
             forward,
             automatic: false,
@@ -259,10 +255,10 @@ impl StatusView {
         self.swipe = None;
         if to != px(0.) {
             if let Some(incoming) = &mut self.incoming_panels
-                && incoming.id == Some(neighbor)
+                && incoming.id == neighbor
             {
                 std::mem::swap(&mut self.panels, &mut incoming.panels);
-                incoming.id = Some(self.wallpaper.shown);
+                incoming.id = self.wallpaper.shown;
             }
             self.carousel.update(cx, |carousel, _| {
                 carousel.current = neighbor;
@@ -309,22 +305,21 @@ impl StatusView {
                 details.incoming = Some((id, incoming));
             }
         }
-        let mut incoming = self
-            .incoming_panels
-            .take()
-            .unwrap_or_else(|| IncomingPanels {
-                id: None,
+        if let Some(incoming) = &mut self.incoming_panels {
+            if incoming.id != id {
+                incoming.id = id;
+                for panel in &incoming.panels {
+                    panel.update(cx, |panel, cx| panel.set_panel_style(style, cx));
+                }
+            }
+        } else {
+            self.incoming_panels = Some(IncomingPanels {
+                id,
                 panels: (0..self.panels.len())
-                    .map(|index| self.create_feed_panel(index, cx))
+                    .map(|index| self.create_feed_panel(index, style, cx))
                     .collect(),
             });
-        if incoming.id != Some(id) {
-            incoming.id = Some(id);
-            for panel in &incoming.panels {
-                panel.update(cx, |panel, cx| panel.set_panel_style(style, cx));
-            }
         }
-        self.incoming_panels = Some(incoming);
     }
 
     fn slide_positions(

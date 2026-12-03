@@ -16,17 +16,7 @@ fn tailnet_height_excludes_self_when_local_card_is_configured() {
 fn tailnet_peers_remain_visible_when_offline_local_card_is_configured() {
     let mut feeds = fixture_feeds(true);
     feeds[0].record_feed_poll(Err(anyhow::anyhow!("test local metrics unavailable")));
-    let carded = CardedTailnetDevices::from_status_feeds(&feeds);
-    let Some(FeedData::Tailnet(devices)) = feeds.last().unwrap().latest_reading() else {
-        panic!("fixture must have a Tailnet reading");
-    };
-
-    let names: Vec<_> = carded
-        .visible_devices(devices)
-        .map(|device| device.name.as_str())
-        .collect();
-
-    assert_eq!(names, ["remote-device"]);
+    assert_eq!(visible_names(&feeds), ["remote-device"]);
 }
 
 #[test]
@@ -34,17 +24,18 @@ fn tailnet_self_remains_visible_without_a_local_card() {
     let feeds = fixture_feeds(false);
     let carded = CardedTailnetDevices::from_status_feeds(&feeds);
     let feed = feeds.last().unwrap();
-    let Some(FeedData::Tailnet(devices)) = feed.latest_reading() else {
+    assert_eq!(visible_names(&feeds), ["actual-self", "remote-device"]);
+    assert!((side_panel_height(feed, &carded) - list_panel_height(2)).abs() < f32::EPSILON);
+}
+
+fn visible_names(feeds: &[StatusFeed]) -> Vec<String> {
+    let Some(FeedData::Tailnet(devices)) = feeds.last().unwrap().latest_reading() else {
         panic!("fixture must have a Tailnet reading");
     };
-
-    let names: Vec<_> = carded
+    CardedTailnetDevices::from_status_feeds(feeds)
         .visible_devices(devices)
-        .map(|device| device.name.as_str())
-        .collect();
-
-    assert_eq!(names, ["actual-self", "remote-device"]);
-    assert!((side_panel_height(feed, &carded) - list_panel_height(2)).abs() < f32::EPSILON);
+        .map(|device| device.name.clone())
+        .collect()
 }
 
 fn fixture_feeds(local_card: bool) -> Vec<StatusFeed> {

@@ -18,14 +18,14 @@ use gpui::{
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
-    metrics::{StatusBoard, StatusCollector, StatusFeed},
+    metrics::{StatusBoard, StatusCollector},
     platform::{
         IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence,
         status_update::finish_app_update,
     },
     status_fonts::STATUS_MONO_FONT_FAMILY,
     status_startup::{StartupMilestone, log_startup_milestone},
-    wallpaper::{StatusCarousel, StatusPicker},
+    wallpaper::{StatusCarousel, StatusPicker, StatusStyle},
 };
 
 use super::{
@@ -102,8 +102,6 @@ pub struct StatusView {
     focus_handle: FocusHandle,
     /// One panel view for each feed, in feed order.
     panels: Vec<Entity<FeedPanelView>>,
-    /// Number of host panels that share the host column.
-    host_rows: usize,
     /// Devices with a host card. The tailnet panel leaves them out.
     carded: CardedTailnetDevices,
     wallpaper: StatusWallpaper,
@@ -122,7 +120,6 @@ pub struct StatusView {
     toolbar_bounds: Option<Bounds<Pixels>>,
     refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
-    power: Entity<StatusPower>,
     first_frame_requested: bool,
     refresh_failed: bool,
     show_release_result: bool,
@@ -159,9 +156,8 @@ impl StatusView {
         // The board emits events and does not notify, so the root view draws
         // again only for its own changes and for panel changes.
         let battery = cx.new(LocalBatteryStatus::new_local_battery_status);
-        let power = settings.power.clone();
         let subscriptions = vec![
-            cx.observe(&power, |_, _, cx| cx.notify()),
+            cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
         ];
         let mut view = Self {
@@ -171,7 +167,6 @@ impl StatusView {
             settings,
             focus_handle,
             panels: Vec::new(),
-            host_rows: 0,
             carded: CardedTailnetDevices::default(),
             wallpaper: StatusWallpaper::default(),
             picker: None,
@@ -187,7 +182,6 @@ impl StatusView {
             toolbar_bounds: None,
             refresh_controls_hovered: false,
             battery,
-            power,
             first_frame_requested: false,
             refresh_failed: false,
             show_release_result: false,
@@ -262,29 +256,29 @@ impl StatusView {
 
     fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
         let feeds = self.board.read(cx).status_feeds();
-        let is_host = |feed: &&StatusFeed| feed.spec.collector.is_host_collector();
-        let host_count = feeds.iter().filter(is_host).count();
-        // Up to two hosts get one column each. More hosts share one column.
-        self.host_rows = if host_count <= 2 { 1 } else { host_count };
         // Devices with a host card do not repeat in the tailnet list.
         self.carded = CardedTailnetDevices::from_status_feeds(feeds);
         self.panels = (0..feeds.len())
-            .map(|index| self.create_feed_panel(index, cx))
+            .map(|index| self.create_feed_panel(index, self.wallpaper.style, cx))
             .collect();
     }
 
-    fn create_feed_panel(&self, index: usize, cx: &mut Context<Self>) -> Entity<FeedPanelView> {
+    fn create_feed_panel(
+        &self,
+        index: usize,
+        style: StatusStyle,
+        cx: &mut Context<Self>,
+    ) -> Entity<FeedPanelView> {
         let battery = self.feed_battery(index, cx);
         cx.new(|cx| {
-            let mut panel = FeedPanelView::new_feed_panel(
+            FeedPanelView::new_feed_panel(
                 self.board.clone(),
                 index,
+                style,
                 self.carded.clone(),
                 battery,
                 cx,
-            );
-            panel.set_panel_style(self.wallpaper.style, cx);
-            panel
+            )
         })
     }
 
@@ -298,10 +292,11 @@ impl StatusView {
 
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         let keep_awake = matches!(
-            self.power.read(cx).idle_power_state(),
+            self.settings.power.read(cx).idle_power_state(),
             IdlePowerState::Off | IdlePowerState::Failed
         );
-        self.power
+        self.settings
+            .power
             .update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
     }
 
@@ -470,8 +465,7 @@ impl StatusView {
             self.cancel_preview(window, cx);
         } else if self.picker.is_some() {
             self.close_picker(window, cx);
-        } else if self.btop.is_some() {
-            self.btop = None;
+        } else if self.btop.take().is_some() {
             cx.notify();
         } else if !self.details.is_empty() {
             self.details.collapse_all_feed_cards();
@@ -543,10 +537,8 @@ impl Render for StatusView {
                 log_startup_milestone(StartupMilestone::FirstFramePresented);
                 if let Some(error) = finish_app_update() {
                     let _ = view.update(cx, |view, cx| {
-                        view.update_dialog = Some(StatusUpdateDialog::Notice {
-                            title: "Update failed",
-                            detail: Some(error),
-                        });
+                        view.update_dialog =
+                            Some(StatusUpdateDialog::Notice("Update failed", Some(error)));
                         cx.notify();
                     });
                 }
@@ -566,8 +558,7 @@ impl Render for StatusView {
         self.update_slideshow(window, cx);
         self.prepare_incoming_panels(window, cx);
         let layout = StatusLayout::from_status_window(window);
-        let scale = move |value: f32| layout.scale(value);
-        let s: Scale = &scale;
+        let s: Scale = &|value| layout.scale(value);
         let now = OffsetDateTime::now_utc();
         self.redraw.redraw_after(status_clock_text_valid_for(now));
 

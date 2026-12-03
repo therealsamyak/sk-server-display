@@ -98,18 +98,13 @@ fn summary_history(services: &[ServiceHealth]) -> [ServiceState; HISTORY_SLOTS] 
 }
 
 fn worst_state(left: ServiceState, right: ServiceState) -> ServiceState {
-    let severity = |state| match state {
+    std::cmp::max_by_key(left, right, |state| match state {
         ServiceState::Down => 4,
         ServiceState::Pending => 3,
         ServiceState::Maintenance => 2,
         ServiceState::Unknown => 1,
         ServiceState::Up => 0,
-    };
-    if severity(left) >= severity(right) {
-        left
-    } else {
-        right
-    }
+    })
 }
 
 #[cfg(test)]
