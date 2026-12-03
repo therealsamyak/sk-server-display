@@ -227,6 +227,9 @@ impl StatusView {
                                 }
                             }
                             Err(error) => {
+                                if let Some(cache) = &mut view.wallpaper.slideshow {
+                                    cache.paths.remove(&id);
+                                }
                                 log::warn!(
                                     "cannot preload wallpaper for {}: {error:#}",
                                     id.wallpaper_key()
@@ -409,7 +412,14 @@ impl StatusView {
                     return;
                 }
                 if self.settings.layer_fullscreen {
-                    self.replace_wayland_window(false, Some(picker.downgrade()), window, cx);
+                    if let Some(form) = picker.read(cx).wallpaper_import_form_id() {
+                        self.replace_wayland_window(
+                            false,
+                            Some((picker.downgrade(), form)),
+                            window,
+                            cx,
+                        );
+                    }
                 } else {
                     picker.update(cx, |picker, cx| picker.prompt_wallpaper_file(cx));
                 }

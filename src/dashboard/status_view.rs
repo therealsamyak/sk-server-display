@@ -12,8 +12,8 @@ mod status_view_layout;
 mod status_wallpaper_view;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels,
-    Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
+    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
+    Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -427,7 +427,7 @@ impl StatusView {
     fn replace_wayland_window(
         &self,
         fullscreen: bool,
-        browse: Option<WeakEntity<StatusPicker>>,
+        browse: Option<(WeakEntity<StatusPicker>, EntityId)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -440,11 +440,11 @@ impl StatusView {
             }) {
                 Ok(true) => {
                     window.remove_window();
-                    if let Some(picker) = browse {
+                    if let Some((picker, form)) = browse {
                         // Start the portal after GPUI drops the old layer surface.
                         cx.defer(move |cx| {
                             if let Err(error) = controller
-                                .update(cx, |app, cx| app.browse_wallpaper_file(picker, cx))
+                                .update(cx, |app, cx| app.browse_wallpaper_file(picker, form, cx))
                             {
                                 log::debug!("cannot start the wallpaper chooser: {error:#}");
                             }
@@ -453,7 +453,7 @@ impl StatusView {
                 }
                 Ok(false) if fullscreen => window.toggle_fullscreen(),
                 Ok(false) => {
-                    if let Some(picker) = browse {
+                    if let Some((picker, _)) = browse {
                         let _ = picker.update(cx, |picker, cx| {
                             picker.set_save_error(
                                 Some(

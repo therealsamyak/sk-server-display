@@ -135,7 +135,7 @@ command = "tailscale"
 Run the executable with `--help` to list its flags or `--version` to see the installed version.
 
 - `--config <file>` selects an existing config file.
-- `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default selects the highest-numbered display. On Windows, `auto` prefers a physical display. On Wayland, a fullscreen window opens on the selected display when the app connects through a named Wayland socket and the compositor supports wlr layer-shell version 4 or later. Otherwise, and for a normal window, the compositor chooses the display.
+- `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default selects the highest-numbered display. On Windows, `auto` prefers a physical display. With multiple Wayland displays, the fullscreen dashboard uses the selected output if the compositor supports wlr layer-shell version 4 or later and the app connects through a named Wayland socket. Other windows can appear in front of the dashboard on that output. The compositor controls placement for normal windows and connections without layer-shell support.
 - `--windowed` starts the app in a window. The default is fullscreen.
 - `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
 - `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.

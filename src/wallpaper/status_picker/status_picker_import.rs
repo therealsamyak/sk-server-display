@@ -1,10 +1,10 @@
 //! Import editor for a local image and its panel layout.
 
-use std::{num::NonZeroU32, path::PathBuf};
+use std::{future::Future, num::NonZeroU32, path::PathBuf};
 
 use anyhow::Context as _;
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Div, Entity, PathPromptOptions, Styled as _, Window,
+    App, AppContext as _, Context, Div, Entity, EntityId, PathPromptOptions, Styled as _, Window,
     div, prelude::*, px, rgb,
 };
 
@@ -93,29 +93,39 @@ impl StatusPicker {
         });
     }
 
-    /// Ask the platform for a local image path.
-    pub(crate) async fn choose_wallpaper_file(
-        cx: &mut AsyncApp,
-    ) -> anyhow::Result<Option<PathBuf>> {
-        cx.update(|cx| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Choose wallpaper".into()),
-            })
-        })
-        .await
-        .context("file picker closed")?
-        .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
+    /// Identify the current wallpaper import form by its path input.
+    pub(crate) fn wallpaper_import_form_id(&self) -> Option<EntityId> {
+        self.import.as_ref().map(|form| form.path.entity_id())
+    }
+
+    /// Capture the platform's active window before waiting for the image path.
+    pub(crate) fn choose_wallpaper_file(
+        cx: &App,
+    ) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<> {
+        let result = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose wallpaper".into()),
+        });
+        async move {
+            result
+                .await
+                .context("file picker closed")?
+                .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
+        }
     }
 
     /// Open the file chooser from an ordinary dashboard window.
     pub(crate) fn prompt_wallpaper_file(&self, cx: &mut Context<Self>) {
+        let Some(form) = self.wallpaper_import_form_id() else {
+            return;
+        };
+        let request = Self::choose_wallpaper_file(cx);
         cx.spawn(async move |picker, cx| {
-            let chosen = Self::choose_wallpaper_file(cx).await;
+            let chosen = request.await;
             if let Err(error) = picker.update_in(cx, |picker, window, cx| {
-                picker.apply_wallpaper_file(chosen, window, cx);
+                picker.apply_wallpaper_file(form, chosen, window, cx);
             }) {
                 log::debug!("wallpaper picker closed: {error:#}");
             }
@@ -123,14 +133,18 @@ impl StatusPicker {
         .detach();
     }
 
-    /// Apply the chooser result to the open import editor.
+    /// Apply the chooser result when its originating import form is still open.
     pub(crate) fn apply_wallpaper_file(
         &mut self,
+        form_id: EntityId,
         chosen: anyhow::Result<Option<PathBuf>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(form) = &self.import else { return };
+        if form.path.entity_id() != form_id {
+            return;
+        }
         match chosen {
             Ok(Some(path)) => {
                 if let Err(error) = self.accept_wallpaper_path(path, window, cx) {

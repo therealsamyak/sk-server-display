@@ -1,10 +1,10 @@
 //! Status window controller: opens the status window on the chosen display
 //! and reopens it when monitors change.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, DisplayEvent, DisplayId, Entity, FocusHandle, Pixels,
+    App, AppContext as _, Bounds, Context, DisplayEvent, Entity, EntityId, FocusHandle, Pixels,
     Size, Subscription, Task, TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, size,
 };
@@ -34,6 +34,7 @@ use crate::{
 /// Wait time after a display event before the window moves. Windows and
 /// macOS report one monitor change as several events.
 const DISPLAY_CHANGE_SETTLE_DELAY: Duration = Duration::from_millis(750);
+const WALLPAPER_CHOOSER_FOCUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Startup settings for the status window.
 #[derive(Clone, Debug)]
@@ -61,7 +62,6 @@ pub struct StatusDisplayApp {
     pub(super) keep_awake: bool,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
-    closed_layer_display: Option<DisplayId>,
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     refresh_queued: bool,
@@ -93,7 +93,13 @@ impl StatusDisplayApp {
                         | DisplayEvent::Changed { .. }
                 ) {
                     this.update(cx, |app: &mut StatusDisplayApp, cx| {
-                        app.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx)
+                        if let DisplayEvent::Removed(id) = event
+                            && app.layer_fullscreen
+                            && app.display.as_ref().is_some_and(|display| display.id == id)
+                        {
+                            app.display = None;
+                        }
+                        app.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
                     })
                     .ok();
                 }
@@ -112,7 +118,6 @@ impl StatusDisplayApp {
                 settings,
                 window: None,
                 display: None,
-                closed_layer_display: None,
                 reconcile_task: None,
                 refresh_task: None,
                 refresh_queued: false,
@@ -267,11 +272,8 @@ impl StatusDisplayApp {
 
     /// Recover a compositor-closed fullscreen surface after its monitor disconnects.
     pub(crate) fn handle_status_window_closed(&mut self, cx: &mut Context<Self>) {
-        if self.layer_fullscreen
-            && let Some(display) = &self.display
-        {
+        if self.layer_fullscreen {
             self.window = None;
-            self.closed_layer_display = Some(display.id);
             self.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
         } else {
             quit_status_display(cx);
@@ -287,12 +289,44 @@ impl StatusDisplayApp {
     pub(super) fn browse_wallpaper_file(
         &mut self,
         picker: WeakEntity<StatusPicker>,
+        form: EntityId,
         cx: &mut Context<Self>,
     ) {
+        let Some(window) = self.window else { return };
+        let window = window.into();
         self.wallpaper_browse_task = Some(cx.spawn(async move |app, cx| {
-            let chosen = StatusPicker::choose_wallpaper_file(cx).await;
+            let deadline = Instant::now() + WALLPAPER_CHOOSER_FOCUS_TIMEOUT;
+            let chosen = loop {
+                match cx.update(|cx| {
+                    anyhow::ensure!(
+                        cx.windows().contains(&window),
+                        "The wallpaper window closed."
+                    );
+                    anyhow::ensure!(
+                        picker
+                            .read_with(cx, |picker, _| picker.wallpaper_import_form_id())
+                            .is_ok_and(|id| id == Some(form)),
+                        "The wallpaper import form closed."
+                    );
+                    Ok((cx.active_window() == Some(window))
+                        .then(|| StatusPicker::choose_wallpaper_file(cx)))
+                }) {
+                    Ok(Some(request)) => break request.await,
+                    Err(error) => break Err(error),
+                    Ok(None) if Instant::now() >= deadline => {
+                        break Err(anyhow::anyhow!(
+                            "The wallpaper window could not take focus."
+                        ));
+                    }
+                    Ok(None) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await
+                    }
+                }
+            };
             if let Err(error) = picker.update_in(cx, |picker, window, cx| {
-                picker.apply_wallpaper_file(chosen, window, cx);
+                picker.apply_wallpaper_file(form, chosen, window, cx);
             }) {
                 log::debug!("wallpaper picker closed: {error:#}");
             }
@@ -322,8 +356,13 @@ impl StatusDisplayApp {
         if self.wallpaper_browse_task.is_some() {
             return;
         }
-        if let Some(closed) = self.closed_layer_display.take()
-            && cx.displays().iter().any(|display| display.id() == closed)
+        if self.layer_fullscreen
+            && self.window.is_none()
+            && let Some(closed) = &self.display
+            && cx
+                .displays()
+                .iter()
+                .any(|display| display.id() == closed.id)
         {
             // The surface closed while its output remained connected.
             quit_status_display(cx);
@@ -336,7 +375,7 @@ impl StatusDisplayApp {
         if let Some(current) = &self.display
             && let Some(window) = self.window
         {
-            if self.layer_fullscreen && current.id == choice.id {
+            if self.layer_fullscreen && choice.layer_shell && current.id == choice.id {
                 let size = choice.bounds.size;
                 if window
                     .update(cx, |view, window, cx| {
@@ -465,8 +504,8 @@ impl StatusDisplayApp {
         let kind = if layer_fullscreen {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "server-status-display".into(),
-                // The top layer is above panels, as a fullscreen window is.
-                layer: Layer::Top,
+                // Let ordinary windows come forward on the dashboard's display.
+                layer: Layer::Bottom,
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                 // Cover the exclusive zones of panels too.
                 exclusive_zone: Some(px(-1.)),
