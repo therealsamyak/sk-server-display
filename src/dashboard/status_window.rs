@@ -74,6 +74,34 @@ pub struct StatusDisplayApp {
 }
 
 impl StatusDisplayApp {
+    /// Return the launch settings and slideshow path for a dashboard reload.
+    #[cfg(target_os = "linux")]
+    pub(super) fn status_reload_inputs(
+        &self,
+        cx: &App,
+    ) -> (StatusWindowSettings, Option<std::path::PathBuf>) {
+        (
+            self.settings.clone(),
+            self.carousel.read(cx).state_path.clone(),
+        )
+    }
+
+    /// Whether the new dashboard opened a window.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_status_window(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Close the old dashboard after its replacement is ready.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_status_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.window.take()
+            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
+        {
+            log::debug!("could not close the old dashboard: {error:#}");
+        }
+    }
+
     /// Starts the status display: chooses a display and opens the window.
     pub fn start_status_display(
         board: Entity<StatusBoard>,
@@ -347,7 +375,19 @@ impl StatusDisplayApp {
         if self.reopen_status_window(true, view, focus, cx) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         } else {
-            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+            let display = self.status_displays(cx).choose(self.selector, cx);
+            if window
+                .update(cx, |view, window, cx| {
+                    if let Some(display) = &display {
+                        view.update_display_label(&display.label, cx);
+                    }
+                    window.toggle_fullscreen();
+                })
+                .is_ok()
+            {
+                self.display = display;
+                self.fullscreen = true;
+            }
         }
     }
 

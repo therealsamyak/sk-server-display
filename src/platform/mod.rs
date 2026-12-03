@@ -5,6 +5,7 @@ mod display_windows;
 mod status_display;
 mod status_power;
 pub(crate) mod status_release;
+#[cfg(not(target_os = "linux"))]
 pub(crate) mod status_reload;
 pub(crate) mod status_update;
 #[cfg(target_os = "linux")]

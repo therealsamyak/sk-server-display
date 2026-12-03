@@ -1,14 +1,21 @@
 //! Check for a GitHub release and present its result in the dashboard.
 
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(not(target_os = "linux"))]
+use std::process::ChildStdin;
 use std::time::Instant;
 
 use gpui::{App, AppContext as _, Context, Div, Entity, FontWeight, div, prelude::*, px};
 
+#[cfg(target_os = "linux")]
+use crate::app::{StatusDashboardProfile, replace_status_dashboard};
+#[cfg(not(target_os = "linux"))]
+use crate::platform::status_reload::{commit_app_reload, start_app_reload};
 use crate::{
     dashboard::StatusExitSignal,
     platform::{
         status_release::{ReleaseCheck, ReleaseUpdate},
-        status_reload::{PreparedAppReload, start_app_reload},
         status_update::{PreparedAppUpdate, prepare_app_update},
     },
     status_fonts::STATUS_SANS_FONT_FAMILY,
@@ -20,12 +27,18 @@ use super::{
 };
 
 enum StatusProcessLaunch {
+    #[cfg(target_os = "linux")]
+    Reload(super::super::StatusWindowSettings, Option<PathBuf>),
+    #[cfg(not(target_os = "linux"))]
     Reload,
     Install(ReleaseUpdate),
 }
 
 enum PreparedStatusProcess {
-    Reload(PreparedAppReload),
+    #[cfg(target_os = "linux")]
+    Reload(Box<StatusDashboardProfile>),
+    #[cfg(not(target_os = "linux"))]
+    Reload(ChildStdin),
     Install(PreparedAppUpdate),
 }
 
@@ -105,11 +118,25 @@ impl StatusView {
         }
     }
 
-    /// Relaunch while keeping the current app open if the new process cannot start.
+    /// Reload the dashboard while retaining the current window on failure.
     pub(super) fn reload_app(&mut self, cx: &mut Context<Self>) {
-        if self.update_dialog.is_none() {
-            self.launch_status_process(StatusProcessLaunch::Reload, cx);
+        if self.update_dialog.is_some() {
+            return;
         }
+        #[cfg(target_os = "linux")]
+        let launch = match self
+            .controller
+            .read_with(cx, |app, cx| app.status_reload_inputs(cx))
+        {
+            Ok((settings, state_path)) => StatusProcessLaunch::Reload(settings, state_path),
+            Err(error) => {
+                log::debug!("dashboard closed before reload: {error:#}");
+                return;
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let launch = StatusProcessLaunch::Reload;
+        self.launch_status_process(launch, cx);
     }
 
     fn install_release(&mut self, cx: &mut Context<Self>) {
@@ -137,7 +164,8 @@ impl StatusView {
         if cx.has_global::<StatusExitSignal>() {
             return;
         }
-        if !self.settings.can_relaunch {
+        let installing = matches!(&launch, StatusProcessLaunch::Install(_));
+        if installing && !self.settings.can_relaunch {
             self.update_dialog = Some(StatusUpdateDialog::Notice {
                 title: "Cannot restart from this Wayland session",
                 detail: Some(
@@ -147,10 +175,13 @@ impl StatusView {
             cx.notify();
             return;
         }
-        cx.set_global(StatusExitSignal::Preparing {
-            installing: matches!(&launch, StatusProcessLaunch::Install(_)),
-        });
+        cx.set_global(StatusExitSignal::Preparing { installing });
         let (dialog, failure_title) = match &launch {
+            #[cfg(target_os = "linux")]
+            StatusProcessLaunch::Reload(..) => {
+                (StatusUpdateDialog::Reloading, "Could not reload the app")
+            }
+            #[cfg(not(target_os = "linux"))]
             StatusProcessLaunch::Reload => {
                 (StatusUpdateDialog::Reloading, "Could not reload the app")
             }
@@ -170,6 +201,13 @@ impl StatusView {
         cx.notify();
         let process = cx.background_spawn(async move {
             match launch {
+                #[cfg(target_os = "linux")]
+                StatusProcessLaunch::Reload(settings, state_path) => {
+                    StatusDashboardProfile::load_dashboard_profile(settings, state_path)
+                        .map(Box::new)
+                        .map(PreparedStatusProcess::Reload)
+                }
+                #[cfg(not(target_os = "linux"))]
                 StatusProcessLaunch::Reload => {
                     start_app_reload().map(PreparedStatusProcess::Reload)
                 }
@@ -188,20 +226,19 @@ impl StatusView {
                 return;
             }
             let committed = cx.update(|cx| {
-                match process.and_then(|process| match process {
-                    PreparedStatusProcess::Reload(reload) => reload.commit_app_reload(),
-                    PreparedStatusProcess::Install(update) => update.start_update_worker(),
-                }) {
-                    Ok(signal) => {
-                        cx.set_global(StatusExitSignal::Committed { _signal: signal });
-                        cx.quit();
-                        Ok(())
+                cx.remove_global::<StatusExitSignal>();
+                let signal = match process? {
+                    #[cfg(target_os = "linux")]
+                    PreparedStatusProcess::Reload(profile) => {
+                        return replace_status_dashboard(*profile, cx);
                     }
-                    Err(error) => {
-                        cx.remove_global::<StatusExitSignal>();
-                        Err(error)
-                    }
-                }
+                    #[cfg(not(target_os = "linux"))]
+                    PreparedStatusProcess::Reload(signal) => commit_app_reload(signal)?,
+                    PreparedStatusProcess::Install(update) => update.start_update_worker()?,
+                };
+                cx.set_global(StatusExitSignal::Committed { _signal: signal });
+                cx.quit();
+                Ok(())
             });
             if let Err(error) = committed {
                 log::warn!("{failure_title}: {error:#}");

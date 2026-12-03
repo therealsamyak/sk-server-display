@@ -1,7 +1,5 @@
 //! Relaunch the dashboard with its original arguments after shutdown.
 
-#[cfg(target_os = "linux")]
-use std::os::unix::process::CommandExt as _;
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -69,36 +67,18 @@ fn send_reload_profile(profile: &ReloadProfile) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A reload whose profile passed startup validation.
-pub(crate) struct PreparedAppReload {
-    #[cfg(target_os = "linux")]
-    command: Command,
-    #[cfg(not(target_os = "linux"))]
-    signal: ChildStdin,
-}
-
-impl PreparedAppReload {
-    /// Restart the dashboard, or return a signal to hold through shutdown.
-    pub(crate) fn commit_app_reload(mut self) -> anyhow::Result<ChildStdin> {
-        #[cfg(target_os = "linux")]
-        {
-            // Keep a supervising service's main PID alive across the reload.
-            Err(self.command.exec()).context("Could not restart the status display.")
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.signal
-                .write_all(&[RELOAD_COMMIT])
-                .context("The replacement process stopped before reload.")?;
-            Ok(self.signal)
-        }
-    }
+/// Commit the reload before holding the signal open until app shutdown.
+pub(crate) fn commit_app_reload(mut signal: ChildStdin) -> anyhow::Result<ChildStdin> {
+    signal
+        .write_all(&[RELOAD_COMMIT])
+        .context("The replacement process stopped before reload.")?;
+    Ok(signal)
 }
 
 /// Start a dashboard process and wait until it has loaded its profile.
-pub(crate) fn start_app_reload() -> anyhow::Result<PreparedAppReload> {
+pub(crate) fn start_app_reload() -> anyhow::Result<ChildStdin> {
     let executable = env::current_exe().context("Could not locate the status display.")?;
-    let mut child = Command::new(&executable)
+    let mut child = Command::new(executable)
         .arg(RELOAD_ARG)
         .args(status_launch_args())
         .env_remove(UPDATE_ERROR)
@@ -117,7 +97,7 @@ pub(crate) fn start_app_reload() -> anyhow::Result<PreparedAppReload> {
             .take()
             .context("Could not open the reload profile response.")?;
         wait_for_reload_profile(output)?;
-        Ok::<_, anyhow::Error>(signal)
+        Ok(signal)
     })();
     if result.is_err() {
         if let Err(error) = child.kill() {
@@ -127,26 +107,7 @@ pub(crate) fn start_app_reload() -> anyhow::Result<PreparedAppReload> {
             log::debug!("could not collect the replacement process: {error}");
         }
     }
-    let signal = result?;
-    #[cfg(target_os = "linux")]
-    {
-        drop(signal);
-        let status = child
-            .wait()
-            .context("Could not collect the profile check.")?;
-        anyhow::ensure!(
-            status.success(),
-            "The reload profile check did not exit successfully."
-        );
-        let mut command = Command::new(executable);
-        command
-            .args(status_launch_args())
-            .env_remove(UPDATE_ERROR)
-            .env_remove(CLEANUP_DIR);
-        Ok(PreparedAppReload { command })
-    }
-    #[cfg(not(target_os = "linux"))]
-    Ok(PreparedAppReload { signal })
+    result
 }
 
 fn wait_for_reload_profile(output: ChildStdout) -> anyhow::Result<()> {
