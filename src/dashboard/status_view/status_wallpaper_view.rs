@@ -470,7 +470,13 @@ impl StatusView {
                 let result = self.carousel.update(cx, |carousel, _| {
                     let mut next = carousel.state.clone();
                     next.presence = settings.clone();
-                    carousel.update_status_playback(next)
+                    let result = carousel.update_status_playback(next);
+                    // Turning detection off applies even if the save fails.
+                    // Keep it in memory, so the next successful save writes it.
+                    if result.is_err() && !settings.enabled {
+                        carousel.state.presence = settings.clone();
+                    }
+                    result
                 });
                 // Turning detection off stops the camera even if the save
                 // fails. The picker still shows the save error.
