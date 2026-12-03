@@ -88,6 +88,13 @@ impl StatusDisplayApp {
         (settings, self.carousel.read(cx).state_path.clone())
     }
 
+    /// Camera detection settings in memory, including a choice that a failed
+    /// save did not write.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn status_presence_settings(&self, cx: &App) -> crate::platform::PresenceSettings {
+        self.carousel.read(cx).state.presence.clone()
+    }
+
     /// Whether the new dashboard opened a window.
     #[cfg(target_os = "linux")]
     pub(crate) fn has_status_window(&self) -> bool {
