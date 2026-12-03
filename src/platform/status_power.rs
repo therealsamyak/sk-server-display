@@ -230,6 +230,16 @@ impl StatusPower {
         }
     }
 
+    /// Whether the idle hold keeps the computer awake: `Some(true)` when
+    /// active, `Some(false)` when it failed, `None` while it starts or is off.
+    pub(crate) fn system_hold_ready(&self) -> Option<bool> {
+        match self.state {
+            IdlePowerState::Active => Some(true),
+            IdlePowerState::Failed => Some(false),
+            _ => None,
+        }
+    }
+
     /// Returns the stay awake status for the toolbar.
     pub(crate) fn idle_power_state(&self) -> IdlePowerState {
         if self.keep_awake {

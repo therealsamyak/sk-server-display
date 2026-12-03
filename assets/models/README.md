@@ -15,4 +15,4 @@ The app embeds one model for camera sleep. Detection runs on the CPU of this dev
 | Changes | None. The file is the unmodified release asset. |
 | SHA-256 | `c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d` |
 
-The YOLOX repository has no `NOTICE` file. While camera detection is on, the **Sleep** tab credits YOLOX-Nano and links to the upstream license at that commit. `LICENSE-YOLOX` is a copy of the repository license at commit `6ddff4824372906469a7fae2dc3206c7aa4bbaee`.
+The YOLOX repository has no `NOTICE` file. Each GitHub release includes `LICENSE-YOLOX` next to the executables, because every executable embeds the model. While camera detection is on, the **Sleep** tab credits YOLOX-Nano and links to the upstream license at that commit. `LICENSE-YOLOX` is a copy of the repository license at commit `6ddff4824372906469a7fae2dc3206c7aa4bbaee`.

@@ -183,6 +183,11 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Add the bundled model license
+        # Each executable embeds the YOLOX-Nano model. Apache-2.0 requires a
+        # copy of its license with the release.
+        run: cp assets/models/LICENSE-YOLOX release-assets/LICENSE-YOLOX
+
       - name: Verify release assets
         shell: bash
         run: |
@@ -190,8 +195,8 @@ jobs:
           shopt -s nullglob
           hashes=(release-assets/*.sha256)
           assets=(release-assets/*)
-          if (( ${#hashes[@]} != 5 || ${#assets[@]} != 10 )); then
-            echo "Expected five executables and five SHA-256 files." >&2
+          if (( ${#hashes[@]} != 5 || ${#assets[@]} != 11 )); then
+            echo "Expected five executables, five SHA-256 files, and LICENSE-YOLOX." >&2
             exit 1
           fi
           for checksum in "${hashes[@]}"; do

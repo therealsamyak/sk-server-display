@@ -156,6 +156,8 @@ pub(crate) fn list_presence_cameras() -> Result<Vec<PresenceCameraChoice>, Prese
     if let Ok(names) = std::env::var("STATUS_DISPLAY_CAMERA_FIXTURE") {
         return Ok(fixture_presence_cameras(&names));
     }
+    #[cfg(target_os = "windows")]
+    let _com = PresenceComGuard::new_presence_com_guard();
     let cameras = nokhwa::query(presence_camera_backend()?)
         .map_err(|error| classify_camera_error(&error, "could not list cameras"))?;
     Ok(cameras.iter().filter_map(presence_camera_choice).collect())
@@ -311,6 +313,8 @@ pub(super) fn run_presence_camera(
     camera: Option<String>,
     preview: &PresencePreview,
 ) {
+    #[cfg(target_os = "windows")]
+    let _com = PresenceComGuard::new_presence_com_guard();
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
         // Load the detector first, so a detector failure never turns on the camera.
@@ -409,8 +413,13 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
     // end, so the first listed format can fail. The highest rate always opens.
     let any_format =
         RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
-    let mut camera = Camera::with_backend(choice.index, any_format, backend)
+    let mut camera = Camera::with_backend(choice.index.clone(), any_format, backend)
         .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
+    // The camera opens by index. If the chosen camera disconnected after the
+    // list, another camera can have its index. Never watch another camera.
+    if !opened_presence_camera_matches(camera.info(), &choice) {
+        return Err(PresenceFailure::CameraMissing);
+    }
     let opened = camera.camera_format();
     let listed = camera.compatible_camera_formats().unwrap_or_else(|error| {
         log::warn!("could not list camera formats: {error}");
@@ -438,6 +447,57 @@ fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String),
         camera.camera_format()
     );
     Ok((PresenceCamera { camera }, choice.name))
+}
+
+/// True when the opened camera is the camera that the list chose.
+fn opened_presence_camera_matches(opened: &CameraInfo, choice: &PresenceCameraChoice) -> bool {
+    presence_camera_choice(opened).is_some_and(|opened| opened.id == choice.id)
+}
+
+/// Initializes COM on this thread for Media Foundation, and releases it on drop.
+///
+/// nokhwa initializes COM only on the first thread that uses the camera
+/// backend. The camera list and the camera worker run on other threads, so
+/// each one initializes COM here, in the same mode as nokhwa.
+#[cfg(target_os = "windows")]
+struct PresenceComGuard {
+    initialized: bool,
+    /// COM state belongs to one thread.
+    _thread: std::marker::PhantomData<*const ()>,
+}
+
+#[cfg(target_os = "windows")]
+impl PresenceComGuard {
+    #[expect(
+        unsafe_code,
+        reason = "Media Foundation needs COM on each camera thread"
+    )]
+    fn new_presence_com_guard() -> Self {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+        };
+        // SAFETY: no reserved pointer. Drop balances a successful call on this thread.
+        let result =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if let Err(error) = result.ok() {
+            log::debug!("camera thread keeps its COM mode: {error}");
+        }
+        Self {
+            initialized: result.is_ok(),
+            _thread: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for PresenceComGuard {
+    #[expect(unsafe_code, reason = "balances CoInitializeEx on this thread")]
+    fn drop(&mut self) {
+        if self.initialized {
+            // SAFETY: this thread initialized COM in `new_presence_com_guard`.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
 }
 
 /// Common camera sizes to try on macOS, where nokhwa lists formats wrongly.
@@ -712,6 +772,16 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn opened_camera_must_be_the_chosen_camera() {
+        let chosen = CameraInfo::new("Camera", "test", "camera-a", CameraIndex::Index(99));
+        let choice = presence_camera_choice(&chosen).unwrap();
+        assert!(opened_presence_camera_matches(&chosen, &choice));
+        // Another camera took the index after the chosen one disconnected.
+        let other = CameraInfo::new("Camera", "test", "camera-b", CameraIndex::Index(98));
+        assert!(!opened_presence_camera_matches(&other, &choice));
     }
 
     fn camera_choice(id: &str) -> PresenceCameraChoice {

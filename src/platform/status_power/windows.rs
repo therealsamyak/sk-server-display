@@ -19,7 +19,10 @@ use windows::{
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
             },
-            WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND},
+            WindowsAndMessaging::{
+                HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+                WM_SYSCOMMAND,
+            },
         },
     },
     core::{Owned, PWSTR},
@@ -214,19 +217,26 @@ impl Drop for IdlePowerRequests {
 pub(super) fn set_display_power(on: bool) -> Result<()> {
     const MONITOR_ON: isize = -1;
     const MONITOR_OFF: isize = 2;
+    /// Longest wait for each window. Hung windows are skipped.
+    const MONITOR_POWER_TIMEOUT_MS: u32 = 2000;
     // Temporary unsafe for monitor power. The SC_MONITORPOWER system command
     // is the documented Win32 way to turn monitors off.
     // https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand
-    // SAFETY: the posted message has no pointer arguments.
-    unsafe {
-        PostMessageW(
-            Some(HWND_BROADCAST),
+    // Send, not post: the call returns after the windows handle the command,
+    // so a later wake cannot run before a queued sleep.
+    // SAFETY: the message has no pointer arguments, and no result pointer is passed.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
             WM_SYSCOMMAND,
             WPARAM(SC_MONITORPOWER as usize),
             LPARAM(if on { MONITOR_ON } else { MONITOR_OFF }),
+            SMTO_ABORTIFHUNG,
+            MONITOR_POWER_TIMEOUT_MS,
+            None,
         )
-    }
-    .context("could not post the monitor power command")?;
+    };
+    ensure!(sent.0 != 0, "could not send the monitor power command");
     if on {
         // Windows 8 and later ignore MONITOR_ON. A zero mouse move is user
         // input, which turns the monitors back on without moving the pointer.
