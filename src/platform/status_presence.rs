@@ -87,6 +87,8 @@ impl PresenceSettings {
     }
 }
 
+/// Start of the error shown when the display does not wake.
+const WAKE_ERROR_PREFIX: &str = "Could not wake the display: ";
 /// Shown when the computer cannot be kept awake while the display sleeps.
 const DISPLAY_HOLD_FAILED_TEXT: &str =
     "Sleep needs the computer to stay awake, and the system did not allow it.";
@@ -770,7 +772,7 @@ impl StatusPresence {
     ) {
         if let Err(error) = result {
             let text = if on {
-                format!("Could not wake the display: {error:#}.")
+                format!("{WAKE_ERROR_PREFIX}{error:#}.")
             } else {
                 format!("Could not sleep the display: {error:#}.")
             };
@@ -794,6 +796,14 @@ impl StatusPresence {
             }
         } else if on {
             self.wake_owed = false;
+            // The display is on again. Remove an earlier wake error.
+            if self
+                .display_error
+                .as_deref()
+                .is_some_and(|error| error.starts_with(WAKE_ERROR_PREFIX))
+            {
+                self.display_error = None;
+            }
         }
         if let Some(next) = self.display_power.finish_display_power(on) {
             self.start_display_power(next, cx);

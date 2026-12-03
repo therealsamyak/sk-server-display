@@ -251,19 +251,20 @@ fn ensure_one_x11_monitor() -> Result<()> {
     }
 }
 
-/// Counts outputs that show an image in `xrandr --query`: connected outputs
-/// with a position, such as `HDMI-1 connected 1920x1080+0+0`.
+/// Counts outputs that show an image in `xrandr --query`: outputs with a
+/// position, such as `HDMI-1 connected 1920x1080+0+0`. The connection state
+/// can be `connected`, `unknown connection`, or `disconnected` while the
+/// output still shows an image, so only the position counts.
 fn x11_active_output_count(listing: &str) -> usize {
+    let geometry = |word: &str| {
+        word.starts_with(|first: char| first.is_ascii_digit())
+            && word.contains('x')
+            && word.contains('+')
+    };
     listing
         .lines()
-        .filter(|line| !line.starts_with(char::is_whitespace))
-        .filter(|line| {
-            let mut words = line.split_whitespace().skip(1);
-            words.next() == Some("connected")
-                && words
-                    .take(2)
-                    .any(|word| word.contains('x') && word.contains('+'))
-        })
+        .filter(|line| !line.starts_with(char::is_whitespace) && !line.starts_with("Screen "))
+        .filter(|line| line.split_whitespace().skip(1).take(4).any(geometry))
         .count()
 }
 
@@ -309,6 +310,11 @@ mod tests {
             "{header}eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\nHDMI-1 connected (normal left inverted right x axis y axis)\n"
         );
         assert_eq!(x11_active_output_count(&one), 1);
+        // Hardware that cannot detect the connection still shows an image.
+        let unknown = format!(
+            "{header}eDP-1 connected primary 1920x1080+0+0 (normal)\nVGA-1 unknown connection 1920x1080+0+0 (normal)\n"
+        );
+        assert_eq!(x11_active_output_count(&unknown), 2);
         assert_eq!(x11_active_output_count("garbage"), 0);
     }
 
