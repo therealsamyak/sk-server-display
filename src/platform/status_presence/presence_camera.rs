@@ -215,7 +215,8 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
 /// Linux lists each video node. A webcam can have more than one node, such as
 /// a metadata node. Keep only the first node of each device. The ID is the
 /// `/dev/v4l/by-id` link, which stays the same when device numbers change.
-/// Without that link, the ID is the camera's sysfs device path and name.
+/// Without that link, or for a camera with no serial number, the ID is the
+/// camera's sysfs device path and name.
 /// The device path names the bus port, so another camera that later gets the
 /// same `/dev/videoN` node has another ID, even when it is the same model.
 #[cfg(target_os = "linux")]
@@ -237,13 +238,15 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
             .find(|link| fs::canonicalize(link).is_ok_and(|target| target == node))
     });
     let name = info.human_name();
-    let id = match stable_link {
+    let device = fs::canonicalize(format!("/sys/class/video4linux/video{number}/device")).ok();
+    // udev builds the by-id link from the vendor and model when a camera has
+    // no serial number, so two such cameras can share one link.
+    let has_serial = device.as_ref().is_some_and(|device| {
+        fs::read_to_string(device.join("../serial")).is_ok_and(|serial| !serial.trim().is_empty())
+    });
+    let id = match stable_link.filter(|_| has_serial) {
         Some(link) => link.to_string_lossy().into_owned(),
-        None => {
-            let device = fs::canonicalize(format!("/sys/class/video4linux/video{number}/device"))
-                .unwrap_or(node);
-            format!("{}#{name}", device.to_string_lossy())
-        }
+        None => format!("{}#{name}", device.unwrap_or(node).to_string_lossy()),
     };
     Some(PresenceCameraChoice {
         id,
@@ -336,8 +339,16 @@ pub(super) fn run_presence_camera(
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
         }
-        let (mut camera, name) =
-            open_presence_camera(camera.as_deref()).map_err(WorkerExit::Failed)?;
+        let choice = select_presence_camera(
+            list_presence_cameras().map_err(WorkerExit::Failed)?,
+            camera.as_deref(),
+        )
+        .map_err(WorkerExit::Failed)?;
+        // Detection can also stop while the camera list loads.
+        if presence_stopped(&stop) {
+            return Err(WorkerExit::Stopped);
+        }
+        let (mut camera, name) = open_presence_camera(choice).map_err(WorkerExit::Failed)?;
         if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
             return Err(WorkerExit::Stopped);
         }
@@ -434,9 +445,10 @@ impl PresenceFrameSource for PresenceCamera {
     }
 }
 
-fn open_presence_camera(saved: Option<&str>) -> Result<(PresenceCamera, String), PresenceFailure> {
+fn open_presence_camera(
+    choice: PresenceCameraChoice,
+) -> Result<(PresenceCamera, String), PresenceFailure> {
     let backend = presence_camera_backend()?;
-    let choice = select_presence_camera(list_presence_cameras()?, saved)?;
     #[cfg(debug_assertions)]
     if choice.id.starts_with("fixture-camera-") {
         return Err(PresenceFailure::CameraError(

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use gpui::{ActivityGuard, App};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
@@ -115,6 +115,29 @@ pub(super) fn set_display_power(on: bool) -> Result<()> {
     if on {
         run_display_power_command("/usr/bin/caffeinate", &["-u", "-t", "1"])
     } else {
-        run_display_power_command("/usr/bin/pmset", &["displaysleepnow"])
+        // GPUI lists active displays, which hide hardware mirrors. `pmset`
+        // sleeps every display, so count online displays first.
+        match online_display_count() {
+            Some(1) => run_display_power_command("/usr/bin/pmset", &["displaysleepnow"]),
+            Some(count) => bail!("sleep needs one display, and {count} are connected"),
+            None => bail!("could not count the connected displays"),
+        }
     }
+}
+
+/// Number of connected displays, including hardware mirrors and sleeping displays.
+#[expect(unsafe_code, reason = "GPUI has no online display count")]
+fn online_display_count() -> Option<u32> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGGetOnlineDisplayList(
+            max_displays: u32,
+            online_displays: *mut u32,
+            display_count: *mut u32,
+        ) -> i32;
+    }
+    let mut count = 0;
+    // SAFETY: a null list asks only for the count, which goes to a valid u32.
+    let error = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &raw mut count) };
+    (error == 0).then_some(count)
 }
