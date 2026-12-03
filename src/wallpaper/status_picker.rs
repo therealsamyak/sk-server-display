@@ -49,6 +49,8 @@ const INTERVAL_FIELDS: [(&str, u32); 3] = [
 
 /// User actions that affect the status display or saved slideshow settings.
 pub enum StatusPickerEvent {
+    /// Open the wallpaper file chooser.
+    Browse,
     /// Show a style and its wallpaper in full-screen preview.
     Preview {
         wallpaper: WallpaperId,
@@ -163,13 +165,11 @@ impl StatusPicker {
             save_error: None,
         };
         picker.reset_interval(window, cx);
-        picker.load_thumbnails(window, cx);
-        cx.on_release_in(window, |picker, window, _| {
+        picker.load_thumbnails(cx);
+        cx.on_release(|picker, cx| {
             for thumbnail in picker.thumbnails.values() {
-                if let WallpaperThumbnail::Ready(image) = thumbnail
-                    && let Err(error) = window.drop_image(image.clone())
-                {
-                    log::debug!("cannot release style thumbnail: {error:#}");
+                if let WallpaperThumbnail::Ready(image) = thumbnail {
+                    cx.drop_image(image.clone(), None);
                 }
             }
         })
@@ -188,7 +188,7 @@ impl StatusPicker {
         cx.notify();
     }
 
-    fn load_thumbnails(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_thumbnails(&self, cx: &mut Context<Self>) {
         let wallpapers: Vec<_> = self
             .imports
             .iter()
@@ -199,14 +199,14 @@ impl StatusPicker {
                     .map(|(&preset, path)| (WallpaperId::Preset(preset), path.clone()))
             }))
             .collect();
-        cx.spawn_in(window, async move |picker, window| {
+        cx.spawn(async move |picker, cx| {
             for (style, path) in wallpapers {
-                let thumbnail = window
+                let thumbnail = cx
                     .background_spawn(
                         async move { load_status_wallpaper(&path, Size::new(352, 198)) },
                     )
                     .await;
-                let updated = picker.update_in(window, |picker, _, cx| {
+                let updated = picker.update(cx, |picker, cx| {
                     let thumbnail = match thumbnail {
                         Ok(image) => WallpaperThumbnail::Ready(image),
                         Err(error) => {
