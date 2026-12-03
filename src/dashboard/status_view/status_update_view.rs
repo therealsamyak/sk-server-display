@@ -225,7 +225,7 @@ impl StatusView {
             {
                 return;
             }
-            let committed = cx.update(|cx| {
+            let committed: anyhow::Result<()> = cx.update(|cx| {
                 cx.remove_global::<StatusExitSignal>();
                 let signal = match process? {
                     #[cfg(target_os = "linux")]
