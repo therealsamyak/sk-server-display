@@ -1,5 +1,5 @@
-//! Camera sleep: keep the display on while a person is in view,
-//! sleep it after a set time with no person, and wake it when a person returns.
+//! Camera sleep: sleep the display after a set time with no person in view,
+//! and wake it when a person returns. The operating system lock still applies.
 //!
 //! Frames stay in memory on this device. The bundled detector checks each
 //! frame once, and the worker drops it. Nothing is saved or uploaded.
