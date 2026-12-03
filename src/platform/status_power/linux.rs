@@ -209,6 +209,11 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
     let x11 = std::env::var_os("DISPLAY").is_some();
     match linux_display_power(&desktop, wayland, x11) {
         Some(LinuxDisplayPower::KdeWayland) => {
+            // KWin shows a mirrored pair as one Wayland output, and DPMS
+            // turns off both monitors. Count the enabled outputs first.
+            if !on {
+                ensure_one_kde_output()?;
+            }
             run_display_power_command("kscreen-doctor", &["--dpms", if on { "on" } else { "off" }])
         }
         Some(LinuxDisplayPower::Gnome) => {
@@ -228,6 +233,39 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
         }
         None => bail!("display sleep is not supported on this desktop"),
     }
+}
+
+/// Fails unless KDE has exactly one connected, enabled output.
+fn ensure_one_kde_output() -> Result<()> {
+    let output = std::process::Command::new("kscreen-doctor")
+        .arg("--json")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .context("could not count displays with kscreen-doctor")?;
+    if !output.status.success() {
+        bail!("kscreen-doctor failed with {}", output.status);
+    }
+    match kde_enabled_output_count(&output.stdout) {
+        Some(1) => Ok(()),
+        Some(count) => bail!("sleep needs one display, and {count} are active"),
+        None => bail!("kscreen-doctor did not report the displays"),
+    }
+}
+
+/// Counts connected, enabled outputs in `kscreen-doctor --json`.
+fn kde_enabled_output_count(json: &[u8]) -> Option<usize> {
+    let config: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let outputs = config.get("outputs")?.as_array()?;
+    Some(
+        outputs
+            .iter()
+            .filter(|output| {
+                output.get("connected").and_then(serde_json::Value::as_bool) == Some(true)
+                    && output.get("enabled").and_then(serde_json::Value::as_bool) == Some(true)
+            })
+            .count(),
+    )
 }
 
 /// Fails unless the X11 session has exactly one active output.
@@ -295,7 +333,25 @@ async fn set_mutter_power_save(on: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxDisplayPower, linux_display_power, x11_active_output_count};
+    use super::{
+        LinuxDisplayPower, kde_enabled_output_count, linux_display_power, x11_active_output_count,
+    };
+
+    #[test]
+    fn kde_counts_enabled_outputs_including_mirrors() {
+        let mirrored = br#"{"outputs": [
+            {"name": "eDP-1", "connected": true, "enabled": true, "replicationSource": 0},
+            {"name": "HDMI-A-1", "connected": true, "enabled": true, "replicationSource": 1},
+            {"name": "DP-1", "connected": false, "enabled": false}
+        ]}"#;
+        assert_eq!(kde_enabled_output_count(mirrored), Some(2));
+        let one = br#"{"outputs": [
+            {"name": "eDP-1", "connected": true, "enabled": true},
+            {"name": "HDMI-A-1", "connected": true, "enabled": false}
+        ]}"#;
+        assert_eq!(kde_enabled_output_count(one), Some(1));
+        assert_eq!(kde_enabled_output_count(b"not json"), None);
+    }
 
     #[test]
     fn x11_counts_active_outputs_including_clones() {

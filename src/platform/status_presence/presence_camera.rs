@@ -227,7 +227,7 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
         return None;
     };
     let node_index = fs::read_to_string(format!("/sys/class/video4linux/video{number}/index")).ok();
-    if !v4l_primary_node(node_index.as_deref()) {
+    if !v4l_primary_node(node_index.as_deref()) || !v4l_capture_node(*number) {
         return None;
     }
     let node = PathBuf::from(format!("/dev/video{number}"));
@@ -255,6 +255,24 @@ fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     })
 }
 
+/// False for a node that cannot capture video, such as an idle loopback
+/// output device. A node that does not open stays in the list, so the camera
+/// error, such as missing permission, shows when the camera opens.
+#[cfg(target_os = "linux")]
+fn v4l_capture_node(number: u32) -> bool {
+    use v4l::capability::Flags;
+
+    let Ok(number) = usize::try_from(number) else {
+        return true;
+    };
+    match v4l::Device::new(number).and_then(|device| device.query_caps()) {
+        Ok(caps) => caps
+            .capabilities
+            .intersects(Flags::VIDEO_CAPTURE | Flags::VIDEO_CAPTURE_MPLANE),
+        Err(_) => true,
+    }
+}
+
 /// True for the first video node of a Linux device, or when sysfs has no index.
 #[cfg(target_os = "linux")]
 fn v4l_primary_node(sysfs_index: Option<&str>) -> bool {
@@ -272,6 +290,12 @@ enum WorkerExit {
     /// The controller dropped its channels.
     Stopped,
     Failed(PresenceFailure),
+}
+
+impl From<PresenceFailure> for WorkerExit {
+    fn from(failure: PresenceFailure) -> Self {
+        Self::Failed(failure)
+    }
 }
 
 /// Returns true after the controller drops the stop sender.
@@ -348,7 +372,7 @@ pub(super) fn run_presence_camera(
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
         }
-        let (mut camera, name) = open_presence_camera(choice).map_err(WorkerExit::Failed)?;
+        let (mut camera, name) = open_presence_camera(choice, &stop)?;
         if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
             return Err(WorkerExit::Stopped);
         }
@@ -445,15 +469,17 @@ impl PresenceFrameSource for PresenceCamera {
     }
 }
 
+/// Opens the chosen camera. Stops before the stream starts when detection stopped.
 fn open_presence_camera(
     choice: PresenceCameraChoice,
-) -> Result<(PresenceCamera, String), PresenceFailure> {
+    stop: &Receiver<()>,
+) -> Result<(PresenceCamera, String), WorkerExit> {
     let backend = presence_camera_backend()?;
     #[cfg(debug_assertions)]
     if choice.id.starts_with("fixture-camera-") {
-        return Err(PresenceFailure::CameraError(
+        return Err(WorkerExit::Failed(PresenceFailure::CameraError(
             "fixture cameras do not open".into(),
-        ));
+        )));
     }
     // macOS lists both ends of each frame rate range but opens only the top
     // end, so the first listed format can fail. The highest rate always opens.
@@ -464,7 +490,7 @@ fn open_presence_camera(
     // The camera opens by index. If the chosen camera disconnected after the
     // list, another camera can have its index. Never watch another camera.
     if !opened_presence_camera_matches(camera.info(), &choice) {
-        return Err(PresenceFailure::CameraMissing);
+        return Err(PresenceFailure::CameraMissing.into());
     }
     let opened = camera.camera_format();
     let listed = camera.compatible_camera_formats().unwrap_or_else(|error| {
@@ -483,6 +509,9 @@ fn open_presence_camera(
             Ok(_) => break,
             Err(error) => log::debug!("camera format {format} refused: {error}"),
         }
+    }
+    if presence_stopped(stop) {
+        return Err(WorkerExit::Stopped);
     }
     camera
         .open_stream()
