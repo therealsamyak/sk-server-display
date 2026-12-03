@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow};
 use gpui::{ActivityGuard, App};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
@@ -11,8 +11,8 @@ use objc2_io_kit::{
 };
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IdleRequest, format_battery_status,
-    run_display_power_command,
+    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, DisplaySleepRefused, IdleRequest,
+    format_battery_status, run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -117,11 +117,12 @@ pub(super) fn set_display_power(on: bool) -> Result<()> {
     } else {
         // GPUI lists active displays, which hide hardware mirrors. `pmset`
         // sleeps every display, so count online displays first.
-        match online_display_count() {
-            Some(1) => run_display_power_command("/usr/bin/pmset", &["displaysleepnow"]),
-            Some(count) => bail!("sleep needs one display, and {count} are connected"),
-            None => bail!("could not count the connected displays"),
-        }
+        let refusal = match online_display_count() {
+            Some(1) => return run_display_power_command("/usr/bin/pmset", &["displaysleepnow"]),
+            Some(count) => anyhow!("sleep needs one display, and {count} are connected"),
+            None => anyhow!("could not count the connected displays"),
+        };
+        Err(DisplaySleepRefused(refusal).into())
     }
 }
 
