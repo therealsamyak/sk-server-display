@@ -239,6 +239,14 @@ impl DisplayPowerQueue {
         Some(on)
     }
 
+    /// Settles a sleep refused before its command ran: the display stays on,
+    /// and a queued wake is dropped. Returns a wake to start only when an
+    /// earlier sleep can still keep the display dark.
+    fn refuse_display_sleep(&mut self, wake_owed: bool) -> Option<bool> {
+        self.desired = Some(true);
+        self.finish_display_power(!wake_owed)
+    }
+
     /// Marks the running command done. Returns the next command to start.
     fn finish_display_power(&mut self, finished: bool) -> Option<bool> {
         self.in_flight = None;
@@ -777,18 +785,20 @@ impl StatusPresence {
             && error.is::<DisplaySleepRefused>()
         {
             // The sleep command did not run, so the display is still on.
-            // Send no wake: wake input counts as user activity and restarts
-            // the screen lock timer.
+            // Send no wake, not even a queued one: wake input counts as user
+            // activity and restarts the screen lock timer.
             let text = format!("Could not sleep the display: {error:#}.");
             if self.display_error.as_ref() != Some(&text) {
                 log::info!("{text}");
             }
             self.wake_owed = wake_was_owed;
-            if wake_was_owed {
-                self.schedule_wake_retry(cx);
-            }
             self.cancel_display_sleep(text, cx);
-        } else if let Err(error) = result {
+            if let Some(next) = self.display_power.refuse_display_sleep(wake_was_owed) {
+                self.start_display_power(next, cx);
+            }
+            return;
+        }
+        if let Err(error) = result {
             let text = if on {
                 format!("{WAKE_ERROR_PREFIX}{error:#}.")
             } else {
@@ -978,6 +988,19 @@ mod tests {
         // A person returns while the sleep command still runs.
         assert_eq!(queue.request_display_power(true), None);
         assert_eq!(queue.finish_display_power(false), Some(true));
+        assert_eq!(queue.finish_display_power(true), None);
+    }
+
+    #[test]
+    fn refused_sleep_drops_a_queued_wake() {
+        let mut queue = DisplayPowerQueue::default();
+        assert_eq!(queue.request_display_power(false), Some(false));
+        // A person returns while the sleep checks run, and then the sleep is refused.
+        assert_eq!(queue.request_display_power(true), None);
+        assert_eq!(queue.refuse_display_sleep(false), None);
+        // An earlier sleep can still keep the display dark, so the wake runs.
+        assert_eq!(queue.request_display_power(false), Some(false));
+        assert_eq!(queue.refuse_display_sleep(true), Some(true));
         assert_eq!(queue.finish_display_power(true), None);
     }
 

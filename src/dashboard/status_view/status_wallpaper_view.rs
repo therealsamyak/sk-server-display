@@ -472,7 +472,9 @@ impl StatusView {
                     next.presence = settings.clone();
                     carousel.update_status_playback(next)
                 });
-                if result.is_ok() {
+                // Turning detection off stops the camera even if the save
+                // fails. The picker still shows the save error.
+                if result.is_ok() || !settings.enabled {
                     self.settings.presence.update(cx, |presence, cx| {
                         presence.apply_presence_settings(settings.clone(), cx)
                     });
