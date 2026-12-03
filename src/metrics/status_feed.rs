@@ -7,9 +7,7 @@ use std::{
 
 use crate::{
     metrics::status_config::StatusFeedSpec,
-    metrics::status_freshness::{
-        FeedFreshness, FreshnessPolicy, classify_feed_freshness, next_freshness_change,
-    },
+    metrics::status_freshness::{FeedFreshness, FreshnessPolicy, feed_freshness},
     metrics::status_model::{FeedData, HostMetrics},
 };
 
@@ -128,12 +126,12 @@ impl StatusFeed {
     /// Freshness of this feed now. `running_for` is the time since the
     /// display started, so a feed that never answers becomes offline.
     pub fn feed_freshness(&self, running_for: Duration) -> FeedFreshness {
-        classify_feed_freshness(&self.policy, self.last_success_age(), running_for)
+        feed_freshness(&self.policy, self.last_success_age(), running_for).0
     }
 
     /// Time until [`Self::feed_freshness`] changes without a new poll result.
     pub fn next_freshness_change(&self, running_for: Duration) -> Option<Duration> {
-        next_freshness_change(&self.policy, self.last_success_age(), running_for)
+        feed_freshness(&self.policy, self.last_success_age(), running_for).1
     }
 }
 

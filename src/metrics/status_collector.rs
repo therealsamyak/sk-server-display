@@ -5,7 +5,7 @@ use crate::{
     metrics::collectors::collector_kuma::KumaCollector,
     metrics::collectors::collector_local::LocalCollector,
     metrics::collectors::collector_scrutiny::ScrutinyCollector,
-    metrics::collectors::collector_tailscale::{TailnetHostCollector, TailscaleCollector},
+    metrics::collectors::collector_tailscale::{TailnetHostCollector, TailscaleStatusReader},
     metrics::status_model::{FeedData, HostPresence},
 };
 
@@ -17,7 +17,7 @@ pub enum StatusCollector {
     Local(LocalCollector),
     Kuma(KumaCollector),
     Scrutiny(ScrutinyCollector),
-    Tailscale(TailscaleCollector),
+    Tailscale(TailscaleStatusReader),
     TailnetHost(TailnetHostCollector),
 }
 
