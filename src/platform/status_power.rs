@@ -60,8 +60,8 @@ impl LocalBatteryStatus {
             loop {
                 let (next_reader, reading) = executor
                     .spawn(async move {
-                        let text = reader.read_battery_status().await;
-                        (reader, text)
+                        let reading = platform::read_battery_status(&mut reader).await;
+                        (reader, reading)
                     })
                     .await;
                 reader = next_reader;
@@ -101,24 +101,11 @@ impl LocalBatteryStatus {
     }
 }
 
+#[cfg(target_os = "linux")]
+type BatteryReader = Option<ashpd::zbus::Connection>;
+#[cfg(not(target_os = "linux"))]
 #[derive(Default)]
-struct BatteryReader {
-    #[cfg(target_os = "linux")]
-    system_bus: Option<ashpd::zbus::Connection>,
-}
-
-impl BatteryReader {
-    async fn read_battery_status(&mut self) -> Option<BatteryReading> {
-        #[cfg(target_os = "linux")]
-        {
-            platform::read_battery_status(&mut self.system_bus).await
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            platform::read_battery_status()
-        }
-    }
-}
+struct BatteryReader {}
 
 #[derive(Clone, Copy)]
 enum BatteryPowerState {
@@ -256,17 +243,13 @@ impl StatusPower {
     }
 
     fn apply_idle_request(&mut self, cx: &mut Context<Self>) {
+        let current_request = self.monitor.as_ref().map(|monitor| monitor.request);
         match idle_request(self.keep_awake, self.presence) {
             None => {
                 self.monitor = None;
                 self.state = IdlePowerState::Off;
             }
-            Some(request)
-                if self
-                    .monitor
-                    .as_ref()
-                    .is_none_or(|monitor| monitor.request != request) =>
-            {
+            Some(request) if current_request != Some(request) => {
                 self.monitor = None;
                 self.start_idle_inhibition(request, cx);
             }
@@ -275,88 +258,76 @@ impl StatusPower {
         cx.notify();
     }
 
-    fn inhibition_reason(&self) -> &'static str {
-        if self.keep_awake {
+    fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
+        let reason = if self.keep_awake {
             IDLE_INHIBITION_REASON
         } else {
             PRESENCE_INHIBITION_REASON
+        };
+        #[cfg(target_os = "linux")]
+        {
+            self.state = IdlePowerState::Pending;
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
-        self.state = IdlePowerState::Pending;
-        let monitor = platform::DisplayPowerMonitor::start(request, self.inhibition_reason(), cx);
+        let monitor = platform::DisplayPowerMonitor::start(request, reason, cx);
+        #[cfg(not(target_os = "linux"))]
+        let monitor = match monitor {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                log::warn!("idle inhibition unavailable: {error:#}");
+                self.state = IdlePowerState::Failed;
+                return;
+            }
+        };
         self.monitor = Some(IdleMonitor {
             request,
             _monitor: monitor,
         });
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
-        self.state =
-            match platform::DisplayPowerMonitor::start(request, self.inhibition_reason(), cx) {
-                Ok(monitor) => {
-                    self.monitor = Some(IdleMonitor {
-                        request,
-                        _monitor: monitor,
-                    });
-                    IdlePowerState::Active
-                }
-                Err(error) => {
-                    log::warn!("idle inhibition unavailable: {error:#}");
-                    IdlePowerState::Failed
-                }
-            };
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.state = IdlePowerState::Active;
+        }
     }
 }
 
-/// Window that sends the display power command. Only Windows uses it: the
-/// monitor command goes to the app's own status window.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct DisplayPowerWindow {
-    #[cfg(target_os = "windows")]
-    hwnd: Option<isize>,
-}
+/// Window that sends the Windows monitor command.
+#[cfg(target_os = "windows")]
+pub(crate) struct DisplayPowerWindow(Option<isize>);
+
+/// Empty command argument on platforms that control power outside the window.
+#[cfg(not(target_os = "windows"))]
+pub(crate) struct DisplayPowerWindow;
 
 /// Finds the window for the display power command.
+#[cfg(target_os = "windows")]
 pub(crate) fn display_power_window(cx: &mut gpui::App) -> DisplayPowerWindow {
-    #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let hwnd = cx.windows().into_iter().find_map(|handle| {
-            handle
-                .update(cx, |_, window, _| {
-                    // GPUI's own `Window::window_handle` returns its window ID.
-                    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-                        Ok(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
-                        _ => None,
-                    }
-                })
-                .ok()
-                .flatten()
-        });
-        DisplayPowerWindow { hwnd }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = cx;
-        DisplayPowerWindow::default()
-    }
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    DisplayPowerWindow(cx.windows().into_iter().find_map(|handle| {
+        handle
+            .update(cx, |_, window, _| {
+                // GPUI's own `Window::window_handle` returns its window ID.
+                match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+                    RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                    _ => None,
+                }
+            })
+            .ok()
+            .flatten()
+    }))
+}
+
+/// Returns the unused window argument for the display power command.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn display_power_window(_: &mut gpui::App) -> DisplayPowerWindow {
+    DisplayPowerWindow
 }
 
 /// Why the display must stay on now, if the power state does not allow
 /// display sleep. Only Windows limits it, on battery with Modern Standby.
+#[cfg(target_os = "windows")]
+pub(crate) use platform::display_sleep_power_limit;
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn display_sleep_power_limit() -> Option<String> {
-    #[cfg(target_os = "windows")]
-    {
-        platform::display_sleep_power_limit()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+    None
 }
 
 /// Display sleep refused before the power command ran, such as when more
@@ -376,30 +347,21 @@ impl std::error::Error for DisplaySleepRefused {}
 ///
 /// The computer stays awake. Run it on the background executor: it can wait
 /// for a desktop service, a helper program, or the status window.
-pub(crate) async fn set_status_display_power(
-    on: bool,
-    window: DisplayPowerWindow,
-) -> anyhow::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = window;
-        platform::set_display_power(on).await
-    }
-    #[cfg(target_os = "windows")]
-    {
-        platform::set_display_power(on, window)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        platform::set_display_power(on)
-    }
+pub(crate) use platform::set_display_power as set_status_display_power;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        count == 1,
+        "sleep needs one display, and {count} are active"
+    );
+    Ok(())
 }
 
 /// Runs a display power helper program and waits up to ten seconds for it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    use anyhow::{Context as _, bail};
+    use anyhow::{Context as _, bail, ensure};
     use std::process::{Command, Stdio};
 
     const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -416,9 +378,7 @@ fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()>
             .try_wait()
             .with_context(|| format!("could not wait for {program}"))?
         {
-            if !status.success() {
-                bail!("{program} failed with {status}");
-            }
+            ensure!(status.success(), "{program} failed with {status}");
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {

@@ -27,7 +27,8 @@ use windows::{
 };
 
 use super::{
-    BatteryReading, DisplayPowerWindow, DisplaySleepRefused, IdleRequest, format_windows_battery,
+    BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused, IdleRequest,
+    ensure_one_active_display, format_windows_battery,
 };
 use crate::platform::display_windows::active_display_target_count;
 
@@ -48,28 +49,24 @@ impl DisplayPowerMonitor {
         let requests = Rc::new(RefCell::new(Some(IdlePowerRequests::acquire(
             kinds, reason,
         )?)));
-        let sleep = cx.on_system_sleep({
-            let requests = Rc::downgrade(&requests);
-            move |_| {
-                if let Some(requests) = requests.upgrade() {
-                    requests.replace(None);
-                }
+        let sleep_requests = Rc::downgrade(&requests);
+        let wake_requests = sleep_requests.clone();
+        let sleep = cx.on_system_sleep(move |_| {
+            if let Some(requests) = sleep_requests.upgrade() {
+                requests.replace(None);
             }
         });
-        let wake = cx.on_system_wake({
-            let requests = Rc::downgrade(&requests);
-            move |_| {
-                let Some(requests) = requests.upgrade() else {
-                    return;
-                };
-                // Windows cancels active requests on user-initiated sleep.
-                requests.replace(None);
-                match IdlePowerRequests::acquire(kinds, reason) {
-                    Ok(active) => {
-                        requests.replace(Some(active));
-                    }
-                    Err(error) => log::warn!("could not renew idle inhibition: {error:#}"),
+        let wake = cx.on_system_wake(move |_| {
+            let Some(requests) = wake_requests.upgrade() else {
+                return;
+            };
+            // Windows cancels active requests on user-initiated sleep.
+            requests.replace(None);
+            match IdlePowerRequests::acquire(kinds, reason) {
+                Ok(active) => {
+                    requests.replace(Some(active));
                 }
+                Err(error) => log::warn!("could not renew idle inhibition: {error:#}"),
             }
         });
         Ok(Self {
@@ -93,37 +90,11 @@ fn read_system_power_status() -> windows::core::Result<SYSTEM_POWER_STATUS> {
     Ok(power)
 }
 
-#[expect(
-    unsafe_code,
-    reason = "SystemBatteryState supplies signed charge rate and time"
-)]
-fn read_system_battery_state() -> Option<SYSTEM_BATTERY_STATE> {
-    let mut battery = SYSTEM_BATTERY_STATE::default();
-    let size = u32::try_from(std::mem::size_of_val(&battery)).ok()?;
-    // Temporary unsafe for charge rate and time. Sysinfo uses this API for CPU power.
-    // https://github.com/GuillaumeGomez/sysinfo/blob/847a39249bdc82215f6a6e4f2ae5b1c7bdc969ac/src/windows/cpu.rs#L468-L479
-    // SAFETY: no input is required. The writable output buffer matches SystemBatteryState.
-    let status = unsafe {
-        CallNtPowerInformation(
-            SystemBatteryState,
-            None,
-            0,
-            Some((&raw mut battery).cast()),
-            size,
-        )
-    };
-    (status.is_ok() && battery.BatteryPresent).then_some(battery)
-}
-
 /// Formats Windows battery percentage and power state for the dashboard.
-pub(super) fn read_battery_status() -> Option<BatteryReading> {
-    let power = match read_system_power_status() {
-        Ok(power) => power,
-        Err(error) => {
-            log::debug!("could not read local battery status: {error}");
-            return None;
-        }
-    };
+pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<BatteryReading> {
+    let power = read_system_power_status()
+        .inspect_err(|error| log::debug!("could not read local battery status: {error}"))
+        .ok()?;
     let label = format_windows_battery(
         power.ACLineStatus,
         power.BatteryFlag,
@@ -131,7 +102,10 @@ pub(super) fn read_battery_status() -> Option<BatteryReading> {
     )?;
     let mut reading = BatteryReading::new(label);
     reading.on_battery = power.ACLineStatus == 0;
-    let battery = read_system_battery_state();
+    let mut battery = SYSTEM_BATTERY_STATE::default();
+    let battery = (query_power_information(PowerInformation::Battery(&mut battery))
+        && battery.BatteryPresent)
+        .then_some(battery);
     reading.net_watts = battery
         .filter(|battery| battery.Rate != BATTERY_UNKNOWN_RATE)
         .map(|battery| f64::from(battery.Rate.cast_signed()) / 1000.0);
@@ -215,40 +189,29 @@ impl Drop for IdlePowerRequests {
 /// Windows has no per-monitor power command here, so the caller uses it only
 /// when the dashboard has the only display.
 #[expect(unsafe_code, reason = "GPUI has no Windows monitor power command")]
-pub(super) fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<()> {
+pub(crate) async fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<()> {
     if on {
         return send_wake_input();
     }
     const MONITOR_OFF: isize = 2;
     // GPUI counts HMONITOR handles, and one handle can cover several cloned
     // monitors. The command turns off all of them, so count the targets.
-    let refusal = match active_display_target_count() {
-        Some(1) => None,
-        Some(count) => Some(anyhow!("sleep needs one display, and {count} are active")),
-        None => Some(anyhow!("could not count the active displays")),
-    };
-    if let Some(refusal) = refusal {
-        return Err(DisplaySleepRefused(refusal).into());
-    }
-    let Some(hwnd) = window.hwnd else {
-        return Err(
-            DisplaySleepRefused(anyhow!("no status window can send the monitor command")).into(),
-        );
-    };
+    let count = active_display_target_count()
+        .ok_or_else(|| DisplaySleepRefused(anyhow!("could not count the active displays")))?;
+    ensure_one_active_display(count).map_err(DisplaySleepRefused)?;
+    let hwnd = window.0.ok_or_else(|| {
+        DisplaySleepRefused(anyhow!("no status window can send the monitor command"))
+    })?;
     // Temporary unsafe for monitor power. The SC_MONITORPOWER system command
     // is the documented Win32 way to turn monitors off.
     // https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand
     // The app's own window handles the command with DefWindowProc. SendMessage
     // returns after that window handled it, so no sleep can arrive after a wake.
+    let hwnd = HWND(hwnd as *mut _);
+    let power_command = Some(WPARAM(SC_MONITORPOWER as usize));
+    let monitor_off = Some(LPARAM(MONITOR_OFF));
     // SAFETY: the message has no pointer arguments. A closed window makes the call return 0.
-    unsafe {
-        SendMessageW(
-            HWND(hwnd as *mut _),
-            WM_SYSCOMMAND,
-            Some(WPARAM(SC_MONITORPOWER as usize)),
-            Some(LPARAM(MONITOR_OFF)),
-        );
-    }
+    unsafe { SendMessageW(hwnd, WM_SYSCOMMAND, power_command, monitor_off) };
     Ok(())
 }
 
@@ -262,12 +225,8 @@ fn send_wake_input() -> Result<()> {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE,
-                time: 0,
-                dwExtraInfo: 0,
+                ..Default::default()
             },
         },
     };
@@ -283,31 +242,43 @@ fn send_wake_input() -> Result<()> {
 /// On a Modern Standby computer on battery, Windows ends the system-required
 /// request a few minutes after the sleep timeout. The computer could then go
 /// to standby with the display off, and camera wake would stop.
-pub(super) fn display_sleep_power_limit() -> Option<String> {
+pub(crate) fn display_sleep_power_limit() -> Option<String> {
     let on_battery = read_system_power_status().is_ok_and(|power| power.ACLineStatus == 0);
     (on_battery && modern_standby_present()).then(|| {
         "Sleep needs AC power on this computer. On battery, Windows can go to standby.".into()
     })
 }
 
-#[expect(
-    unsafe_code,
-    reason = "SystemPowerCapabilities reports Modern Standby support"
-)]
 fn modern_standby_present() -> bool {
     let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
-    let Ok(size) = u32::try_from(std::mem::size_of_val(&capabilities)) else {
+    query_power_information(PowerInformation::Capabilities(&mut capabilities)) && capabilities.AoAc
+}
+
+enum PowerInformation<'a> {
+    Battery(&'a mut SYSTEM_BATTERY_STATE),
+    Capabilities(&'a mut SYSTEM_POWER_CAPABILITIES),
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Win32 supplies battery estimates and Modern Standby support"
+)]
+fn query_power_information(information: PowerInformation<'_>) -> bool {
+    let (level, output, size) = match information {
+        PowerInformation::Battery(buffer) => (
+            SystemBatteryState,
+            std::ptr::from_mut(buffer).cast(),
+            size_of::<SYSTEM_BATTERY_STATE>(),
+        ),
+        PowerInformation::Capabilities(buffer) => (
+            SystemPowerCapabilities,
+            std::ptr::from_mut(buffer).cast(),
+            size_of::<SYSTEM_POWER_CAPABILITIES>(),
+        ),
+    };
+    let Ok(size) = u32::try_from(size) else {
         return false;
     };
-    // SAFETY: no input is required. The writable output buffer matches SystemPowerCapabilities.
-    let status = unsafe {
-        CallNtPowerInformation(
-            SystemPowerCapabilities,
-            None,
-            0,
-            Some((&raw mut capabilities).cast()),
-            size,
-        )
-    };
-    status.is_ok() && capabilities.AoAc
+    // SAFETY: these levels take no input. The match pairs each level with a writable buffer of its required type and size.
+    unsafe { CallNtPowerInformation(level, None, 0, Some(output), size) }.is_ok()
 }
