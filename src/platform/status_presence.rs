@@ -19,7 +19,10 @@ use gpui::{App, AppContext as _, Context, Entity, RenderImage, Subscription, Tas
 use image::{Frame, RgbImage};
 use serde::{Deserialize, Serialize};
 
-use super::status_power::{PresenceHold, StatusPower, set_status_display_power};
+use super::status_power::{
+    PresenceHold, StatusPower, display_power_window, display_sleep_power_limit,
+    set_status_display_power,
+};
 pub(crate) use presence_camera::PresenceCameraChoice;
 use presence_camera::{
     PresenceFailure, PresencePreview, PresenceSignal, list_presence_cameras, run_presence_camera,
@@ -35,6 +38,8 @@ pub(crate) const MAX_PRESENCE_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
 const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The controller checks the absence timer at this interval.
 const PRESENCE_TICK: Duration = Duration::from_secs(1);
+/// Wait time before a failed wake runs again while detection is off.
+const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
 /// so a stalled camera never reads as absence.
 const PRESENCE_FRAME_DEADLINE: Duration = Duration::from_secs(20);
@@ -260,6 +265,12 @@ pub(crate) struct StatusPresence {
     sleep_pending: bool,
     /// When the worker last reported a frame, or the camera opened.
     last_frame_at: Option<Instant>,
+    /// A sleep reached the display, and no wake succeeded after it.
+    wake_owed: bool,
+    wake_retry: Option<Task<()>>,
+    /// The camera thread. A camera read can block in the system. A new
+    /// thread starts only after the old one ends, so two never hold the camera.
+    camera_worker: Option<std::thread::JoinHandle<()>>,
     session: Option<Task<()>>,
     cameras: Vec<PresenceCameraChoice>,
     camera_list: Option<Task<()>>,
@@ -296,6 +307,9 @@ impl StatusPresence {
             display_power: DisplayPowerQueue::default(),
             sleep_pending: false,
             last_frame_at: None,
+            wake_owed: false,
+            wake_retry: None,
+            camera_worker: None,
             session: None,
             cameras: Vec::new(),
             camera_list: None,
@@ -320,12 +334,28 @@ impl StatusPresence {
 
     /// Lists the connected cameras again, off the UI thread.
     pub(crate) fn refresh_presence_cameras(&mut self, cx: &mut Context<Self>) {
-        let cameras = cx.background_spawn(async { list_presence_cameras() });
-        self.camera_list = Some(cx.spawn(async move |presence, cx| {
-            let cameras = cameras.await.unwrap_or_else(|failure| {
-                log::debug!("could not list cameras: {failure:?}");
-                Vec::new()
+        // A short-lived thread, because Windows camera calls set up COM on
+        // their thread and keep it until the thread ends.
+        let (sender, receiver) = async_channel::bounded(1);
+        let thread = std::thread::Builder::new()
+            .name("presence-camera-list".into())
+            .spawn(move || {
+                if sender.send_blocking(list_presence_cameras()).is_err() {
+                    log::debug!("camera list arrived after the page closed");
+                }
             });
+        if let Err(error) = thread {
+            log::debug!("could not start the camera list thread: {error}");
+        }
+        self.camera_list = Some(cx.spawn(async move |presence, cx| {
+            let cameras = match receiver.recv().await {
+                Ok(Ok(cameras)) => cameras,
+                Ok(Err(failure)) => {
+                    log::debug!("could not list cameras: {failure:?}");
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            };
             if let Err(error) = presence.update(cx, |presence, cx| {
                 presence.cameras = cameras;
                 cx.notify();
@@ -432,46 +462,69 @@ impl StatusPresence {
                 let (stop_sender, stop) = std::sync::mpsc::channel::<()>();
                 let (signal_sender, signals) = async_channel::bounded(8);
                 let camera = camera.clone();
-                let Ok(preview) = presence.update(cx, |presence, _| presence.preview.clone())
-                else {
+                let Ok((preview, busy)) = presence.update(cx, |presence, _| {
+                    let busy = presence
+                        .camera_worker
+                        .as_ref()
+                        .is_some_and(|worker| !worker.is_finished());
+                    (presence.preview.clone(), busy)
+                }) else {
                     return;
                 };
-                let worker = std::thread::Builder::new()
-                    .name("presence-camera".into())
-                    .spawn(move || run_presence_camera(stop, signal_sender, camera, &preview));
-                if let Err(error) = worker {
-                    let failure = PresenceFailure::CameraError(format!(
-                        "could not start the camera thread: {error}"
-                    ));
-                    if presence
-                        .update(cx, |presence, cx| {
-                            presence.handle_presence_signal(PresenceSignal::Failed(failure), cx)
+                let worker = if busy {
+                    Err(PresenceFailure::CameraError(
+                        "the camera is not responding".into(),
+                    ))
+                } else {
+                    std::thread::Builder::new()
+                        .name("presence-camera".into())
+                        .spawn(move || run_presence_camera(stop, signal_sender, camera, &preview))
+                        .map_err(|error| {
+                            PresenceFailure::CameraError(format!(
+                                "could not start the camera thread: {error}"
+                            ))
                         })
-                        .is_err()
-                    {
-                        return;
+                };
+                match worker {
+                    Ok(worker) => {
+                        if presence
+                            .update(cx, |presence, _| presence.camera_worker = Some(worker))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        loop {
+                            let next = race(async { Some(signals.recv().await) }, async {
+                                cx.background_executor().timer(PRESENCE_TICK).await;
+                                None
+                            })
+                            .await;
+                            let watching = presence.update(cx, |presence, cx| match next {
+                                Some(Ok(signal)) => presence.handle_presence_signal(signal, cx),
+                                Some(Err(_)) => presence.handle_presence_signal(
+                                    PresenceSignal::Failed(PresenceFailure::CameraError(
+                                        "the camera worker stopped".into(),
+                                    )),
+                                    cx,
+                                ),
+                                None => presence.check_presence_timer(cx),
+                            });
+                            match watching {
+                                Ok(true) => {}
+                                Ok(false) => break,
+                                Err(_) => return,
+                            }
+                        }
                     }
-                }
-                loop {
-                    let next = race(async { Some(signals.recv().await) }, async {
-                        cx.background_executor().timer(PRESENCE_TICK).await;
-                        None
-                    })
-                    .await;
-                    let watching = presence.update(cx, |presence, cx| match next {
-                        Some(Ok(signal)) => presence.handle_presence_signal(signal, cx),
-                        Some(Err(_)) => presence.handle_presence_signal(
-                            PresenceSignal::Failed(PresenceFailure::CameraError(
-                                "the camera worker stopped".into(),
-                            )),
-                            cx,
-                        ),
-                        None => presence.check_presence_timer(cx),
-                    });
-                    match watching {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(_) => return,
+                    Err(failure) => {
+                        if presence
+                            .update(cx, |presence, cx| {
+                                presence.handle_presence_signal(PresenceSignal::Failed(failure), cx)
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
                 }
                 drop(stop_sender);
@@ -533,31 +586,26 @@ impl StatusPresence {
         watching
     }
 
-    /// Checks the absence timer and the frame deadline. Returns false when
-    /// the camera stopped sending frames.
+    /// Checks the frame deadline. Returns false when the camera stopped
+    /// sending frames.
+    ///
+    /// The display sleeps only on a checked frame with no person, never on
+    /// this timer, so missing frames never read as absence.
     fn check_presence_timer(&mut self, cx: &mut Context<Self>) -> bool {
-        let now = Instant::now();
-        if presence_frames_stalled(self.last_frame_at, now) {
-            return self.handle_presence_signal(
-                PresenceSignal::Failed(PresenceFailure::CameraError(
-                    "the camera stopped sending frames".into(),
-                )),
-                cx,
-            );
-        }
-        let Some(tracker) = &mut self.tracker else {
+        if !presence_frames_stalled(self.last_frame_at, Instant::now()) {
             return true;
-        };
-        if let Some(command) = tracker.check_absence(now) {
-            self.run_display_command(command, cx);
-            cx.notify();
         }
-        true
+        self.handle_presence_signal(
+            PresenceSignal::Failed(PresenceFailure::CameraError(
+                "the camera stopped sending frames".into(),
+            )),
+            cx,
+        )
     }
 
     /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
     fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
-        let asleep = self.tracker.is_some_and(|tracker| tracker.asleep) && !self.sleep_pending;
+        let asleep = self.wake_owed && !self.sleep_pending;
         self.tracker = None;
         self.sleep_pending = false;
         self.last_frame_at = None;
@@ -627,9 +675,13 @@ impl StatusPresence {
         }
     }
 
-    /// True when the display must stay on because other displays are connected.
+    /// True when the display must stay on: other displays are connected, or
+    /// the power state cannot keep the computer awake.
     fn display_sleep_blocked(&mut self, cx: &mut Context<Self>) -> bool {
-        let Err(limitation) = check_display_sleep_scope(cx.displays().len()) else {
+        let limitation = check_display_sleep_scope(cx.displays().len())
+            .err()
+            .or_else(display_sleep_power_limit);
+        let Some(limitation) = limitation else {
             return false;
         };
         log::info!("camera sleep skipped: {limitation}");
@@ -665,7 +717,12 @@ impl StatusPresence {
             }
             return;
         }
-        let change = cx.background_spawn(set_status_display_power(on));
+        if !on {
+            self.wake_owed = true;
+        }
+        self.wake_retry = None;
+        let window = display_power_window(cx);
+        let change = cx.background_spawn(set_status_display_power(on, window));
         cx.spawn(async move |presence, cx| {
             let result = change.await;
             if let Err(error) = presence.update(cx, |presence, cx| {
@@ -696,21 +753,43 @@ impl StatusPresence {
             }
             self.display_error = Some(text);
             if on {
-                // The display can still be dark. The next frame with a person
-                // tries again, and stopping detection wakes it.
+                // The display can still be dark. While detection runs, the
+                // next frame with a person tries again. Otherwise a timer does.
                 if let Some(tracker) = &mut self.tracker {
                     tracker.asleep = true;
+                } else {
+                    self.schedule_wake_retry(cx);
                 }
-            } else if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
+            } else {
                 // The display did not sleep. Do not wait for a wake that has nothing to undo.
-                tracker.cancel_sleep(Instant::now());
-                self.set_power_hold(PresenceHold::Awake, cx);
+                self.wake_owed = false;
+                if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
+                    tracker.cancel_sleep(Instant::now());
+                    self.set_power_hold(PresenceHold::Awake, cx);
+                }
             }
+        } else if on {
+            self.wake_owed = false;
         }
         if let Some(next) = self.display_power.finish_display_power(on) {
             self.start_display_power(next, cx);
         }
         cx.notify();
+    }
+
+    /// Tries a failed wake again later, until a wake succeeds or a new
+    /// display command runs.
+    fn schedule_wake_retry(&mut self, cx: &mut Context<Self>) {
+        self.wake_retry = Some(cx.spawn(async move |presence, cx| {
+            cx.background_executor().timer(WAKE_RETRY_DELAY).await;
+            if let Err(error) = presence.update(cx, |presence, cx| {
+                if presence.wake_owed {
+                    presence.wake_display(cx);
+                }
+            }) {
+                log::debug!("camera sleep closed: {error}");
+            }
+        }));
     }
 
     fn set_power_hold(&self, hold: PresenceHold, cx: &mut App) {
