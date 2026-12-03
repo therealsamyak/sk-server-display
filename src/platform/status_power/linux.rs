@@ -230,10 +230,13 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
     }
 }
 
-/// Fails unless the X11 session has exactly one active monitor.
+/// Fails unless the X11 session has exactly one active output.
+///
+/// Count outputs, not RandR monitors: cloned outputs form one monitor, and
+/// the power command turns off both screens.
 fn ensure_one_x11_monitor() -> Result<()> {
     let output = std::process::Command::new("xrandr")
-        .arg("--listactivemonitors")
+        .arg("--query")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -241,19 +244,27 @@ fn ensure_one_x11_monitor() -> Result<()> {
     if !output.status.success() {
         bail!("xrandr failed with {}", output.status);
     }
-    match x11_monitor_count(&String::from_utf8_lossy(&output.stdout)) {
-        Some(1) => Ok(()),
-        Some(count) => bail!("sleep needs one display, and {count} are connected"),
-        None => bail!("xrandr did not report the monitor count"),
+    match x11_active_output_count(&String::from_utf8_lossy(&output.stdout)) {
+        1 => Ok(()),
+        0 => bail!("xrandr reported no active display"),
+        count => bail!("sleep needs one display, and {count} are active"),
     }
 }
 
-/// Reads `Monitors: N` from `xrandr --listactivemonitors`.
-fn x11_monitor_count(listing: &str) -> Option<usize> {
+/// Counts outputs that show an image in `xrandr --query`: connected outputs
+/// with a position, such as `HDMI-1 connected 1920x1080+0+0`.
+fn x11_active_output_count(listing: &str) -> usize {
     listing
         .lines()
-        .find_map(|line| line.trim().strip_prefix("Monitors:"))
-        .and_then(|count| count.trim().parse().ok())
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            words.next() == Some("connected")
+                && words
+                    .take(2)
+                    .any(|word| word.contains('x') && word.contains('+'))
+        })
+        .count()
 }
 
 async fn set_mutter_power_save(on: bool) -> Result<()> {
@@ -283,14 +294,22 @@ async fn set_mutter_power_save(on: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxDisplayPower, linux_display_power, x11_monitor_count};
+    use super::{LinuxDisplayPower, linux_display_power, x11_active_output_count};
 
     #[test]
-    fn x11_monitor_count_reads_xrandr() {
-        let two = "Monitors: 2\n 0: +*DP-1 2560/597x1440/336+0+0  DP-1\n 1: +HDMI-1 1920/527x1080/296+2560+0  HDMI-1\n";
-        assert_eq!(x11_monitor_count(two), Some(2));
-        assert_eq!(x11_monitor_count("Monitors: 1\n"), Some(1));
-        assert_eq!(x11_monitor_count("garbage"), None);
+    fn x11_counts_active_outputs_including_clones() {
+        let header = "Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n";
+        // Two outputs clone one image. RandR shows one monitor, but both screens light up.
+        let cloned = format!(
+            "{header}eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\n   1920x1080     60.00*+\nHDMI-1 connected 1920x1080+0+0 (normal) 527mm x 296mm\n   1920x1080     60.00*+\nDP-1 disconnected (normal left inverted right x axis y axis)\n"
+        );
+        assert_eq!(x11_active_output_count(&cloned), 2);
+        // A connected output with no mode shows no image.
+        let one = format!(
+            "{header}eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\nHDMI-1 connected (normal left inverted right x axis y axis)\n"
+        );
+        assert_eq!(x11_active_output_count(&one), 1);
+        assert_eq!(x11_active_output_count("garbage"), 0);
     }
 
     #[test]
