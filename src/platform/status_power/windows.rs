@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::{App, Subscription};
 use windows::{
     Win32::{
@@ -26,7 +26,9 @@ use windows::{
     core::{Owned, PWSTR},
 };
 
-use super::{BatteryReading, DisplayPowerWindow, IdleRequest, format_windows_battery};
+use super::{
+    BatteryReading, DisplayPowerWindow, DisplaySleepRefused, IdleRequest, format_windows_battery,
+};
 use crate::platform::display_windows::active_display_target_count;
 
 /// Owns the Windows idle requests and renews them after a manual suspend.
@@ -220,14 +222,19 @@ pub(super) fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<
     const MONITOR_OFF: isize = 2;
     // GPUI counts HMONITOR handles, and one handle can cover several cloned
     // monitors. The command turns off all of them, so count the targets.
-    match active_display_target_count() {
-        Some(1) => {}
-        Some(count) => bail!("sleep needs one display, and {count} are active"),
-        None => bail!("could not count the active displays"),
+    let refusal = match active_display_target_count() {
+        Some(1) => None,
+        Some(count) => Some(anyhow!("sleep needs one display, and {count} are active")),
+        None => Some(anyhow!("could not count the active displays")),
+    };
+    if let Some(refusal) = refusal {
+        return Err(DisplaySleepRefused(refusal).into());
     }
-    let hwnd = window
-        .hwnd
-        .context("no status window can send the monitor command")?;
+    let Some(hwnd) = window.hwnd else {
+        return Err(
+            DisplaySleepRefused(anyhow!("no status window can send the monitor command")).into(),
+        );
+    };
     // Temporary unsafe for monitor power. The SC_MONITORPOWER system command
     // is the documented Win32 way to turn monitors off.
     // https://learn.microsoft.com/en-us/windows/win32/menurc/wm-syscommand

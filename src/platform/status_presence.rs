@@ -20,8 +20,8 @@ use image::{Frame, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use super::status_power::{
-    PresenceHold, StatusPower, display_power_window, display_sleep_power_limit,
-    set_status_display_power,
+    DisplaySleepRefused, PresenceHold, StatusPower, display_power_window,
+    display_sleep_power_limit, set_status_display_power,
 };
 pub(crate) use presence_camera::PresenceCameraChoice;
 use presence_camera::{
@@ -746,6 +746,7 @@ impl StatusPresence {
             }
             return;
         }
+        let wake_was_owed = self.wake_owed;
         if !on {
             self.wake_owed = true;
         }
@@ -755,7 +756,7 @@ impl StatusPresence {
         cx.spawn(async move |presence, cx| {
             let result = change.await;
             if let Err(error) = presence.update(cx, |presence, cx| {
-                presence.finish_display_power(on, result, cx)
+                presence.finish_display_power(on, wake_was_owed, result, cx)
             }) {
                 log::debug!("camera sleep closed: {error}");
             }
@@ -767,10 +768,27 @@ impl StatusPresence {
     fn finish_display_power(
         &mut self,
         on: bool,
+        wake_was_owed: bool,
         result: anyhow::Result<()>,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = result {
+        if let Err(error) = &result
+            && !on
+            && error.is::<DisplaySleepRefused>()
+        {
+            // The sleep command did not run, so the display is still on.
+            // Send no wake: wake input counts as user activity and restarts
+            // the screen lock timer.
+            let text = format!("Could not sleep the display: {error:#}.");
+            if self.display_error.as_ref() != Some(&text) {
+                log::info!("{text}");
+            }
+            self.wake_owed = wake_was_owed;
+            if wake_was_owed {
+                self.schedule_wake_retry(cx);
+            }
+            self.cancel_display_sleep(text, cx);
+        } else if let Err(error) = result {
             let text = if on {
                 format!("{WAKE_ERROR_PREFIX}{error:#}.")
             } else {

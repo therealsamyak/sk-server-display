@@ -359,6 +359,19 @@ pub(crate) fn display_sleep_power_limit() -> Option<String> {
     }
 }
 
+/// Display sleep refused before the power command ran, such as when more
+/// than one display is active. The display is still on, so no wake is needed.
+#[derive(Debug)]
+pub(crate) struct DisplaySleepRefused(pub(crate) anyhow::Error);
+
+impl std::fmt::Display for DisplaySleepRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for DisplaySleepRefused {}
+
 /// Turns the physical display off or on for camera presence detection.
 ///
 /// The computer stays awake. Run it on the background executor: it can wait
@@ -423,7 +436,25 @@ fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()>
 
 #[cfg(test)]
 mod tests {
-    use super::{IdleRequest, PresenceHold, format_windows_battery, idle_request};
+    use super::{
+        DisplaySleepRefused, IdleRequest, PresenceHold, format_windows_battery, idle_request,
+    };
+
+    #[test]
+    fn refused_display_sleep_stays_recognizable() {
+        fn refuse() -> anyhow::Result<()> {
+            Err(anyhow::anyhow!("sleep needs one display, and 2 are active"))
+                .map_err(DisplaySleepRefused)?;
+            Ok(())
+        }
+        let error = refuse().unwrap_err();
+        assert!(error.is::<DisplaySleepRefused>());
+        assert_eq!(
+            format!("{error:#}"),
+            "sleep needs one display, and 2 are active"
+        );
+        assert!(!anyhow::anyhow!("pmset failed").is::<DisplaySleepRefused>());
+    }
 
     #[test]
     fn presence_hold_selects_the_idle_request() {

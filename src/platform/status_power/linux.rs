@@ -12,8 +12,8 @@ use futures_lite::{StreamExt as _, future::race};
 use gpui::{BackgroundExecutor, Context, Task};
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IdlePowerState, IdleRequest,
-    StatusPower, format_battery_status, run_display_power_command,
+    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, DisplaySleepRefused, IdlePowerState,
+    IdleRequest, StatusPower, format_battery_status, run_display_power_command,
 };
 
 const UPOWER: &str = "org.freedesktop.UPower";
@@ -212,14 +212,14 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
             // KWin shows a mirrored pair as one Wayland output, and DPMS
             // turns off both monitors. Count the enabled outputs first.
             if !on {
-                ensure_one_kde_output()?;
+                ensure_one_kde_output().map_err(DisplaySleepRefused)?;
             }
             run_display_power_command("kscreen-doctor", &["--dpms", if on { "on" } else { "off" }])
         }
         Some(LinuxDisplayPower::Gnome) => {
             // Mutter on X11 also uses server-wide DPMS.
             if !on && !wayland {
-                ensure_one_x11_monitor()?;
+                ensure_one_x11_monitor().map_err(DisplaySleepRefused)?;
             }
             set_mutter_power_save(on).await
         }
@@ -227,11 +227,14 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
             // GPUI counts X screens, and one screen can span several monitors.
             // `xset` turns all of them off, so count the monitors first.
             if !on {
-                ensure_one_x11_monitor()?;
+                ensure_one_x11_monitor().map_err(DisplaySleepRefused)?;
             }
             run_display_power_command("xset", &["dpms", "force", if on { "on" } else { "off" }])
         }
-        None => bail!("display sleep is not supported on this desktop"),
+        None => Err(DisplaySleepRefused(anyhow::anyhow!(
+            "display sleep is not supported on this desktop"
+        ))
+        .into()),
     }
 }
 
