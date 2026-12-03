@@ -82,17 +82,13 @@ impl LocalCollector {
         let system_disk = ["/System/Volumes/Data", "/", "C:\\"]
             .into_iter()
             .find_map(|mount| {
-                let mount = Path::new(mount);
-                sampler
+                let disk = sampler
                     .disks
-                    .iter()
-                    .position(|disk| disk.mount_point() == mount)
-            })
-            .map(|index| &mut sampler.disks[index]);
-        let system_disk = system_disk.map(|disk| {
-            disk.refresh_specifics(DiskRefreshKind::nothing().with_storage());
-            (disk.total_space(), disk.available_space())
-        });
+                    .iter_mut()
+                    .find(|disk| disk.mount_point() == Path::new(mount))?;
+                disk.refresh_specifics(DiskRefreshKind::nothing().with_storage());
+                Some((disk.total_space(), disk.available_space()))
+            });
         let temperature = sampler.components.as_mut().and_then(|components| {
             components.refresh(false);
             components

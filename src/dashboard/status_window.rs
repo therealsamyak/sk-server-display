@@ -17,9 +17,9 @@ use time::UtcOffset;
 
 use super::quit_status_display;
 
-use crate::platform::DisplaySelector;
 #[cfg(target_os = "linux")]
 use crate::platform::status_wayland::{WaylandOutputLayout, WaylandOutputWatch};
+use crate::platform::{DisplaySelector, StatusPower, StatusPresence, set_app_icon_hidden};
 
 use crate::{
     dashboard::{
@@ -58,8 +58,11 @@ pub struct StatusDisplayApp {
     selector: DisplaySelector,
     fullscreen: bool,
     layer_fullscreen: bool,
-    /// User's idle inhibition preference for this app session.
-    pub(super) keep_awake: bool,
+    /// Idle inhibition for stay awake and camera sleep. Replacement
+    /// windows share it, so a display change keeps the requests.
+    power: Entity<StatusPower>,
+    /// Camera sleep. It outlives each window.
+    presence: Entity<StatusPresence>,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
     reconcile_task: Option<Task<()>>,
@@ -83,6 +86,13 @@ impl StatusDisplayApp {
         let mut settings = self.settings.clone();
         settings.config_file = settings.config_file.config_for_reload();
         (settings, self.carousel.read(cx).state_path.clone())
+    }
+
+    /// Camera detection settings in memory, including a choice that a failed
+    /// save did not write.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn status_presence_settings(&self, cx: &App) -> crate::platform::PresenceSettings {
+        self.carousel.read(cx).state.presence.clone()
     }
 
     /// Whether the new dashboard opened a window.
@@ -109,6 +119,10 @@ impl StatusDisplayApp {
         settings: StatusWindowSettings,
         cx: &mut App,
     ) -> Entity<Self> {
+        let power = cx.new(|_| StatusPower::default());
+        let presence_settings = carousel.read(cx).state.presence.clone();
+        let presence =
+            cx.new(|cx| StatusPresence::new_status_presence(presence_settings, power.clone(), cx));
         let app = cx.new(|cx| {
             let this = cx.weak_entity();
             let display_subscription = cx.observe_displays(move |event, cx| {
@@ -141,7 +155,8 @@ impl StatusDisplayApp {
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,
                 layer_fullscreen: false,
-                keep_awake: false,
+                power,
+                presence,
                 settings,
                 window: None,
                 display: None,
@@ -573,12 +588,18 @@ impl StatusDisplayApp {
         let controller = cx.weak_entity();
         let label = choice.label.clone();
         let local_offset = self.settings.local_offset;
-        let keep_awake = self.keep_awake;
+        let power = self.power.clone();
+        let presence = self.presence.clone();
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
+        let hide_app_icon = carousel.read(cx).state.hide_app_icon;
         cx.open_window(options, move |window, cx| {
+            if hide_app_icon {
+                // The taskbar adds its button after the window shows, so wait one frame.
+                window.on_next_frame(|window, cx| set_app_icon_hidden(true, window, cx));
+            }
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
                     view.update_display_label(&label, cx);
@@ -592,9 +613,10 @@ impl StatusDisplayApp {
                         release_check,
                         display_label: label,
                         local_offset,
-                        keep_awake,
                         layer_fullscreen,
                         can_relaunch,
+                        power,
+                        presence,
                     },
                     board,
                     carousel,

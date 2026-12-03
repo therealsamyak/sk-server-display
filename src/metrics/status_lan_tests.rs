@@ -113,18 +113,12 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
         device: "example-peer".into(),
     });
     let mut feeds = build_status_feeds(&config).unwrap().into_iter();
-    let mut poll = || {
-        let mut feed = StatusFeed::new_status_feed(feeds.next().unwrap());
-        feed.record_feed_poll(feed.spec.collector.collect_status_reading());
-        feed
-    };
-    let local = poll();
-    let server = poll();
-    let workstation = poll();
-    let remote = poll();
-    let services = poll();
-    let disks = poll();
-    let tailnet = poll();
+    let [local, server, workstation, remote, services, disks, tailnet] =
+        std::array::from_fn(|_| {
+            let mut feed = StatusFeed::new_status_feed(feeds.next().unwrap());
+            feed.record_feed_poll(feed.spec.collector.collect_status_reading());
+            feed
+        });
 
     let [
         FeedData::Host(local),
@@ -175,7 +169,7 @@ fn lan_profile_rejects_redirects_even_with_a_valid_metrics_body() {
 
 #[test]
 fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
-    let online = std::sync::Arc::new(AtomicBool::new(false));
+    let online = Arc::new(AtomicBool::new(false));
     let server = HttpFixture::start(|path| Some(metrics_reply(path)));
     let workstation = HttpFixture::start({
         let online = online.clone();

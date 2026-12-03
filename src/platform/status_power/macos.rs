@@ -1,7 +1,8 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use gpui::{ActivityGuard, App};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
+use objc2_core_graphics::{CGError, CGGetOnlineDisplayList};
 use objc2_foundation::NSActivityOptions;
 use objc2_io_kit::{
     IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
@@ -11,8 +12,8 @@ use objc2_io_kit::{
 };
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IDLE_INHIBITION_REASON,
-    format_battery_status,
+    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow,
+    DisplaySleepRefused, IdleRequest, format_battery_status, run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -20,7 +21,7 @@ use super::{
     unsafe_code,
     reason = "IOKit exposes built-in battery fields through opaque snapshots"
 )]
-pub(super) fn read_battery_status() -> Option<BatteryReading> {
+pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<BatteryReading> {
     // Temporary unsafe for charge rate and time. Uzu uses the same IOKit snapshot APIs.
     // https://github.com/trymirai/uzu/blob/8fd73f041d6971bdae84e846c80fadb3e09b38c5/crates/legacy/keisoku/src/sys/battery.rs#L9-L29
     let snapshot = IOPSCopyPowerSourcesInfo()?;
@@ -94,12 +95,42 @@ pub(super) struct DisplayPowerMonitor {
 }
 
 impl DisplayPowerMonitor {
-    /// Blocks idle display and system sleep.
-    pub(super) fn start(_: &App) -> Result<Self> {
-        let options = NSActivityOptions::IdleDisplaySleepDisabled
-            | NSActivityOptions::IdleSystemSleepDisabled;
+    /// Blocks idle system sleep, and idle display sleep when requested.
+    pub(super) fn start(request: IdleRequest, reason: &'static str, _: &App) -> Result<Self> {
+        let options = match request {
+            IdleRequest::DisplayAndSystem => {
+                NSActivityOptions::IdleDisplaySleepDisabled
+                    | NSActivityOptions::IdleSystemSleepDisabled
+            }
+            IdleRequest::SystemOnly => NSActivityOptions::IdleSystemSleepDisabled,
+        };
         Ok(Self {
-            _activity: AppleActivity::begin(IDLE_INHIBITION_REASON, options),
+            _activity: AppleActivity::begin(reason, options),
         })
     }
+}
+
+/// Sleeps the displays with `pmset`, or wakes them with a user activity
+/// assertion from `caffeinate`. The computer stays awake.
+pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result<()> {
+    if on {
+        return run_display_power_command("/usr/bin/caffeinate", &["-u", "-t", "1"]);
+    }
+    // GPUI lists active displays, which hide hardware mirrors. `pmset`
+    // sleeps every display, so count online displays first.
+    let refusal = match online_display_count() {
+        Some(1) => return run_display_power_command("/usr/bin/pmset", &["displaysleepnow"]),
+        Some(count) => anyhow!("sleep needs one display, and {count} are connected"),
+        None => anyhow!("could not count the connected displays"),
+    };
+    Err(DisplaySleepRefused(refusal).into())
+}
+
+/// Number of connected displays, including hardware mirrors and sleeping displays.
+#[expect(unsafe_code, reason = "GPUI has no online display count")]
+fn online_display_count() -> Option<u32> {
+    let mut count = 0;
+    // SAFETY: a null list asks only for the count, which goes to a valid u32.
+    let error = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &raw mut count) };
+    (error == CGError::Success).then_some(count)
 }

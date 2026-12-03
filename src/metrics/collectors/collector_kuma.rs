@@ -11,6 +11,8 @@ use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 use crate::metrics::status_model::{ServiceHealth, ServiceHeartbeat, ServiceState};
 
+use super::request_metrics;
+
 /// Uptime Kuma collector for one status page.
 #[derive(Clone, Debug)]
 pub struct KumaCollector {
@@ -71,12 +73,10 @@ impl KumaCollector {
             self.base_url.trim_end_matches('/'),
             self.status_page
         );
-        self.agent
-            .get(&url)
-            .call()
+        request_metrics(&self.agent, &url)
             .context("Uptime Kuma request failed")?
             .body_mut()
-            .read_json::<T>()
+            .read_json()
             .context("Uptime Kuma response is not valid")
     }
 

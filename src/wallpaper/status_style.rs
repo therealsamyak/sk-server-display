@@ -11,139 +11,93 @@ use crate::status_fonts::{
 mod status_style_contest;
 mod status_style_winners;
 
-/// Name of a built-in status style, such as `cyrene-bow`. The slideshow
-/// state file and the wallpaper file names use this name.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "kebab-case")]
-pub enum StatusStyleName {
-    /// Neutral display without an image.
-    #[default]
-    Plain,
-    Hills,
-    YolandaKokomi,
-    YolandaNilou,
-    YolandaRaiden,
-    YolandaAcheron,
-    YolandaNahida,
-    YolandaFugue,
-    YolandaAglaea,
-    YolandaEvernight,
-    YolandaYaoguang,
-    FurinaBalloon,
-    RosariaRuins,
-    LumineCathedral,
-    AyakaMoonlit,
-    KeqingWedding,
-    BronyaSnow,
-    FuXuanStars,
-    NahidaForest,
-    FocalorsBlossom,
-    KiraraDelivery,
-    FurinaSky,
-    RuanMeiBlossom,
-    MavuikaRide,
-    CastoriceGarden,
-    YaeMist,
-    ShenheLanterns,
-    FurinaDeep,
-    KafkaRuins,
-    MarchShrine,
-    AcheronRain,
-    OdetteStars,
-    YaoguangMasks,
-    JingliuMoon,
-    LumineStars,
-    MarchMeteor,
-    FuXuanOrbit,
-    FireflyMeadow,
-    MualaniSky,
-    AyakaFrost,
-    RobinSnow,
-    MarchFireworks,
-    FireflySunrise,
-    FireflyDusk,
-    CastoriceButterflies,
-    CastoriceRuins,
-    TrailblazersOrbit,
-    CyreneBow,
-    PearlWater,
-    StelleShards,
-    SparxieStage,
-    KafkaCity,
-    AglaeaMeadow,
-    CastoriceViolet,
-    CyreneFlowers,
-    RobinConcert,
-    SparkleMaple,
-    AcheronEclipse,
-    HuntersDaylight,
-    LumineLinen,
+macro_rules! register_status_styles {
+    ($($(#[$attribute:meta])* $name:ident => $style:path),+ $(,)?) => {
+        /// Name of a built-in status style, such as `cyrene-bow`.
+        #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum StatusStyleName {
+            $($(#[$attribute])* $name),+
+        }
+
+        /// Every built-in status style in the order used by the picker.
+        pub const ALL_STATUS_STYLES: [StatusStyleName; 60] = [
+            $(StatusStyleName::$name),+
+        ];
+
+        /// Built-in status style with this name.
+        pub fn status_style_by_name(name: StatusStyleName) -> &'static StatusStyle {
+            match name {
+                $(StatusStyleName::$name => &$style),+
+            }
+        }
+    };
 }
 
-/// Every built-in status style, in declaration order. The style picker
-/// lists them in this order.
-pub const ALL_STATUS_STYLES: [StatusStyleName; 60] = [
-    StatusStyleName::Plain,
-    StatusStyleName::Hills,
-    StatusStyleName::YolandaKokomi,
-    StatusStyleName::YolandaNilou,
-    StatusStyleName::YolandaRaiden,
-    StatusStyleName::YolandaAcheron,
-    StatusStyleName::YolandaNahida,
-    StatusStyleName::YolandaFugue,
-    StatusStyleName::YolandaAglaea,
-    StatusStyleName::YolandaEvernight,
-    StatusStyleName::YolandaYaoguang,
-    StatusStyleName::FurinaBalloon,
-    StatusStyleName::RosariaRuins,
-    StatusStyleName::LumineCathedral,
-    StatusStyleName::AyakaMoonlit,
-    StatusStyleName::KeqingWedding,
-    StatusStyleName::BronyaSnow,
-    StatusStyleName::FuXuanStars,
-    StatusStyleName::NahidaForest,
-    StatusStyleName::FocalorsBlossom,
-    StatusStyleName::KiraraDelivery,
-    StatusStyleName::FurinaSky,
-    StatusStyleName::RuanMeiBlossom,
-    StatusStyleName::MavuikaRide,
-    StatusStyleName::CastoriceGarden,
-    StatusStyleName::YaeMist,
-    StatusStyleName::ShenheLanterns,
-    StatusStyleName::FurinaDeep,
-    StatusStyleName::KafkaRuins,
-    StatusStyleName::MarchShrine,
-    StatusStyleName::AcheronRain,
-    StatusStyleName::OdetteStars,
-    StatusStyleName::YaoguangMasks,
-    StatusStyleName::JingliuMoon,
-    StatusStyleName::LumineStars,
-    StatusStyleName::MarchMeteor,
-    StatusStyleName::FuXuanOrbit,
-    StatusStyleName::FireflyMeadow,
-    StatusStyleName::MualaniSky,
-    StatusStyleName::AyakaFrost,
-    StatusStyleName::RobinSnow,
-    StatusStyleName::MarchFireworks,
-    StatusStyleName::FireflySunrise,
-    StatusStyleName::FireflyDusk,
-    StatusStyleName::CastoriceButterflies,
-    StatusStyleName::CastoriceRuins,
-    StatusStyleName::TrailblazersOrbit,
-    StatusStyleName::CyreneBow,
-    StatusStyleName::PearlWater,
-    StatusStyleName::StelleShards,
-    StatusStyleName::SparxieStage,
-    StatusStyleName::KafkaCity,
-    StatusStyleName::AglaeaMeadow,
-    StatusStyleName::CastoriceViolet,
-    StatusStyleName::CyreneFlowers,
-    StatusStyleName::RobinConcert,
-    StatusStyleName::SparkleMaple,
-    StatusStyleName::AcheronEclipse,
-    StatusStyleName::HuntersDaylight,
-    StatusStyleName::LumineLinen,
-];
+register_status_styles! {
+    /// Neutral display without an image.
+    #[default]
+    Plain => PLAIN,
+    Hills => HILLS,
+    YolandaKokomi => YOLANDA_KOKOMI,
+    YolandaNilou => YOLANDA_NILOU,
+    YolandaRaiden => YOLANDA_RAIDEN,
+    YolandaAcheron => YOLANDA_ACHERON,
+    YolandaNahida => YOLANDA_NAHIDA,
+    YolandaFugue => YOLANDA_FUGUE,
+    YolandaAglaea => YOLANDA_AGLAEA,
+    YolandaEvernight => YOLANDA_EVERNIGHT,
+    YolandaYaoguang => YOLANDA_YAOGUANG,
+    FurinaBalloon => status_style_contest::FURINA_BALLOON,
+    RosariaRuins => status_style_contest::ROSARIA_RUINS,
+    LumineCathedral => status_style_contest::LUMINE_CATHEDRAL,
+    AyakaMoonlit => status_style_contest::AYAKA_MOONLIT,
+    KeqingWedding => status_style_contest::KEQING_WEDDING,
+    BronyaSnow => status_style_contest::BRONYA_SNOW,
+    FuXuanStars => status_style_contest::FU_XUAN_STARS,
+    NahidaForest => status_style_contest::NAHIDA_FOREST,
+    FocalorsBlossom => status_style_contest::FOCALORS_BLOSSOM,
+    KiraraDelivery => status_style_contest::KIRARA_DELIVERY,
+    FurinaSky => status_style_contest::FURINA_SKY,
+    RuanMeiBlossom => status_style_contest::RUAN_MEI_BLOSSOM,
+    MavuikaRide => status_style_contest::MAVUIKA_RIDE,
+    CastoriceGarden => status_style_contest::CASTORICE_GARDEN,
+    YaeMist => status_style_contest::YAE_MIST,
+    ShenheLanterns => status_style_contest::SHENHE_LANTERNS,
+    FurinaDeep => status_style_contest::FURINA_DEEP,
+    KafkaRuins => status_style_contest::KAFKA_RUINS,
+    MarchShrine => status_style_contest::MARCH_SHRINE,
+    AcheronRain => status_style_contest::ACHERON_RAIN,
+    OdetteStars => status_style_contest::ODETTE_STARS,
+    YaoguangMasks => status_style_contest::YAOGUANG_MASKS,
+    JingliuMoon => status_style_contest::JINGLIU_MOON,
+    LumineStars => status_style_contest::LUMINE_STARS,
+    MarchMeteor => status_style_contest::MARCH_METEOR,
+    FuXuanOrbit => status_style_contest::FU_XUAN_ORBIT,
+    FireflyMeadow => status_style_contest::FIREFLY_MEADOW,
+    MualaniSky => status_style_contest::MUALANI_SKY,
+    AyakaFrost => status_style_contest::AYAKA_FROST,
+    RobinSnow => status_style_contest::ROBIN_SNOW,
+    MarchFireworks => status_style_contest::MARCH_FIREWORKS,
+    FireflySunrise => status_style_contest::FIREFLY_SUNRISE,
+    FireflyDusk => status_style_contest::FIREFLY_DUSK,
+    CastoriceButterflies => status_style_contest::CASTORICE_BUTTERFLIES,
+    CastoriceRuins => status_style_contest::CASTORICE_RUINS,
+    TrailblazersOrbit => status_style_winners::TRAILBLAZERS_ORBIT,
+    CyreneBow => status_style_winners::CYRENE_BOW,
+    PearlWater => status_style_winners::PEARL_WATER,
+    StelleShards => status_style_winners::STELLE_SHARDS,
+    SparxieStage => status_style_winners::SPARXIE_STAGE,
+    KafkaCity => status_style_winners::KAFKA_CITY,
+    AglaeaMeadow => status_style_winners::AGLAEA_MEADOW,
+    CastoriceViolet => status_style_winners::CASTORICE_VIOLET,
+    CyreneFlowers => status_style_winners::CYRENE_FLOWERS,
+    RobinConcert => status_style_winners::ROBIN_CONCERT,
+    SparkleMaple => status_style_winners::SPARKLE_MAPLE,
+    AcheronEclipse => status_style_winners::ACHERON_ECLIPSE,
+    HuntersDaylight => status_style_winners::HUNTERS_DAYLIGHT,
+    LumineLinen => status_style_winners::LUMINE_LINEN,
+}
 
 /// One color with its opacity.
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +138,84 @@ pub struct StylePalette {
     pub send: StyleTone,
     pub clock: StyleTone,
     pub date: StyleTone,
+}
+
+/// Colors shared by the light and dark preset palettes.
+struct PaletteColors {
+    background: u32,
+    panel: StyleTone,
+    // Main, muted, and faint text.
+    text: [u32; 3],
+    // OK, warning, and error indicators.
+    status: [u32; 3],
+    info: u32,
+    send: u32,
+}
+
+impl PaletteColors {
+    const fn dark(self) -> StylePalette {
+        let [text, muted, _] = self.text;
+        self.with_overlays([
+            StyleTone(self.background, 0.08),
+            StyleTone(self.background, 0.55),
+            StyleTone(muted, 0.24),
+            StyleTone(text, 0.14),
+        ])
+    }
+
+    const fn light(self) -> StylePalette {
+        let [text, _, _] = self.text;
+        self.with_overlays([
+            StyleTone(0xffffff, 0.0),
+            StyleTone(self.panel.0, 0.32),
+            StyleTone(text, 0.16),
+            StyleTone(text, 0.12),
+        ])
+    }
+
+    const fn with_overlays(
+        &self,
+        [scrim, shade, panel_border, track]: [StyleTone; 4],
+    ) -> StylePalette {
+        let [text, muted, faint] = self.text;
+        let [ok, warn, bad] = self.status;
+        StylePalette {
+            background: solid(self.background),
+            scrim,
+            shade,
+            panel: self.panel,
+            panel_border,
+            track,
+            text: solid(text),
+            muted: solid(muted),
+            faint: solid(faint),
+            ok: solid(ok),
+            warn: solid(warn),
+            bad: solid(bad),
+            info: solid(self.info),
+            receive: solid(self.info),
+            send: solid(self.send),
+            clock: solid(text),
+            date: solid(muted),
+        }
+    }
+}
+
+impl StylePalette {
+    const fn with_clock(mut self, clock: u32) -> Self {
+        self.clock = solid(clock);
+        self
+    }
+
+    const fn with_date(mut self, date: u32) -> Self {
+        self.date = solid(date);
+        self
+    }
+
+    const fn with_receive(mut self, receive: u32) -> Self {
+        self.receive = solid(receive);
+        self
+    }
 }
 
 /// Fonts and size of the clock, and the font of the panel titles.
@@ -318,71 +350,36 @@ pub fn plain_status_style() -> StatusStyle {
     PLAIN
 }
 
-/// Built-in status style with this name.
-pub fn status_style_by_name(name: StatusStyleName) -> &'static StatusStyle {
-    match name {
-        StatusStyleName::Plain => &PLAIN,
-        StatusStyleName::Hills => &HILLS,
-        StatusStyleName::YolandaKokomi => &YOLANDA_KOKOMI,
-        StatusStyleName::YolandaNilou => &YOLANDA_NILOU,
-        StatusStyleName::YolandaRaiden => &YOLANDA_RAIDEN,
-        StatusStyleName::YolandaAcheron => &YOLANDA_ACHERON,
-        StatusStyleName::YolandaNahida => &YOLANDA_NAHIDA,
-        StatusStyleName::YolandaFugue => &YOLANDA_FUGUE,
-        StatusStyleName::YolandaAglaea => &YOLANDA_AGLAEA,
-        StatusStyleName::YolandaEvernight => &YOLANDA_EVERNIGHT,
-        StatusStyleName::YolandaYaoguang => &YOLANDA_YAOGUANG,
-        StatusStyleName::FurinaBalloon => &status_style_contest::FURINA_BALLOON,
-        StatusStyleName::RosariaRuins => &status_style_contest::ROSARIA_RUINS,
-        StatusStyleName::LumineCathedral => &status_style_contest::LUMINE_CATHEDRAL,
-        StatusStyleName::AyakaMoonlit => &status_style_contest::AYAKA_MOONLIT,
-        StatusStyleName::KeqingWedding => &status_style_contest::KEQING_WEDDING,
-        StatusStyleName::BronyaSnow => &status_style_contest::BRONYA_SNOW,
-        StatusStyleName::FuXuanStars => &status_style_contest::FU_XUAN_STARS,
-        StatusStyleName::NahidaForest => &status_style_contest::NAHIDA_FOREST,
-        StatusStyleName::FocalorsBlossom => &status_style_contest::FOCALORS_BLOSSOM,
-        StatusStyleName::KiraraDelivery => &status_style_contest::KIRARA_DELIVERY,
-        StatusStyleName::FurinaSky => &status_style_contest::FURINA_SKY,
-        StatusStyleName::RuanMeiBlossom => &status_style_contest::RUAN_MEI_BLOSSOM,
-        StatusStyleName::MavuikaRide => &status_style_contest::MAVUIKA_RIDE,
-        StatusStyleName::CastoriceGarden => &status_style_contest::CASTORICE_GARDEN,
-        StatusStyleName::YaeMist => &status_style_contest::YAE_MIST,
-        StatusStyleName::ShenheLanterns => &status_style_contest::SHENHE_LANTERNS,
-        StatusStyleName::FurinaDeep => &status_style_contest::FURINA_DEEP,
-        StatusStyleName::KafkaRuins => &status_style_contest::KAFKA_RUINS,
-        StatusStyleName::MarchShrine => &status_style_contest::MARCH_SHRINE,
-        StatusStyleName::AcheronRain => &status_style_contest::ACHERON_RAIN,
-        StatusStyleName::OdetteStars => &status_style_contest::ODETTE_STARS,
-        StatusStyleName::YaoguangMasks => &status_style_contest::YAOGUANG_MASKS,
-        StatusStyleName::JingliuMoon => &status_style_contest::JINGLIU_MOON,
-        StatusStyleName::LumineStars => &status_style_contest::LUMINE_STARS,
-        StatusStyleName::MarchMeteor => &status_style_contest::MARCH_METEOR,
-        StatusStyleName::FuXuanOrbit => &status_style_contest::FU_XUAN_ORBIT,
-        StatusStyleName::FireflyMeadow => &status_style_contest::FIREFLY_MEADOW,
-        StatusStyleName::MualaniSky => &status_style_contest::MUALANI_SKY,
-        StatusStyleName::AyakaFrost => &status_style_contest::AYAKA_FROST,
-        StatusStyleName::RobinSnow => &status_style_contest::ROBIN_SNOW,
-        StatusStyleName::MarchFireworks => &status_style_contest::MARCH_FIREWORKS,
-        StatusStyleName::FireflySunrise => &status_style_contest::FIREFLY_SUNRISE,
-        StatusStyleName::FireflyDusk => &status_style_contest::FIREFLY_DUSK,
-        StatusStyleName::CastoriceButterflies => &status_style_contest::CASTORICE_BUTTERFLIES,
-        StatusStyleName::CastoriceRuins => &status_style_contest::CASTORICE_RUINS,
-        StatusStyleName::TrailblazersOrbit => &status_style_winners::TRAILBLAZERS_ORBIT,
-        StatusStyleName::CyreneBow => &status_style_winners::CYRENE_BOW,
-        StatusStyleName::PearlWater => &status_style_winners::PEARL_WATER,
-        StatusStyleName::StelleShards => &status_style_winners::STELLE_SHARDS,
-        StatusStyleName::SparxieStage => &status_style_winners::SPARXIE_STAGE,
-        StatusStyleName::KafkaCity => &status_style_winners::KAFKA_CITY,
-        StatusStyleName::AglaeaMeadow => &status_style_winners::AGLAEA_MEADOW,
-        StatusStyleName::CastoriceViolet => &status_style_winners::CASTORICE_VIOLET,
-        StatusStyleName::CyreneFlowers => &status_style_winners::CYRENE_FLOWERS,
-        StatusStyleName::RobinConcert => &status_style_winners::ROBIN_CONCERT,
-        StatusStyleName::SparkleMaple => &status_style_winners::SPARKLE_MAPLE,
-        StatusStyleName::AcheronEclipse => &status_style_winners::ACHERON_ECLIPSE,
-        StatusStyleName::HuntersDaylight => &status_style_winners::HUNTERS_DAYLIGHT,
-        StatusStyleName::LumineLinen => &status_style_winners::LUMINE_LINEN,
+impl StyleType {
+    const fn serif(clock_size: f32, radius: f32) -> Self {
+        Self {
+            clock_family: STATUS_SERIF_FONT_FAMILY,
+            clock_light: true,
+            clock_size,
+            title_family: STATUS_SERIF_FONT_FAMILY,
+            title_semibold: false,
+            radius,
+        }
+    }
+
+    const fn sans(radius: f32) -> Self {
+        Self {
+            clock_size: 112.0,
+            title_family: STATUS_SANS_FONT_FAMILY,
+            radius,
+            ..SANS_TYPE
+        }
     }
 }
+
+const MONO_TYPE: StyleType = StyleType {
+    clock_family: STATUS_MONO_FONT_FAMILY,
+    clock_light: false,
+    clock_size: 112.0,
+    title_family: STATUS_MONO_FONT_FAMILY,
+    title_semibold: true,
+    radius: 0.0,
+};
 
 const SANS_TYPE: StyleType = StyleType {
     clock_family: STATUS_SANS_FONT_FAMILY,
@@ -479,14 +476,7 @@ const YOLANDA_NILOU: StatusStyle = StatusStyle {
         clock: solid(0xe9c88a),
         date: solid(0xd0b99a),
     },
-    kind: StyleType {
-        clock_family: STATUS_SERIF_FONT_FAMILY,
-        clock_light: true,
-        clock_size: 120.0,
-        title_family: STATUS_SERIF_FONT_FAMILY,
-        title_semibold: false,
-        radius: 2.0,
-    },
+    kind: StyleType::serif(120.0, 2.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Others, [0.24, 0.24]),
 };
 
@@ -512,12 +502,7 @@ const YOLANDA_RAIDEN: StatusStyle = StatusStyle {
         clock: solid(0xf1ebff),
         date: solid(0xd4c2e7),
     },
-    kind: StyleType {
-        clock_size: 112.0,
-        title_family: STATUS_SANS_FONT_FAMILY,
-        radius: 6.0,
-        ..SANS_TYPE
-    },
+    kind: StyleType::sans(6.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.23, 0.24]),
 };
 
@@ -543,14 +528,7 @@ const YOLANDA_ACHERON: StatusStyle = StatusStyle {
         clock: solid(0xffffff),
         date: solid(0xe5383b),
     },
-    kind: StyleType {
-        clock_family: STATUS_MONO_FONT_FAMILY,
-        clock_light: false,
-        clock_size: 112.0,
-        title_family: STATUS_MONO_FONT_FAMILY,
-        title_semibold: true,
-        radius: 0.0,
-    },
+    kind: MONO_TYPE,
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.25, 0.25]),
 };
 
@@ -606,12 +584,7 @@ const YOLANDA_FUGUE: StatusStyle = StatusStyle {
         clock: solid(0xfbe3c6),
         date: solid(0xf3cca6),
     },
-    kind: StyleType {
-        title_family: STATUS_SANS_FONT_FAMILY,
-        clock_size: 112.0,
-        radius: 10.0,
-        ..SANS_TYPE
-    },
+    kind: StyleType::sans(10.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.25, 0.27]),
 };
 
@@ -637,14 +610,7 @@ const YOLANDA_AGLAEA: StatusStyle = StatusStyle {
         clock: solid(0xfdf3d6),
         date: solid(0xdec8ac),
     },
-    kind: StyleType {
-        clock_family: STATUS_SERIF_FONT_FAMILY,
-        clock_light: true,
-        clock_size: 128.0,
-        title_family: STATUS_SERIF_FONT_FAMILY,
-        title_semibold: false,
-        radius: 4.0,
-    },
+    kind: StyleType::serif(128.0, 4.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.24, 0.24]),
 };
 
@@ -670,14 +636,7 @@ const YOLANDA_EVERNIGHT: StatusStyle = StatusStyle {
         clock: solid(0xf6eef0),
         date: solid(0xf0c8cc),
     },
-    kind: StyleType {
-        clock_family: STATUS_SERIF_FONT_FAMILY,
-        clock_light: true,
-        clock_size: 112.0,
-        title_family: STATUS_SERIF_FONT_FAMILY,
-        title_semibold: false,
-        radius: 2.0,
-    },
+    kind: StyleType::serif(112.0, 2.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.24, 0.24]),
 };
 
