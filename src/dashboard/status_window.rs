@@ -80,10 +80,9 @@ impl StatusDisplayApp {
         &self,
         cx: &App,
     ) -> (StatusWindowSettings, Option<std::path::PathBuf>) {
-        (
-            self.settings.clone(),
-            self.carousel.read(cx).state_path.clone(),
-        )
+        let mut settings = self.settings.clone();
+        settings.config_file = settings.config_file.config_for_reload();
+        (settings, self.carousel.read(cx).state_path.clone())
     }
 
     /// Whether the new dashboard opened a window.
