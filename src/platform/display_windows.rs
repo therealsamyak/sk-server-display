@@ -86,11 +86,17 @@ fn output_kind(technology: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) -> DisplayOutp
     }
 }
 
-#[expect(
-    unsafe_code,
-    reason = "Win32 display paths identify physical and virtual outputs"
-)]
-fn query_active_display_paths() -> Option<Vec<ActiveDisplayPath>> {
+/// Counts the active display targets (physical monitors), including each
+/// monitor of a clone group. One `HMONITOR` can cover a clone group, so the
+/// GPUI display list can show fewer monitors than this count.
+pub(super) fn active_display_target_count() -> Option<usize> {
+    query_active_path_infos().map(|paths| paths.len())
+}
+
+/// Reads the active display paths. Each path joins one source to one target,
+/// so clone mode gives one path per monitor.
+#[expect(unsafe_code, reason = "GPUI does not expose Win32 display paths")]
+fn query_active_path_infos() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     // Temporary unsafe for connector types and names. wgpu uses the same Win32 queries.
     // https://github.com/gfx-rs/wgpu/blob/60cef2be828e03ba54e2e1598001b4625c0c2163/wgpu-hal/src/auxil/dxgi/hdr.rs#L296-L351
     let mut path_count = 0u32;
@@ -119,9 +125,16 @@ fn query_active_display_paths() -> Option<Vec<ActiveDisplayPath>> {
         return None;
     }
     paths.truncate(path_count as usize);
+    Some(paths)
+}
 
+#[expect(
+    unsafe_code,
+    reason = "Win32 display paths identify physical and virtual outputs"
+)]
+fn query_active_display_paths() -> Option<Vec<ActiveDisplayPath>> {
     let mut result = Vec::new();
-    for path in &paths {
+    for path in &query_active_path_infos()? {
         let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
             header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                 r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,

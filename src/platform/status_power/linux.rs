@@ -254,15 +254,20 @@ fn ensure_one_kde_output() -> Result<()> {
 }
 
 /// Counts connected, enabled outputs in `kscreen-doctor --json`.
+///
+/// KScreen omits `enabled` for outputs that cannot be disabled, and treats
+/// them as enabled, so a missing field counts as enabled.
 fn kde_enabled_output_count(json: &[u8]) -> Option<usize> {
     let config: serde_json::Value = serde_json::from_slice(json).ok()?;
     let outputs = config.get("outputs")?.as_array()?;
+    let flag = |output: &serde_json::Value, name: &str| {
+        output.get(name).and_then(serde_json::Value::as_bool)
+    };
     Some(
         outputs
             .iter()
             .filter(|output| {
-                output.get("connected").and_then(serde_json::Value::as_bool) == Some(true)
-                    && output.get("enabled").and_then(serde_json::Value::as_bool) == Some(true)
+                flag(output, "connected") == Some(true) && flag(output, "enabled") != Some(false)
             })
             .count(),
     )
@@ -350,6 +355,9 @@ mod tests {
             {"name": "HDMI-A-1", "connected": true, "enabled": false}
         ]}"#;
         assert_eq!(kde_enabled_output_count(one), Some(1));
+        // KScreen omits `enabled` for an output that cannot be disabled.
+        let fixed = br#"{"outputs": [{"name": "eDP-1", "connected": true}]}"#;
+        assert_eq!(kde_enabled_output_count(fixed), Some(1));
         assert_eq!(kde_enabled_output_count(b"not json"), None);
     }
 

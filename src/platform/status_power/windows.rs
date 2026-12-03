@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{App, Subscription};
 use windows::{
     Win32::{
@@ -27,6 +27,7 @@ use windows::{
 };
 
 use super::{BatteryReading, DisplayPowerWindow, IdleRequest, format_windows_battery};
+use crate::platform::display_windows::active_display_target_count;
 
 /// Owns the Windows idle requests and renews them after a manual suspend.
 pub(super) struct DisplayPowerMonitor {
@@ -217,6 +218,13 @@ pub(super) fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<
         return send_wake_input();
     }
     const MONITOR_OFF: isize = 2;
+    // GPUI counts HMONITOR handles, and one handle can cover several cloned
+    // monitors. The command turns off all of them, so count the targets.
+    match active_display_target_count() {
+        Some(1) => {}
+        Some(count) => bail!("sleep needs one display, and {count} are active"),
+        None => bail!("could not count the active displays"),
+    }
     let hwnd = window
         .hwnd
         .context("no status window can send the monitor command")?;
