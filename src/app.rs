@@ -93,10 +93,13 @@ impl StatusDashboardProfile {
 /// Replace the Linux dashboard while keeping its supervising process alive.
 #[cfg(target_os = "linux")]
 pub(crate) fn replace_status_dashboard(
-    profile: StatusDashboardProfile,
+    mut profile: StatusDashboardProfile,
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let previous = cx.global::<StatusDisplayRoot>().0.clone();
+    // Keep the camera choice from memory. A failed save can leave an older
+    // choice on disk, such as detection still on after the user turned it off.
+    profile.carousel.state.presence = previous.read(cx).status_presence_settings(cx);
     let replacement = profile.open_dashboard(cx);
     anyhow::ensure!(
         replacement.read(cx).has_status_window(),
