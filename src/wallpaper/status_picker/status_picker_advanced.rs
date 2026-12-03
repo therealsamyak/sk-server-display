@@ -13,7 +13,8 @@ use gpui::{
 
 use super::{
     ButtonTone, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE,
-    PICKER_TEXT, StatusPicker, StatusPickerEvent, button, selected_tone, validation_notice,
+    PICKER_TEXT, StatusPicker, StatusPickerEvent, button, picker_column, read_numeric_input,
+    selected_tone, wrapping_picker_row, write_numeric_inputs,
 };
 use crate::platform::{
     AppIconText, HIDE_APP_ICON_TEXT, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS,
@@ -47,14 +48,7 @@ fn presence_timeout_parts(seconds: u32) -> [u32; 2] {
 
 /// Reads the minutes and seconds fields. Empty fields count as zero.
 fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
-    let parse = |text: &str| {
-        if text.is_empty() {
-            Some(0)
-        } else {
-            text.parse::<u32>().ok()
-        }
-    };
-    let (minutes, seconds) = (parse(minutes)?, parse(seconds)?);
+    let (minutes, seconds) = (read_numeric_input(minutes)?, read_numeric_input(seconds)?);
     if seconds >= SECONDS_PER_MINUTE {
         return None;
     }
@@ -112,15 +106,12 @@ impl StatusPicker {
 
     /// Writes a sleep time into the minutes and seconds fields.
     fn show_presence_timeout(&self, seconds: NonZeroU32, window: &Window, cx: &mut Context<Self>) {
-        for (field, value) in self
-            .presence_timeout
-            .iter()
-            .zip(presence_timeout_parts(seconds.get()))
-        {
-            field.update(cx, |field, cx| {
-                field.set_picker_input(value.to_string(), window, cx)
-            });
-        }
+        write_numeric_inputs(
+            &self.presence_timeout,
+            presence_timeout_parts(seconds.get()),
+            window,
+            cx,
+        );
     }
 
     fn read_presence_timeout(&self, cx: &App) -> Option<NonZeroU32> {
@@ -179,9 +170,7 @@ impl StatusPicker {
             .overflow_y_scroll()
             .p_5()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                picker_column()
                     .gap_6()
                     .w_full()
                     .max_w(px(SLEEP_SETTINGS_WIDTH))
@@ -263,13 +252,11 @@ impl StatusPicker {
         cameras: &[PresenceCameraChoice],
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_col()
+        picker_column()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Camera"))
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                wrapping_picker_row().children(
                     cameras
                         .iter()
                         .zip(presence_camera_labels(
@@ -307,37 +294,25 @@ impl StatusPicker {
     }
 
     fn sleep_after_fields(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Sleep after"))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_2()
-                    .children(PRESENCE_TIMEOUT_FIELDS.iter().enumerate().map(
-                        |(index, &(label, limit))| {
-                            self.number_field(&self.presence_timeout[index], label, limit, cx)
-                        },
-                    ))
-                    .child(
-                        button("save-sleep-time", "Save", ButtonTone::Normal).on_click(
-                            cx.listener(|picker, _, window, cx| {
-                                picker.save_presence_timeout(window, cx);
-                            }),
-                        ),
-                    ),
-            )
-            .children(self.presence_validation.map(validation_notice))
+        Self::duration_editor(
+            "Sleep after",
+            self.presence_timeout.iter().zip(PRESENCE_TIMEOUT_FIELDS),
+            (
+                button("save-sleep-time", "Save", ButtonTone::Normal).on_click(cx.listener(
+                    |picker, _, window, cx| {
+                        picker.save_presence_timeout(window, cx);
+                    },
+                )),
+                self.presence_validation,
+            ),
+            cx,
+        )
     }
 }
 
 /// Titled group of settings on the Advanced page.
 fn settings_section(title: &'static str) -> Div {
-    div().flex().flex_col().gap_4().child(
+    picker_column().gap_4().child(
         div()
             .text_size(px(18.))
             .font_weight(FontWeight::SEMIBOLD)
@@ -351,9 +326,7 @@ fn settings_switch_row(
     description: Option<&'static str>,
     switch: Stateful<Div>,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
+    picker_column()
         .gap_1()
         .child(
             div()
@@ -427,9 +400,7 @@ fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Di
             .text_color(rgb(PICKER_MUTED))
             .child("No camera image"),
     };
-    div()
-        .flex()
-        .flex_col()
+    picker_column()
         .gap_2()
         .child(
             div()
