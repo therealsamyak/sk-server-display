@@ -222,7 +222,10 @@ def check_sleep_without_camera(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
     state = home / "server-status-display" / "status-display-state.toml"
-    running, words = open_advanced_tab(binary, session, helper, home, frames, "sleep", {})
+    # An empty fixture list hides the host's cameras, so this case never opens one.
+    running, words = open_advanced_tab(
+        binary, session, helper, home, frames, "sleep", {"STATUS_DISPLAY_CAMERA_FIXTURE": ""},
+    )
     try:
         if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
             raise RuntimeError("Sleep was on before the user turned it on")

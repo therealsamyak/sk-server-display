@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::ensure;
 use futures_lite::future::race;
-use gpui::{App, AppContext as _, Context, Entity, RenderImage, Task};
+use gpui::{App, AppContext as _, Context, Entity, RenderImage, Subscription, Task};
 use image::{Frame, RgbImage};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,9 @@ pub(crate) const MAX_PRESENCE_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
 const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// The controller checks the absence timer at this interval.
 const PRESENCE_TICK: Duration = Duration::from_secs(1);
+/// Longest wait for a camera frame. After it, the camera counts as stopped,
+/// so a stalled camera never reads as absence.
+const PRESENCE_FRAME_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Saved camera sleep settings from the Settings menu.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -73,6 +76,43 @@ impl PresenceSettings {
             "sleep time must be from 10 seconds to 24 hours"
         );
         Ok(())
+    }
+}
+
+/// Shown when the computer cannot be kept awake while the display sleeps.
+const DISPLAY_HOLD_FAILED_TEXT: &str =
+    "Sleep needs the computer to stay awake, and the system did not allow it.";
+
+/// True when the camera opened but sent no frame within the deadline.
+fn presence_frames_stalled(last_frame_at: Option<Instant>, now: Instant) -> bool {
+    last_frame_at.is_some_and(|last| now.saturating_duration_since(last) >= PRESENCE_FRAME_DEADLINE)
+}
+
+/// What a display sleep does after the system hold changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayHoldStep {
+    /// Nothing to do, or the hold is still starting.
+    Wait,
+    /// The hold is active. Send the waiting sleep.
+    SendSleep,
+    /// The hold failed before the sleep was sent. Keep the display on.
+    CancelSleep,
+    /// The hold failed while the display sleeps. Wake it.
+    WakeDisplay,
+}
+
+/// Selects the display step for a waiting sleep, a sleeping display, and the
+/// system hold: `Some(true)` active, `Some(false)` failed, `None` starting.
+fn display_hold_step(
+    sleep_pending: bool,
+    asleep: bool,
+    hold_ready: Option<bool>,
+) -> DisplayHoldStep {
+    match (hold_ready, sleep_pending, asleep) {
+        (Some(true), true, _) => DisplayHoldStep::SendSleep,
+        (Some(false), true, _) => DisplayHoldStep::CancelSleep,
+        (Some(false), false, true) => DisplayHoldStep::WakeDisplay,
+        _ => DisplayHoldStep::Wait,
     }
 }
 
@@ -216,6 +256,10 @@ pub(crate) struct StatusPresence {
     tracker: Option<PresenceTracker>,
     display_error: Option<String>,
     display_power: DisplayPowerQueue,
+    /// The display sleeps once the system hold keeps the computer awake.
+    sleep_pending: bool,
+    /// When the worker last reported a frame, or the camera opened.
+    last_frame_at: Option<Instant>,
     session: Option<Task<()>>,
     cameras: Vec<PresenceCameraChoice>,
     camera_list: Option<Task<()>>,
@@ -224,6 +268,7 @@ pub(crate) struct StatusPresence {
     /// Shared with the camera worker. Filled only while the Advanced page is open.
     preview: Arc<PresencePreview>,
     preview_image: Option<Arc<RenderImage>>,
+    _power_watch: Subscription,
 }
 
 /// Result of one checked frame.
@@ -241,6 +286,7 @@ impl StatusPresence {
         power: Entity<StatusPower>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
         let mut presence = Self {
             settings: PresenceSettings::default(),
             power,
@@ -248,12 +294,15 @@ impl StatusPresence {
             tracker: None,
             display_error: None,
             display_power: DisplayPowerQueue::default(),
+            sleep_pending: false,
+            last_frame_at: None,
             session: None,
             cameras: Vec::new(),
             camera_list: None,
             last_check: None,
             preview: Arc::default(),
             preview_image: None,
+            _power_watch: power_watch,
         };
         presence.apply_presence_settings(settings, cx);
         presence
@@ -417,10 +466,7 @@ impl StatusPresence {
                             )),
                             cx,
                         ),
-                        None => {
-                            presence.check_presence_timer(cx);
-                            true
-                        }
+                        None => presence.check_presence_timer(cx),
                     });
                     match watching {
                         Ok(true) => {}
@@ -460,12 +506,14 @@ impl StatusPresence {
                     self.settings.absence_timeout(),
                     now,
                 ));
+                self.last_frame_at = Some(now);
                 self.set_power_hold(PresenceHold::Awake, cx);
                 true
             }
             PresenceSignal::FrameChecked { person, score } => {
                 log::debug!("camera sleep frame: person {person}, score {score}%");
                 self.last_check = Some(PresenceCheck { person, score });
+                self.last_frame_at = Some(now);
                 self.show_presence_preview(cx);
                 let command = self
                     .tracker
@@ -485,20 +533,34 @@ impl StatusPresence {
         watching
     }
 
-    fn check_presence_timer(&mut self, cx: &mut Context<Self>) {
+    /// Checks the absence timer and the frame deadline. Returns false when
+    /// the camera stopped sending frames.
+    fn check_presence_timer(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        if presence_frames_stalled(self.last_frame_at, now) {
+            return self.handle_presence_signal(
+                PresenceSignal::Failed(PresenceFailure::CameraError(
+                    "the camera stopped sending frames".into(),
+                )),
+                cx,
+            );
+        }
         let Some(tracker) = &mut self.tracker else {
-            return;
+            return true;
         };
-        if let Some(command) = tracker.check_absence(Instant::now()) {
+        if let Some(command) = tracker.check_absence(now) {
             self.run_display_command(command, cx);
             cx.notify();
         }
+        true
     }
 
     /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
     fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
-        let asleep = self.tracker.is_some_and(|tracker| tracker.asleep);
+        let asleep = self.tracker.is_some_and(|tracker| tracker.asleep) && !self.sleep_pending;
         self.tracker = None;
+        self.sleep_pending = false;
+        self.last_frame_at = None;
         self.last_check = None;
         self.clear_presence_preview(cx);
         if phase == PresencePhase::Off {
@@ -516,26 +578,73 @@ impl StatusPresence {
         match command {
             PresenceDisplayCommand::Sleep => self.sleep_display(cx),
             PresenceDisplayCommand::Wake => {
-                self.wake_display(cx);
+                // A sleep that waits for the system hold never reached the display.
+                if !std::mem::take(&mut self.sleep_pending) {
+                    self.wake_display(cx);
+                }
                 self.set_power_hold(PresenceHold::Awake, cx);
             }
         }
     }
 
     fn sleep_display(&mut self, cx: &mut Context<Self>) {
-        if let Err(limitation) = check_display_sleep_scope(cx.displays().len()) {
-            log::info!("camera sleep skipped: {limitation}");
-            self.display_error = Some(limitation);
-            if let Some(tracker) = &mut self.tracker {
-                tracker.cancel_sleep(Instant::now());
-            }
+        if self.display_sleep_blocked(cx) {
             return;
         }
         self.display_error = None;
-        // Release the display hold first. The system hold keeps the computer
-        // awake, so detection continues while the display sleeps.
+        // Swap the display hold for a system-only hold. The display sleeps
+        // only after the system hold is active, so the computer stays awake
+        // and detection continues while the display sleeps.
         self.set_power_hold(PresenceHold::Asleep, cx);
-        self.send_display_power(false, cx);
+        self.sleep_pending = true;
+        self.check_power_hold(cx);
+    }
+
+    /// Sends a waiting sleep once the system hold is active. Keeps the display
+    /// on when the hold fails, because the computer could then suspend and
+    /// stop detection.
+    fn check_power_hold(&mut self, cx: &mut Context<Self>) {
+        let asleep = self.tracker.is_some_and(|tracker| tracker.asleep);
+        let step = display_hold_step(
+            self.sleep_pending,
+            asleep,
+            self.power.read(cx).system_hold_ready(),
+        );
+        match step {
+            DisplayHoldStep::Wait => {}
+            DisplayHoldStep::SendSleep => {
+                self.sleep_pending = false;
+                self.send_display_power(false, cx);
+            }
+            DisplayHoldStep::CancelSleep => {
+                self.sleep_pending = false;
+                self.cancel_display_sleep(DISPLAY_HOLD_FAILED_TEXT.into(), cx);
+            }
+            DisplayHoldStep::WakeDisplay => {
+                self.cancel_display_sleep(DISPLAY_HOLD_FAILED_TEXT.into(), cx);
+                self.wake_display(cx);
+            }
+        }
+    }
+
+    /// True when the display must stay on because other displays are connected.
+    fn display_sleep_blocked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Err(limitation) = check_display_sleep_scope(cx.displays().len()) else {
+            return false;
+        };
+        log::info!("camera sleep skipped: {limitation}");
+        self.cancel_display_sleep(limitation, cx);
+        true
+    }
+
+    /// Keeps the display on, shows why, and starts a new absence period.
+    fn cancel_display_sleep(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.display_error = Some(reason);
+        if let Some(tracker) = &mut self.tracker {
+            tracker.cancel_sleep(Instant::now());
+            self.set_power_hold(PresenceHold::Awake, cx);
+        }
+        cx.notify();
     }
 
     fn wake_display(&mut self, cx: &mut Context<Self>) {
@@ -549,6 +658,13 @@ impl StatusPresence {
     }
 
     fn start_display_power(&mut self, on: bool, cx: &mut Context<Self>) {
+        // A sleep can wait in the queue. Check the displays again before it runs.
+        if !on && self.display_sleep_blocked(cx) {
+            if let Some(next) = self.display_power.finish_display_power(on) {
+                self.start_display_power(next, cx);
+            }
+            return;
+        }
         let change = cx.background_spawn(set_status_display_power(on));
         cx.spawn(async move |presence, cx| {
             let result = change.await;
@@ -569,19 +685,26 @@ impl StatusPresence {
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = result {
-            log::warn!(
-                "could not {} the display: {error:#}",
-                if on { "wake" } else { "sleep" }
-            );
-            if on {
-                self.display_error = Some(format!("Could not wake the display: {error:#}."));
+            let text = if on {
+                format!("Could not wake the display: {error:#}.")
             } else {
-                self.display_error = Some(format!("Could not sleep the display: {error:#}."));
-                // The display did not sleep. Do not wait for a wake that has nothing to undo.
-                if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
-                    tracker.cancel_sleep(Instant::now());
-                    self.set_power_hold(PresenceHold::Awake, cx);
+                format!("Could not sleep the display: {error:#}.")
+            };
+            // A failed wake repeats each frame. Log each new error once.
+            if self.display_error.as_ref() != Some(&text) {
+                log::warn!("{text}");
+            }
+            self.display_error = Some(text);
+            if on {
+                // The display can still be dark. The next frame with a person
+                // tries again, and stopping detection wakes it.
+                if let Some(tracker) = &mut self.tracker {
+                    tracker.asleep = true;
                 }
+            } else if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep) {
+                // The display did not sleep. Do not wait for a wake that has nothing to undo.
+                tracker.cancel_sleep(Instant::now());
+                self.set_power_hold(PresenceHold::Awake, cx);
             }
         }
         if let Some(next) = self.display_power.finish_display_power(on) {
@@ -601,6 +724,37 @@ mod tests {
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn display_sleeps_only_after_the_system_hold_is_active() {
+        use DisplayHoldStep::*;
+        // The hold starts on Linux: the sleep waits.
+        assert_eq!(display_hold_step(true, true, None), Wait);
+        assert_eq!(display_hold_step(true, true, Some(true)), SendSleep);
+        // A rejected hold keeps the display on, so the computer cannot suspend dark.
+        assert_eq!(display_hold_step(true, true, Some(false)), CancelSleep);
+        // A hold that fails later wakes a sleeping display.
+        assert_eq!(display_hold_step(false, true, Some(false)), WakeDisplay);
+        assert_eq!(display_hold_step(false, false, Some(false)), Wait);
+        assert_eq!(display_hold_step(false, true, Some(true)), Wait);
+    }
+
+    #[test]
+    fn stalled_camera_frames_stop_detection() {
+        let start = Instant::now();
+        assert!(!presence_frames_stalled(
+            None,
+            start + PRESENCE_FRAME_DEADLINE
+        ));
+        assert!(!presence_frames_stalled(
+            Some(start),
+            start + PRESENCE_FRAME_DEADLINE - Duration::from_secs(1)
+        ));
+        assert!(presence_frames_stalled(
+            Some(start),
+            start + PRESENCE_FRAME_DEADLINE
+        ));
+    }
 
     #[test]
     fn camera_check_counts_down_to_sleep() {
