@@ -1,6 +1,6 @@
 //! Check for a GitHub release and present its result in the dashboard.
 
-use std::{process::ChildStdin, time::Instant};
+use std::time::Instant;
 
 use gpui::{App, AppContext as _, Context, Div, Entity, FontWeight, div, prelude::*, px};
 
@@ -8,7 +8,7 @@ use crate::{
     dashboard::StatusExitSignal,
     platform::{
         status_release::{ReleaseCheck, ReleaseUpdate},
-        status_reload::{commit_app_reload, start_app_reload},
+        status_reload::{PreparedAppReload, start_app_reload},
         status_update::{PreparedAppUpdate, prepare_app_update},
     },
     status_fonts::STATUS_SANS_FONT_FAMILY,
@@ -25,7 +25,7 @@ enum StatusProcessLaunch {
 }
 
 enum PreparedStatusProcess {
-    Reload(ChildStdin),
+    Reload(PreparedAppReload),
     Install(PreparedAppUpdate),
 }
 
@@ -189,7 +189,7 @@ impl StatusView {
             }
             let committed = cx.update(|cx| {
                 match process.and_then(|process| match process {
-                    PreparedStatusProcess::Reload(signal) => commit_app_reload(signal),
+                    PreparedStatusProcess::Reload(reload) => reload.commit_app_reload(),
                     PreparedStatusProcess::Install(update) => update.start_update_worker(),
                 }) {
                     Ok(signal) => {
