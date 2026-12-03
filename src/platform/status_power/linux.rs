@@ -211,7 +211,13 @@ pub(super) async fn set_display_power(on: bool) -> Result<()> {
         Some(LinuxDisplayPower::KdeWayland) => {
             run_display_power_command("kscreen-doctor", &["--dpms", if on { "on" } else { "off" }])
         }
-        Some(LinuxDisplayPower::Gnome) => set_mutter_power_save(on).await,
+        Some(LinuxDisplayPower::Gnome) => {
+            // Mutter on X11 also uses server-wide DPMS.
+            if !on && !wayland {
+                ensure_one_x11_monitor()?;
+            }
+            set_mutter_power_save(on).await
+        }
         Some(LinuxDisplayPower::X11) => {
             // GPUI counts X screens, and one screen can span several monitors.
             // `xset` turns all of them off, so count the monitors first.
