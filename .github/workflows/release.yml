@@ -71,6 +71,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Verify the bundled model
+        run: sha256sum --check assets/models/SHA256SUMS
+
   build:
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
