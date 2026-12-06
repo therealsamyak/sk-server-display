@@ -352,19 +352,18 @@ impl StatusCarousel {
         style == WallpaperId::PLAIN || self.wallpaper_path(style).is_some()
     }
 
-    /// Update the preset gallery while preserving the active slide when available.
+    /// Refresh the preset gallery and retry failed preset artwork.
     pub fn replace_wallpaper_presets(
         &mut self,
         presets: Option<HashMap<StatusStyleName, PathBuf>>,
     ) -> bool {
         let changed = self.presets.as_deref() != presets.as_ref();
         let playing_all = self.state.playback == StatusPlaybackMode::Slideshow(PlaylistChoice::All);
-        let retry_all = playing_all
-            && self
-                .failed
-                .iter()
-                .any(|id| matches!(id, WallpaperId::Preset(_)));
-        if !changed && !retry_all {
+        let retry_failed_presets = self
+            .failed
+            .iter()
+            .any(|id| matches!(id, WallpaperId::Preset(_)));
+        if !changed && !retry_failed_presets {
             return false;
         }
         self.presets = presets.map(Arc::new);
@@ -604,6 +603,36 @@ mod tests {
         assert!(carousel.replace_wallpaper_presets(Some(presets)));
         assert_eq!(carousel.current, Preset(CyreneBow));
         assert_eq!(carousel.adjacent_slide(false), Some(Preset(FurinaDeep)));
+    }
+
+    #[test]
+    fn refresh_retries_failed_presets_in_fixed_and_saved_slideshows() {
+        let preset = Preset(CyreneBow);
+        let presets = HashMap::from([(CyreneBow, PathBuf::from("cyrene-bow.png"))]);
+        let list = StatusPlaylist {
+            name: "Custom".into(),
+            styles: vec![preset],
+            interval_minutes: DEFAULT_SLIDESHOW_INTERVAL,
+        };
+        for playback in [
+            StatusPlaybackMode::Fixed(preset),
+            StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites),
+            StatusPlaybackMode::Slideshow(PlaylistChoice::Custom(list.name.clone())),
+        ] {
+            let mut state = StatusPlayback {
+                playback,
+                ..StatusPlayback::default()
+            };
+            state.settings.favorites.styles.push(preset);
+            state.settings.slideshows.push(list.clone());
+            let mut carousel =
+                StatusCarousel::new_status_carousel(state, None, Some(presets.clone()));
+            carousel.skip_failed_wallpaper(preset);
+            assert_eq!(carousel.current, WallpaperId::PLAIN);
+
+            assert!(carousel.replace_wallpaper_presets(Some(presets.clone())));
+            assert_eq!(carousel.current, preset);
+        }
     }
 
     #[test]

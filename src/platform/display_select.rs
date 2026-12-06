@@ -11,50 +11,107 @@ pub struct DisplayChoice {
     pub id: DisplayId,
     pub bounds: Bounds<Pixels>,
     pub label: String,
+    /// Whether the selected display can host a Wayland fullscreen layer surface.
+    pub layer_shell: bool,
 }
 
-/// Returns all displays in left-to-right, top-to-bottom order.
-pub fn ordered_status_displays(cx: &App) -> Vec<Rc<dyn PlatformDisplay>> {
-    let mut displays = cx.displays();
-    displays.sort_by(|a, b| {
-        let (a, b) = (a.bounds().origin, b.bounds().origin);
-        a.x.partial_cmp(&b.x)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    displays
+/// Platform displays and their bounds in compositor coordinates.
+pub(crate) struct StatusDisplays {
+    displays: Vec<(Rc<dyn PlatformDisplay>, Bounds<Pixels>)>,
+    layer_shell: bool,
 }
 
-/// Chooses the status display for a selector. Returns `None` with no displays.
-pub fn choose_status_display(selector: DisplaySelector, cx: &App) -> Option<DisplayChoice> {
-    let displays = ordered_status_displays(cx);
-    let number_of = |id: DisplayId| displays.iter().position(|d| d.id() == id).map(|i| i + 1);
-    let choice = |display: &Rc<dyn PlatformDisplay>, detail: &str| {
-        let number = number_of(display.id()).unwrap_or(0);
-        DisplayChoice {
-            id: display.id(),
-            bounds: display.bounds(),
-            label: format!("Display {number} of {} ({detail})", displays.len()),
+impl StatusDisplays {
+    /// Read outputs in left-to-right, top-to-bottom order.
+    pub(crate) fn read(
+        cx: &App,
+        #[cfg(target_os = "linux")] layout: Option<&super::status_wayland::WaylandOutputLayout>,
+    ) -> Self {
+        #[cfg(target_os = "linux")]
+        let layer_shell = layout.is_some_and(|layout| layout.layer_shell);
+        #[cfg(not(target_os = "linux"))]
+        let layer_shell = false;
+        let mut displays: Vec<_> = cx
+            .displays()
+            .into_iter()
+            .map(|display| {
+                let bounds = display.bounds();
+                #[cfg(target_os = "linux")]
+                let bounds = layout
+                    .and_then(|layout| {
+                        display
+                            .uuid()
+                            .ok()
+                            .and_then(|id| layout.bounds.get(&id).copied())
+                    })
+                    .unwrap_or(bounds);
+                (display, bounds)
+            })
+            .collect();
+        displays.sort_by(|(_, a), (_, b)| {
+            f32::from(a.origin.x)
+                .total_cmp(&f32::from(b.origin.x))
+                .then_with(|| f32::from(a.origin.y).total_cmp(&f32::from(b.origin.y)))
+        });
+        Self {
+            layer_shell: layer_shell && displays.len() > 1,
+            displays,
         }
-    };
+    }
 
-    match selector {
-        DisplaySelector::Number(number) => {
-            let display = displays.get(number - 1).or_else(|| displays.first())?;
-            Some(choice(display, "selected"))
-        }
-        DisplaySelector::Primary => {
-            primary_or_first(cx, &displays).map(|(d, detail)| choice(&d, detail))
-        }
-        DisplaySelector::Auto => {
-            #[cfg(target_os = "windows")]
-            {
-                use crate::platform::display_windows::find_physical_windows_display;
-                if let Some((display, description)) = find_physical_windows_display(&displays) {
-                    return Some(choice(display, &description));
-                }
+    /// Select the next numbered display after the current display.
+    pub(crate) fn next_display(&self, current: Option<DisplayId>) -> Option<DisplaySelector> {
+        let index = current
+            .and_then(|id| {
+                self.displays
+                    .iter()
+                    .position(|(display, _)| display.id() == id)
+            })
+            .unwrap_or(0);
+        (!self.displays.is_empty())
+            .then(|| DisplaySelector::Number((index + 1) % self.displays.len() + 1))
+    }
+
+    /// Choose the display for the requested selector.
+    pub(crate) fn choose(&self, selector: DisplaySelector, cx: &App) -> Option<DisplayChoice> {
+        let displays: Vec<_> = self
+            .displays
+            .iter()
+            .map(|(display, _)| display.clone())
+            .collect();
+        let choice = |display: &Rc<dyn PlatformDisplay>, detail: &str| {
+            let index = self
+                .displays
+                .iter()
+                .position(|(entry, _)| entry.id() == display.id())?;
+            Some(DisplayChoice {
+                id: display.id(),
+                bounds: self.displays.get(index)?.1,
+                label: format!("Display {} of {} ({detail})", index + 1, displays.len()),
+                layer_shell: self.layer_shell,
+            })
+        };
+        match selector {
+            DisplaySelector::Last => choice(displays.last()?, "last"),
+            DisplaySelector::Number(number) => choice(
+                displays.get(number - 1).or_else(|| displays.first())?,
+                "selected",
+            ),
+            DisplaySelector::Primary => {
+                let (display, detail) = primary_or_first(cx, &displays)?;
+                choice(&display, detail)
             }
-            primary_or_first(cx, &displays).map(|(d, detail)| choice(&d, detail))
+            DisplaySelector::Auto => {
+                #[cfg(target_os = "windows")]
+                {
+                    use crate::platform::display_windows::find_physical_windows_display;
+                    if let Some((display, detail)) = find_physical_windows_display(&displays) {
+                        return choice(&display, &detail);
+                    }
+                }
+                let (display, detail) = primary_or_first(cx, &displays)?;
+                choice(&display, detail)
+            }
         }
     }
 }

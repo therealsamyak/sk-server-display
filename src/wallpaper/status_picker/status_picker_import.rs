@@ -1,11 +1,11 @@
 //! Import editor for a local image and its panel layout.
 
-use std::{num::NonZeroU32, path::PathBuf};
+use std::{future::Future, num::NonZeroU32, path::PathBuf};
 
 use anyhow::Context as _;
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, PathPromptOptions, Styled as _, Window, div,
-    prelude::*, px, rgb,
+    App, AppContext as _, Context, Div, Entity, EntityId, PathPromptOptions, Styled as _, Window,
+    div, prelude::*, px, rgb,
 };
 
 use super::{
@@ -93,43 +93,74 @@ impl StatusPicker {
         });
     }
 
-    fn browse_for_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let response = cx.prompt_for_paths(PathPromptOptions {
+    /// Identify the current wallpaper import form by its path input.
+    pub(crate) fn wallpaper_import_form_id(&self) -> Option<EntityId> {
+        self.import.as_ref().map(|form| form.path.entity_id())
+    }
+
+    /// Capture the platform's active window before waiting for the image path.
+    pub(crate) fn choose_wallpaper_file(
+        cx: &App,
+    ) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + use<> {
+        let result = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Choose wallpaper".into()),
         });
-        cx.spawn_in(window, async move |picker, window| {
-            let chosen = response
+        async move {
+            result
                 .await
-                .context("file picker closed")
-                .and_then(|result| result);
-            if let Err(error) = picker.update_in(window, |picker, window, cx| {
-                let Some(form) = &picker.import else { return };
-                match chosen {
-                    Ok(Some(paths)) => {
-                        if let Some(path) = paths.into_iter().next()
-                            && let Err(error) = picker.accept_wallpaper_path(path, window, cx)
-                        {
-                            picker.set_save_error(Some(format!("{error:#}")), cx);
-                        }
-                    }
-                    Ok(None) => form
-                        .path
-                        .update(cx, |path, cx| path.focus_picker_input(window, cx)),
-                    Err(error) => picker.set_save_error(
-                        Some(format!(
-                            "Could not open the file picker. Enter the image path. {error:#}"
-                        )),
-                        cx,
-                    ),
-                }
+                .context("file picker closed")?
+                .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
+        }
+    }
+
+    /// Open the file chooser from an ordinary dashboard window.
+    pub(crate) fn prompt_wallpaper_file(&self, cx: &mut Context<Self>) {
+        let Some(form) = self.wallpaper_import_form_id() else {
+            return;
+        };
+        let request = Self::choose_wallpaper_file(cx);
+        cx.spawn(async move |picker, cx| {
+            let chosen = request.await;
+            if let Err(error) = picker.update_in(cx, |picker, window, cx| {
+                picker.apply_wallpaper_file(form, chosen, window, cx);
             }) {
                 log::debug!("wallpaper picker closed: {error:#}");
             }
         })
         .detach();
+    }
+
+    /// Apply the chooser result when its originating import form is still open.
+    pub(crate) fn apply_wallpaper_file(
+        &mut self,
+        form_id: EntityId,
+        chosen: anyhow::Result<Option<PathBuf>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &self.import else { return };
+        if form.path.entity_id() != form_id {
+            return;
+        }
+        match chosen {
+            Ok(Some(path)) => {
+                if let Err(error) = self.accept_wallpaper_path(path, window, cx) {
+                    self.set_save_error(Some(format!("{error:#}")), cx);
+                }
+            }
+            Ok(None) => form
+                .path
+                .update(cx, |path, cx| path.focus_picker_input(window, cx)),
+            Err(error) => self.set_save_error(
+                Some(format!(
+                    "Could not open the file picker. Enter the image path. {error:#}"
+                )),
+                cx,
+            ),
+        }
     }
 
     fn accept_wallpaper_path(
@@ -227,8 +258,8 @@ impl StatusPicker {
                                                     "Browse…",
                                                     ButtonTone::Normal,
                                                 )
-                                                .on_click(cx.listener(|picker, _, window, cx| {
-                                                    picker.browse_for_wallpaper(window, cx)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(StatusPickerEvent::Browse)
                                                 })),
                                             ),
                                     )

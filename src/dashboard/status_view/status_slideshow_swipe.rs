@@ -6,8 +6,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, ObjectFit, Pixels, Point, RenderImage, StyledImage as _,
-    Window, div, img, prelude::*, px,
+    AppContext as _, Context, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, StyledImage as _, Window, div, img,
+    prelude::*, px,
 };
 use time::OffsetDateTime;
 
@@ -20,7 +21,8 @@ use crate::{
     wallpaper::WallpaperId,
 };
 
-const SWIPE_SLOP: Pixels = px(12.);
+/// Pointer movement required to classify a press as a swipe.
+pub(super) const SWIPE_SLOP: Pixels = px(12.);
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
 
 /// A pending drag or a slide moving horizontally.
@@ -47,6 +49,42 @@ pub(super) struct IncomingPanels {
 }
 
 impl StatusView {
+    /// Track swipes above the cards that block wallpaper clicks.
+    pub(super) fn slideshow_drag_surface(&self, cx: &Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                    view.begin_swipe(event.position, cx);
+                    view.pointer_pressed = true;
+                }),
+            )
+            .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, window, cx| {
+                if event.button == MouseButton::Left {
+                    view.finish_slideshow_press(window, cx);
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| view.finish_slideshow_press(window, cx)),
+            )
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
+                if event.dragging() {
+                    view.drag_swipe(event.position, window, cx);
+                }
+            }))
+    }
+
+    fn finish_slideshow_press(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.end_swipe(window, cx);
+        if self.pointer_pressed {
+            self.pointer_pressed = false;
+            cx.notify();
+        }
+    }
+
     /// Whether a slide is moving horizontally.
     pub(super) fn swipe_in_motion(&self) -> bool {
         matches!(
@@ -72,6 +110,7 @@ impl StatusView {
             || !self.details.is_empty()
             || self.btop.is_some()
             || self.update_dialog.is_some()
+            || self.refresh_controls_hovered
             || self.pointer_pressed
             || self.swipe_in_motion()
         {
@@ -114,11 +153,12 @@ impl StatusView {
     }
 
     /// Track a press while a slideshow wallpaper can take gestures.
-    pub(super) fn begin_swipe(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
+    fn begin_swipe(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
         self.swipe_consumed = false;
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
             && self.picker.is_none()
             && self.update_dialog.is_none()
+            && !self.refresh_controls_hovered
             && self.preview.is_none()
             && self.btop.is_none()
             && self.carousel.read(cx).playing_playlist().is_some()
@@ -128,12 +168,7 @@ impl StatusView {
     }
 
     /// Follow horizontal movement after it exceeds the tap tolerance.
-    pub(super) fn drag_swipe(
-        &mut self,
-        position: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn drag_swipe(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let origin = match self.swipe {
             Some(SlideshowSwipe::Pressed(origin) | SlideshowSwipe::Dragging { origin, .. }) => {
                 origin
@@ -149,6 +184,7 @@ impl StatusView {
             }
             if vertical >= horizontal {
                 self.swipe = None;
+                self.swipe_consumed = true;
                 return;
             }
         }
@@ -161,7 +197,7 @@ impl StatusView {
     }
 
     /// Suppress the tap and continue from the released offset to the selected edge.
-    pub(super) fn end_swipe(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn end_swipe(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(SlideshowSwipe::Dragging { offset, .. }) = self.swipe else {
             if matches!(self.swipe, Some(SlideshowSwipe::Pressed(_))) {
                 self.swipe = None;
