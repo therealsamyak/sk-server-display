@@ -40,37 +40,26 @@ pub enum FeedFreshness {
     Offline,
 }
 
-/// Classifies feed freshness from the age of the last successful poll.
-pub fn classify_feed_freshness(
+/// Classifies feed freshness and gives the time until the next change.
+pub fn feed_freshness(
     policy: &FreshnessPolicy,
     last_success_age: Option<Duration>,
     running_for: Duration,
-) -> FeedFreshness {
-    match last_success_age {
-        None if running_for >= policy.offline_after => FeedFreshness::Offline,
+) -> (FeedFreshness, Option<Duration>) {
+    let age = last_success_age.unwrap_or(running_for);
+    let before_stale = last_success_age.is_some() && age < policy.stale_after;
+    let freshness = match last_success_age {
+        _ if age >= policy.offline_after => FeedFreshness::Offline,
         None => FeedFreshness::Waiting,
-        Some(age) if age >= policy.offline_after => FeedFreshness::Offline,
-        Some(age) if age >= policy.stale_after => FeedFreshness::Stale,
-        Some(_) => FeedFreshness::Live,
-    }
-}
-
-/// Time until the freshness of a feed changes next, with the same inputs as
-/// [`classify_feed_freshness`]. `None` when the feed is offline and stays
-/// offline until a poll succeeds.
-pub fn next_freshness_change(
-    policy: &FreshnessPolicy,
-    last_success_age: Option<Duration>,
-    running_for: Duration,
-) -> Option<Duration> {
-    let (age, limits) = match last_success_age {
-        Some(age) => (age, [policy.stale_after, policy.offline_after]),
-        None => (running_for, [policy.offline_after, policy.offline_after]),
+        Some(_) if before_stale => FeedFreshness::Live,
+        Some(_) => FeedFreshness::Stale,
     };
-    limits
-        .into_iter()
-        .find(|limit| age < *limit)
-        .map(|limit| limit - age)
+    let limit = if before_stale {
+        policy.stale_after
+    } else {
+        policy.offline_after
+    };
+    (freshness, (age < limit).then(|| limit - age))
 }
 
 #[cfg(test)]
@@ -88,35 +77,27 @@ mod tests {
     }
 
     #[test]
-    fn feed_freshness_moves_from_live_to_offline() {
-        let policy = FreshnessPolicy::from_poll_interval(Duration::from_secs(2));
-        let start = Duration::from_secs(1);
-        let f = |age: Option<u64>| {
-            classify_feed_freshness(&policy, age.map(Duration::from_secs), start)
-        };
-        assert_eq!(f(None), FeedFreshness::Waiting);
-        assert_eq!(f(Some(1)), FeedFreshness::Live);
-        assert_eq!(f(Some(6)), FeedFreshness::Stale);
-        assert_eq!(f(Some(30)), FeedFreshness::Offline);
-        assert_eq!(
-            classify_feed_freshness(&policy, None, Duration::from_secs(31)),
-            FeedFreshness::Offline
-        );
-    }
+    fn feed_freshness_reports_state_and_next_limit() {
+        use FeedFreshness::{Live, Offline, Stale, Waiting};
 
-    #[test]
-    fn next_freshness_change_finds_the_next_limit() {
         let policy = FreshnessPolicy::from_poll_interval(Duration::from_secs(2));
-        let start = Duration::from_secs(1);
-        let f =
-            |age: Option<u64>| next_freshness_change(&policy, age.map(Duration::from_secs), start);
-        assert_eq!(f(Some(1)), Some(Duration::from_secs(5)));
-        assert_eq!(f(Some(10)), Some(Duration::from_secs(20)));
-        assert_eq!(f(Some(30)), None);
-        assert_eq!(f(None), Some(Duration::from_secs(29)));
-        assert_eq!(
-            next_freshness_change(&policy, None, Duration::from_secs(31)),
-            None
-        );
+        for (running, age, state, remaining) in [
+            (1, None, Waiting, Some(29)),
+            (1, Some(1), Live, Some(5)),
+            (1, Some(6), Stale, Some(24)),
+            (1, Some(10), Stale, Some(20)),
+            (1, Some(30), Offline, None),
+            (31, None, Offline, None),
+        ] {
+            assert_eq!(
+                feed_freshness(
+                    &policy,
+                    age.map(Duration::from_secs),
+                    Duration::from_secs(running)
+                ),
+                (state, remaining.map(Duration::from_secs)),
+                "running: {running}, age: {age:?}",
+            );
+        }
     }
 }

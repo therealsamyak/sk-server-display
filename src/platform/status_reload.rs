@@ -25,21 +25,12 @@ enum ReloadProfile {
     Invalid(String),
 }
 
-fn split_reload_args() -> (bool, impl Iterator<Item = OsString>) {
-    let mut args = env::args_os().skip(1).peekable();
-    let reloading = args.next_if_eq(OsStr::new(RELOAD_ARG)).is_some();
-    (reloading, args)
-}
-
-/// Original launch arguments without the internal reload marker or argv[0].
-pub(crate) fn status_launch_args() -> impl Iterator<Item = OsString> {
-    split_reload_args().1
-}
-
 /// Return the original argv and whether the process was started by Reload App.
 pub(crate) fn status_startup_args() -> (bool, impl Iterator<Item = OsString>) {
-    let (reloading, args) = split_reload_args();
-    (reloading, env::args_os().take(1).chain(args))
+    let mut args = env::args_os().peekable();
+    let executable = args.next();
+    let reloading = args.next_if_eq(OsStr::new(RELOAD_ARG)).is_some();
+    (reloading, executable.into_iter().chain(args))
 }
 
 /// Report a profile error to the still-running dashboard.
@@ -80,7 +71,7 @@ pub(crate) fn start_app_reload() -> anyhow::Result<ChildStdin> {
     let executable = env::current_exe().context("Could not locate the status display.")?;
     let mut child = Command::new(executable)
         .arg(RELOAD_ARG)
-        .args(status_launch_args())
+        .args(status_startup_args().1.skip(1))
         .env_remove(UPDATE_ERROR)
         .env_remove(CLEANUP_DIR)
         .stdin(Stdio::piped())

@@ -14,8 +14,14 @@ use gpui::{
 
 use self::status_btop_palette::BtopPalette;
 
+use crate::dashboard::status_elements::{
+    centered_row, end_cell, outlined_panel_button, panel_button, status_column, status_meter,
+    status_text,
+};
 use crate::{
-    dashboard::status_format::{format_status_bytes, format_status_rate, format_status_uptime},
+    dashboard::status_format::{
+        format_status_bytes, format_status_uptime, status_percent_text, status_rate_text,
+    },
     dashboard::status_graph::{cpu_graph, network_graph},
     dashboard::status_theme::{Scale, StatusLayout, StatusTheme, threshold_color},
     metrics::{FeedData, HostMetrics, StatusBoard, StatusFeedUpdated},
@@ -120,8 +126,7 @@ impl BtopWindowView {
 impl Render for BtopWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = StatusLayout::from_status_window(window);
-        let scale = move |value: f32| layout.scale(value);
-        let s: Scale = &scale;
+        let s: Scale = &|value| layout.scale(value);
         let palette = self.palette;
         let theme = palette.theme;
         let board = self.board.read(cx);
@@ -145,96 +150,75 @@ impl Render for BtopWindowView {
                 .join(" · ")
             })
             .unwrap_or_default();
-        let body = match host {
-            Some(host) => div()
-                .flex_1()
+        let section_row = |grow| {
+            div()
+                .flex()
+                .gap(s(12.))
                 .min_h_0()
+                .flex_grow(grow)
+                .flex_basis(relative(0.))
+        };
+        let section_header = || {
+            div()
                 .flex()
-                .flex_col()
-                .gap(s(16.))
-                .child(
-                    div()
-                        .flex()
-                        .gap(s(12.))
-                        .min_h_0()
-                        .flex_grow(0.85)
-                        .flex_basis(relative(0.))
-                        .child(
-                            btop_box(s, palette, "cpu", theme.ok(), 3.)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_x(s(8.))
-                                        .justify_between()
-                                        .text_size(s(13.))
-                                        .child(format!("Total {}", percent_text(host.cpu_percent)))
-                                        .children(host.temperature_celsius.map(|celsius| {
-                                            div()
-                                                .text_color(theme.muted())
-                                                .child(format!("{celsius:.0}°C"))
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h(s(32.))
-                                        .max_h(s(140.))
-                                        .flex()
-                                        .flex_col()
-                                        .child(cpu_graph(s, theme, &history.cpu_percent, false)),
-                                )
-                                .child(core_meters(s, theme, &host.core_percents)),
-                        )
-                        .child(
-                            btop_box(s, palette, "mem", theme.info(), 2.)
-                                .child(memory_rows(s, theme, host)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(s(12.))
-                        .min_h_0()
-                        .flex_grow(1.25)
-                        .flex_basis(relative(0.))
-                        .child(
-                            btop_box(s, palette, "net", theme.receive(), 2.)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_x(s(8.))
-                                        .justify_between()
-                                        .text_size(s(13.))
-                                        .child(div().text_color(theme.receive()).child(format!(
-                                            "↓ {}",
-                                            rate_text(host.network_receive_rate)
-                                        )))
-                                        .child(div().text_color(theme.send()).child(format!(
-                                            "↑ {}",
-                                            rate_text(host.network_send_rate)
-                                        ))),
-                                )
-                                .child(network_graph(s, theme, history, false)),
-                        )
-                        .child(
-                            btop_box(s, palette, "proc", theme.warn(), 3.)
-                                .child(process_table(s, theme, host)),
-                        ),
-                )
-                .into_any_element(),
-            None => div()
+                .flex_wrap()
+                .gap_x(s(8.))
+                .justify_between()
+                .text_size(s(13.))
+        };
+        let body = match host {
+            Some(host) => {
+                let cpu_header = section_header()
+                    .child(format!("Total {}", status_percent_text(host.cpu_percent)))
+                    .children(host.temperature_celsius.map(|celsius| {
+                        div()
+                            .text_color(theme.muted())
+                            .child(format!("{celsius:.0}°C"))
+                    }));
+                let cpu_history = status_column()
+                    .flex_1()
+                    .min_h(s(32.))
+                    .max_h(s(140.))
+                    .child(cpu_graph(s, theme, &history.cpu_percent, false));
+                let cpu = btop_box(s, palette, "cpu", theme.ok(), 3.)
+                    .child(cpu_header)
+                    .child(cpu_history)
+                    .child(core_meters(s, theme, &host.core_percents));
+                let memory = btop_box(s, palette, "mem", theme.info(), 2.)
+                    .child(memory_rows(s, theme, host));
+                let network_header = section_header()
+                    .child(
+                        div()
+                            .text_color(theme.receive())
+                            .child(format!("↓ {}", status_rate_text(host.network_receive_rate))),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.send())
+                            .child(format!("↑ {}", status_rate_text(host.network_send_rate))),
+                    );
+                let network = btop_box(s, palette, "net", theme.receive(), 2.)
+                    .child(network_header)
+                    .child(network_graph(s, theme, history, false));
+                let processes = btop_box(s, palette, "proc", theme.warn(), 3.)
+                    .child(process_table(s, theme, host));
+                status_column()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(s(16.))
+                    .child(section_row(0.85).child(cpu).child(memory))
+                    .child(section_row(1.25).child(network).child(processes))
+                    .into_any_element()
+            }
+            None => centered_row()
                 .flex_1()
-                .flex()
-                .items_center()
                 .justify_center()
                 .text_color(theme.muted())
                 .child("Waiting for host metrics")
                 .into_any_element(),
         };
         let viewport = window.viewport_size();
-        div()
+        status_column()
             .id("btop-window")
             .absolute()
             .left(self.origin.x)
@@ -244,8 +228,6 @@ impl Render for BtopWindowView {
             .occlude()
             .role(Role::Dialog)
             .aria_label(format!("btop for {title}"))
-            .flex()
-            .flex_col()
             .rounded(s(10.))
             .border_1()
             .border_color(theme.panel_border())
@@ -265,11 +247,9 @@ impl Render for BtopWindowView {
                 }),
             )
             .child(
-                div()
+                centered_row()
                     .id("btop-title-bar")
-                    .flex()
                     .flex_none()
-                    .items_center()
                     .gap(s(12.))
                     .px(s(12.))
                     .py(s(8.))
@@ -300,30 +280,15 @@ impl Render for BtopWindowView {
                             .child(summary),
                     )
                     .child(
-                        div()
-                            .id("close-btop")
-                            .role(Role::Button)
-                            .flex_none()
-                            .h(s(24.))
-                            .px(s(8.))
-                            .flex()
-                            .items_center()
-                            .rounded(s(6.))
-                            .border_1()
-                            .border_color(theme.panel_border())
-                            .text_size(s(13.))
-                            .cursor_pointer()
-                            .hover(move |button| button.bg(theme.track()))
+                        outlined_panel_button(panel_button(s, "close-btop", 24.), theme, s(6.))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(BtopWindowClosed)))
                             .child("Close"),
                     ),
             )
             .child(
-                div()
+                status_column()
                     .flex_1()
                     .min_h_0()
-                    .flex()
-                    .flex_col()
                     .pt(s(18.))
                     .px(s(12.))
                     .pb(s(12.))
@@ -371,12 +336,10 @@ fn btop_box(
     let painted_title = title_bounds.clone();
     let radius = s(6.);
     let border = accent.opacity(palette.section_border_opacity);
-    let mut frame = div()
+    status_column()
         .relative()
         .min_w_0()
         .min_h_0()
-        .flex()
-        .flex_col()
         .gap(s(8.))
         .pt(s(14.))
         .px(s(10.))
@@ -407,10 +370,9 @@ fn btop_box(
             )
             .absolute()
             .inset_0(),
-        );
-    frame.style().flex_grow = Some(grow);
-    frame.style().flex_basis = Some(relative(0.).into());
-    frame
+        )
+        .flex_grow(grow)
+        .flex_basis(relative(0.))
 }
 
 /// Paint the rounded frame with a gap as wide as the padded title.
@@ -440,30 +402,10 @@ fn paint_btop_border(
     }
 }
 
-fn percent_text(percent: Option<f32>) -> String {
-    percent.map_or("—".into(), |percent| format!("{percent:.0}%"))
-}
-
-fn rate_text(rate: Option<f64>) -> String {
-    rate.map_or("—".into(), format_status_rate)
-}
-
 /// Horizontal usage bar with a threshold color.
 fn usage_bar(s: Scale, theme: StatusTheme, fraction: f32) -> gpui::Div {
     let fraction = fraction.clamp(0., 1.);
-    div()
-        .flex_1()
-        .min_w(s(24.))
-        .h(s(8.))
-        .rounded(s(4.))
-        .bg(theme.track())
-        .child(
-            div()
-                .h_full()
-                .rounded(s(4.))
-                .w(relative(fraction))
-                .bg(threshold_color(theme, fraction)),
-        )
+    status_meter(theme, s(8.), fraction, threshold_color(theme, fraction)).min_w(s(24.))
 }
 
 /// One bar for each logical core, in rows that wrap with the box width.
@@ -476,10 +418,8 @@ fn core_meters(s: Scale, theme: StatusTheme, cores: &[f32]) -> gpui::Div {
         .overflow_hidden()
         .text_size(s(12.))
         .children(cores.iter().enumerate().map(|(index, percent)| {
-            div()
+            centered_row()
                 .w(s(150.))
-                .flex()
-                .items_center()
                 .gap(s(6.))
                 .child(
                     div()
@@ -488,83 +428,63 @@ fn core_meters(s: Scale, theme: StatusTheme, cores: &[f32]) -> gpui::Div {
                         .child(format!("C{index}")),
                 )
                 .child(usage_bar(s, theme, percent / 100.))
-                .child(
-                    div()
-                        .w(s(36.))
-                        .flex()
-                        .justify_end()
-                        .child(format!("{percent:.0}%")),
-                )
+                .child(end_cell(s(36.)).child(format!("{percent:.0}%")))
         }))
 }
 
 /// Memory, disk, and temperature rows of the mem box.
 fn memory_rows(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div {
-    let usage_row = |label: &'static str, used: Option<u64>, total: Option<u64>| {
-        let (fraction, text) = match (used, total) {
-            (Some(used), Some(total)) if total > 0 => (
-                used as f32 / total as f32,
-                format!(
-                    "{} / {}",
-                    format_status_bytes(used),
-                    format_status_bytes(total)
-                ),
-            ),
-            _ => (0., "unavailable".into()),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(s(4.))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(label)
-                    .child(div().text_color(theme.muted()).child(text)),
-            )
-            .child(div().flex().child(usage_bar(s, theme, fraction)))
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(s(12.))
-        .text_size(s(13.))
-        .child(usage_row(
-            "Used",
-            host.memory_used_bytes,
-            host.memory_total_bytes,
-        ))
-        .child(usage_row(
-            "Disk",
-            host.disk_used_bytes,
-            host.disk_total_bytes,
-        ))
+    status_column().gap(s(12.)).text_size(s(13.)).children(
+        [
+            ("Used", host.memory_used_bytes.zip(host.memory_total_bytes)),
+            ("Disk", host.disk_used_bytes.zip(host.disk_total_bytes)),
+        ]
+        .map(|(label, usage)| {
+            let (fraction, text) = usage.filter(|(_, total)| *total > 0).map_or_else(
+                || (0., "unavailable".into()),
+                |(used, total)| {
+                    (
+                        used as f32 / total as f32,
+                        format!(
+                            "{} / {}",
+                            format_status_bytes(used),
+                            format_status_bytes(total)
+                        ),
+                    )
+                },
+            );
+            status_column()
+                .gap(s(4.))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(label)
+                        .child(div().text_color(theme.muted()).child(text)),
+                )
+                .child(div().flex().child(usage_bar(s, theme, fraction)))
+        }),
+    )
 }
 
 /// Busiest processes, highest CPU use first.
 fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div {
-    let row = || div().flex().items_center().gap(s(10.)).text_size(s(13.));
+    let row = || centered_row().gap(s(10.)).text_size(s(13.));
     let header = row()
         .text_color(theme.muted())
         .child(div().w(s(64.)).child("Pid"))
         .child(div().flex_1().min_w_0().child("Program"))
-        .child(div().w(s(64.)).flex().justify_end().child("Cpu%"))
-        .child(div().w(s(80.)).flex().justify_end().child("Mem"));
-    let table = div()
+        .child(end_cell(s(64.)).child("Cpu%"))
+        .child(end_cell(s(80.)).child("Mem"));
+    let table = status_column()
         .flex_1()
         .min_h_0()
-        .flex()
-        .flex_col()
         .gap(s(2.))
         .overflow_hidden()
         .child(header);
     if host.processes.is_empty() {
         return table.child(
-            div()
-                .text_size(s(13.))
-                .text_color(theme.muted())
-                .child("This source does not report processes."),
+            status_text(s(13.), theme.muted()).child("This source does not report processes."),
         );
     }
     table.children(host.processes.iter().map(|process| {
@@ -583,19 +503,10 @@ fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div 
                     .child(process.name.clone()),
             )
             .child(
-                div()
-                    .w(s(64.))
-                    .flex()
-                    .justify_end()
+                end_cell(s(64.))
                     .text_color(threshold_color(theme, process.cpu_percent / 100.))
                     .child(format!("{:.1}", process.cpu_percent)),
             )
-            .child(
-                div()
-                    .w(s(80.))
-                    .flex()
-                    .justify_end()
-                    .child(format_status_bytes(process.memory_bytes)),
-            )
+            .child(end_cell(s(80.)).child(format_status_bytes(process.memory_bytes)))
     }))
 }

@@ -6,39 +6,45 @@ use time::{OffsetDateTime, UtcOffset, macros::format_description};
 
 const KIB: f64 = 1024.0;
 
-/// Formats a byte count with binary units, such as `11.2 GiB`.
-pub fn format_status_bytes(bytes: u64) -> String {
+fn byte_unit(bytes: u64) -> (&'static str, f64) {
     let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut value = bytes as f64;
+    let mut divisor = 1.;
     let mut unit = 0;
-    while value >= KIB && unit < units.len() - 1 {
-        value /= KIB;
+    while bytes as f64 / divisor >= KIB && unit < units.len() - 1 {
+        divisor *= KIB;
         unit += 1;
     }
-    if unit == 0 {
+    (units[unit], divisor)
+}
+
+/// Formats a byte count with binary units, such as `11.2 GiB`.
+pub fn format_status_bytes(bytes: u64) -> String {
+    let (unit, divisor) = byte_unit(bytes);
+    let value = bytes as f64 / divisor;
+    if divisor == 1. {
         format!("{bytes} B")
     } else if value >= 100.0 {
-        format!("{value:.0} {}", units[unit])
+        format!("{value:.0} {unit}")
     } else {
-        format!("{value:.1} {}", units[unit])
+        format!("{value:.1} {unit}")
     }
 }
 
 /// Formats a used and total byte pair, such as `11.2 / 32.0 GiB`.
 pub fn format_status_usage(used: u64, total: u64) -> String {
-    let total_text = format_status_bytes(total);
-    let unit = total_text.split(' ').nth(1).unwrap_or("B");
-    let divisor = match unit {
-        "KiB" => KIB,
-        "MiB" => KIB.powi(2),
-        "GiB" => KIB.powi(3),
-        "TiB" => KIB.powi(4),
-        "PiB" => KIB.powi(5),
-        _ => 1.0,
-    };
-    let used_value = used as f64 / divisor;
-    let total_value = total as f64 / divisor;
+    let (unit, divisor) = byte_unit(total);
+    let (used_value, total_value) = (used as f64 / divisor, total as f64 / divisor);
     format!("{used_value:.1} / {total_value:.1} {unit}")
+}
+
+/// Formats a transfer rate, or shows a dash when the reading is missing.
+pub(super) fn status_rate_text(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "—".into(), format_status_rate)
+}
+
+/// Formats a rounded percentage, or shows a dash when the reading is missing.
+pub(super) fn status_percent_text(percent: Option<f32>) -> String {
+    percent.map_or_else(|| "—".into(), |percent| format!("{percent:.0}%"))
 }
 
 /// Formats a transfer rate, such as `38 B/s` or `1.2 MiB/s`.

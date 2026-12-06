@@ -54,15 +54,36 @@ impl PickerInput {
         cx: &mut Context<Self>,
     ) {
         self.text = text;
-        self.cursor = self.text.len();
-        self.anchor = self.cursor;
-        self.marked = None;
-        window.notify_text_input_changed(&self.focus);
-        cx.notify();
+        self.move_cursor(self.text.len(), false);
+        self.set_marked_text(None, window, cx);
     }
 
     pub(super) fn focus_picker_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+
+    fn move_cursor(&mut self, cursor: usize, extend_selection: bool) {
+        self.cursor = cursor;
+        if !extend_selection {
+            self.anchor = cursor;
+        }
+    }
+
+    fn index_at_point(&self, point: Point<Pixels>) -> Option<usize> {
+        let (line, origin) = self.layout.as_ref()?;
+        let index = line.closest_index_for_x(point.x - origin.x);
+        Some(self.text.floor_char_boundary(index))
+    }
+
+    fn set_marked_text(
+        &mut self,
+        marked: Option<Range<usize>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = marked;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
     }
 
     fn selection(&self) -> Range<usize> {
@@ -109,8 +130,7 @@ impl PickerInput {
             .collect::<String>();
         let inserted = range.start..range.start + insertion.len();
         self.text.replace_range(range, &insertion);
-        self.cursor = inserted.end;
-        self.anchor = self.cursor;
+        self.move_cursor(inserted.end, false);
         inserted
     }
 
@@ -157,7 +177,7 @@ impl PickerInput {
                 self.replace_text_in_range(None, "", window, cx);
             }
             ("left" | "right" | "home" | "end", _) => {
-                self.cursor = match key.key.as_str() {
+                let cursor = match key.key.as_str() {
                     "left" if command => 0,
                     "right" if command => self.text.len(),
                     "left" if !key.modifiers.shift && !selection.is_empty() => selection.start,
@@ -167,9 +187,7 @@ impl PickerInput {
                     "home" => 0,
                     _ => self.text.len(),
                 };
-                if !key.modifiers.shift {
-                    self.anchor = self.cursor;
-                }
+                self.move_cursor(cursor, key.modifiers.shift);
             }
             _ => return,
         }
@@ -183,13 +201,9 @@ impl PickerInput {
         self.focus_picker_input(window, cx);
         window.request_virtual_keyboard();
         if !matches!(event, ClickEvent::Keyboard(_))
-            && let Some((line, origin)) = &self.layout
+            && let Some(index) = self.index_at_point(event.position())
         {
-            let index = line.closest_index_for_x(event.position().x - origin.x);
-            self.cursor = self.text.floor_char_boundary(index);
-            if !event.modifiers().shift {
-                self.anchor = self.cursor;
-            }
+            self.move_cursor(index, event.modifiers().shift);
             window.notify_text_selection_changed(&self.focus);
         }
         cx.notify();
@@ -243,9 +257,7 @@ impl EntityInputHandler for PickerInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
-        window.notify_text_input_changed(&self.focus);
-        cx.notify();
+        self.set_marked_text(None, window, cx);
     }
 
     fn replace_text_in_range(
@@ -273,9 +285,7 @@ impl EntityInputHandler for PickerInput {
             self.anchor = self.byte_offset((units.start + selection.start).min(units.end));
             self.cursor = self.byte_offset((units.start + selection.end).min(units.end));
         }
-        self.marked = (!inserted.is_empty()).then_some(inserted);
-        window.notify_text_input_changed(&self.focus);
-        cx.notify();
+        self.set_marked_text((!inserted.is_empty()).then_some(inserted), window, cx);
     }
 
     fn bounds_for_range(
@@ -311,13 +321,8 @@ impl EntityInputHandler for PickerInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let (line, origin) = self.layout.as_ref()?;
-        Some(
-            self.utf16_offset(
-                self.text
-                    .floor_char_boundary(line.closest_index_for_x(point.x - origin.x)),
-            ),
-        )
+        self.index_at_point(point)
+            .map(|index| self.utf16_offset(index))
     }
 }
 
@@ -389,25 +394,20 @@ impl Render for PickerInput {
                             cx,
                         );
                         let x = |index| origin.x + line.x_for_index(index);
+                        let range_bounds = |range: &Range<usize>, y, height| {
+                            let left = x(range.start);
+                            Bounds::new(point(left, y), size(x(range.end) - left, height))
+                        };
                         if focus.is_focused(window) {
                             if !selection.is_empty() {
                                 window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(x(selection.start), bounds.top()),
-                                        size(
-                                            x(selection.end) - x(selection.start),
-                                            bounds.size.height,
-                                        ),
-                                    ),
+                                    range_bounds(&selection, bounds.top(), bounds.size.height),
                                     rgb(PICKER_BORDER),
                                 ));
                             }
                             if let Some(marked) = marked {
                                 window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(x(marked.start), bounds.bottom() - px(1.)),
-                                        size(x(marked.end) - x(marked.start), px(1.)),
-                                    ),
+                                    range_bounds(&marked, bounds.bottom() - px(1.), px(1.)),
                                     rgb(PICKER_FOCUS),
                                 ));
                             }

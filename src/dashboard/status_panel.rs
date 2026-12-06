@@ -5,11 +5,18 @@
 //! result of its feed, or by its redraw timer when its time-based text
 //! changes.
 
+use std::time::Duration;
+
 use time::OffsetDateTime;
 
+use crate::dashboard::status_elements::{
+    centered_row, end_cell, outlined_panel_button, panel_button, status_column, status_meter,
+    status_text,
+};
 use crate::{
     dashboard::status_format::{
-        format_status_bytes, format_status_rate, format_status_uptime, format_status_usage,
+        format_status_bytes, format_status_uptime, format_status_usage, status_percent_text,
+        status_rate_text,
     },
     dashboard::status_graph::{cpu_graph, network_graph},
     dashboard::status_redraw::StatusRedrawTimer,
@@ -28,11 +35,11 @@ use crate::{
     metrics::{HostHistory, StatusFeed},
     metrics::{StatusBoard, StatusFeedUpdated},
     platform::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus},
-    wallpaper::{StatusStyle, plain_status_style},
+    wallpaper::StatusStyle,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
-    Render, Role, ScrollHandle, Subscription, WeakEntity, Window, div, prelude::*, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
+    Render, ScrollHandle, Subscription, WeakEntity, Window, div, prelude::*, relative,
 };
 
 mod status_tailnet_rows;
@@ -57,10 +64,11 @@ pub struct FeedPanelView {
 }
 
 impl FeedPanelView {
-    /// Creates the panel of the feed at `index` in the board.
+    /// Create a collapsed panel for a feed in the board.
     pub fn new_feed_panel(
         board: Entity<StatusBoard>,
         index: usize,
+        style: StatusStyle,
         carded: CardedTailnetDevices,
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
@@ -87,7 +95,7 @@ impl FeedPanelView {
             board,
             index,
             detail_scroll: None,
-            style: plain_status_style(),
+            style,
             carded,
             last_live_summary: None,
             battery,
@@ -111,10 +119,15 @@ impl FeedPanelView {
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut panel =
-            Self::new_feed_panel(board, index, CardedTailnetDevices::default(), None, cx);
+        let mut panel = Self::new_feed_panel(
+            board,
+            index,
+            style,
+            CardedTailnetDevices::default(),
+            None,
+            cx,
+        );
         panel.detail_scroll = Some(ScrollHandle::new());
-        panel.style = style;
         panel._battery_subscription = battery
             .as_ref()
             .map(|battery| cx.observe(battery, |_, _, cx| cx.notify()));
@@ -145,11 +158,13 @@ impl FeedPanelView {
 }
 
 /// The user closed the expanded feed card.
+#[derive(Clone, Copy)]
 pub struct FeedDetailsClosed;
 
 impl EventEmitter<FeedDetailsClosed> for FeedPanelView {}
 
 /// The user asked for the btop window of the expanded host card.
+#[derive(Clone, Copy)]
 pub struct FeedBtopRequested;
 
 impl EventEmitter<FeedBtopRequested> for FeedPanelView {}
@@ -157,8 +172,7 @@ impl EventEmitter<FeedBtopRequested> for FeedPanelView {}
 impl Render for FeedPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = StatusLayout::from_status_window(window);
-        let scale = move |value: f32| layout.scale(value);
-        let s: Scale = &scale;
+        let s: Scale = &|value| layout.scale(value);
         let expanded = self.detail_scroll.is_some();
         let close_details = expanded.then(|| cx.weak_entity());
         let panel = {
@@ -283,10 +297,7 @@ fn list_panel_height(rows: usize) -> f32 {
 /// `carded` lists the devices that the tailnet panel leaves out.
 pub fn side_panel_height(feed: &StatusFeed, carded: &CardedTailnetDevices) -> f32 {
     let rows = match (&feed.spec.collector, feed.latest_reading()) {
-        (StatusCollector::Glances(_) | StatusCollector::Local(_), _) => {
-            return HOST_CARD_HEIGHT;
-        }
-        (StatusCollector::TailnetHost(_), _) => return HOST_CARD_HEIGHT,
+        (collector, _) if collector.is_host_collector() => return HOST_CARD_HEIGHT,
         (StatusCollector::Kuma(_), _) => return SERVICE_SUMMARY_HEIGHT,
         (_, Some(FeedData::Disks(disks))) => disks.len(),
         (_, Some(FeedData::Tailnet(devices))) => carded.visible_devices(devices).count(),
@@ -325,8 +336,9 @@ impl FeedView<'_> {
     }
 
     /// Age of a wall-clock time, such as `4s ago`.
-    fn ago(&self, at: Option<OffsetDateTime>) -> String {
-        self.redraw.status_ago_text(self.now, at)
+    fn ago(&self, at: OffsetDateTime) -> String {
+        let age = Duration::try_from(self.now - at).unwrap_or_default();
+        format!("{} ago", self.redraw.status_age_text(age))
     }
 }
 
@@ -361,141 +373,91 @@ fn feed_panel(
         FeedFreshness::Offline => theme.bad().opacity(0.7),
         _ => theme.panel_border(),
     };
-    div()
+    let spec = &view.feed.spec;
+    let show_source =
+        view.close_details.is_some() && !matches!(spec.collector, StatusCollector::Kuma(_));
+    let history = match view.reading() {
+        Some(FeedData::Services(services)) if compact && !services.is_empty() => {
+            Some(service_summary_strip(s, theme, services, view.dim()))
+        }
+        _ => None,
+    };
+    let open_btop = view
+        .close_details
+        .as_ref()
+        .filter(|_| {
+            spec.collector.shows_host_btop() && matches!(view.reading(), Some(FeedData::Host(_)))
+        })
+        .map(|panel| {
+            let button = panel_button(s, "open-btop", TITLE_ROW_HEIGHT);
+            outlined_panel_button(button, theme, s(kind.radius))
+                .on_click(detail_click(panel.clone(), FeedBtopRequested))
+                .child("btop")
+        });
+    let close = view.close_details.as_ref().map(|panel| {
+        panel_button(s, "collapse-feed-card", TITLE_ROW_HEIGHT)
+            .justify_center()
+            .hover(|button| button.underline())
+            .on_click(detail_click(panel.clone(), FeedDetailsClosed))
+            .child("Done")
+    });
+    let header = centered_row()
+        .gap(s(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(kind.title_family)
+                .text_size(s(17.))
+                .when(kind.title_semibold, |title| {
+                    title.font_weight(FontWeight::SEMIBOLD)
+                })
+                .truncate()
+                .child(spec.title.clone()),
+        )
+        .children(show_source.then(|| {
+            status_text(s(13.), theme.muted())
+                .flex_none()
+                .child(spec.source)
+        }))
+        .children(history)
+        .children(state_text.map(|text| {
+            status_text(s(14.), state_color)
+                .min_w_0()
+                .truncate()
+                .child(text)
+        }))
+        .children(open_btop)
+        .children(close);
+    let mut background = theme.panel();
+    if view.close_details.is_some() {
+        background.a = 1.;
+    }
+    status_column()
         .size_full()
-        .flex()
-        .flex_col()
         .gap(s(gap))
         .p(s(padding))
         .rounded(s(kind.radius))
-        .bg(if view.close_details.is_some() {
-            Hsla {
-                a: 1.,
-                ..theme.panel()
-            }
-        } else {
-            theme.panel()
-        })
+        .bg(background)
         .border_1()
         .border_color(border)
         .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(s(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(kind.title_family)
-                        .text_size(s(17.))
-                        .when(kind.title_semibold, |title| {
-                            title.font_weight(FontWeight::SEMIBOLD)
-                        })
-                        .truncate()
-                        .child(view.feed.spec.title.clone()),
-                )
-                .when(
-                    view.close_details.is_some()
-                        && !matches!(&view.feed.spec.collector, StatusCollector::Kuma(_)),
-                    |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(s(13.))
-                                .text_color(theme.muted())
-                                .child(view.feed.spec.source),
-                        )
-                    },
-                )
-                .children(match view.reading() {
-                    Some(FeedData::Services(services)) if compact && !services.is_empty() => {
-                        Some(service_summary_strip(s, theme, services, view.dim()))
-                    }
-                    _ => None,
-                })
-                .children(state_text.map(|text| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(s(14.))
-                        .text_color(state_color)
-                        .child(text)
-                }))
-                .children(
-                    view.close_details
-                        .clone()
-                        .filter(|_| {
-                            view.feed.spec.collector.shows_host_btop()
-                                && matches!(view.reading(), Some(FeedData::Host(_)))
-                        })
-                        .map(|panel| {
-                            detail_button(
-                                s,
-                                theme,
-                                kind.radius,
-                                "open-btop",
-                                "btop",
-                                move |_, _, cx| {
-                                    if let Err(error) =
-                                        panel.update(cx, |_, cx| cx.emit(FeedBtopRequested))
-                                    {
-                                        log::debug!("feed details already closed: {error:#}");
-                                    }
-                                },
-                            )
-                        }),
-                )
-                .children(view.close_details.clone().map(|panel| {
-                    div()
-                        .id("collapse-feed-card")
-                        .role(Role::Button)
-                        .flex_none()
-                        .h(s(TITLE_ROW_HEIGHT))
-                        .px(s(8.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(s(13.))
-                        .cursor_pointer()
-                        .hover(|button| button.underline())
-                        .on_click(move |_, _, cx| {
-                            if let Err(error) = panel.update(cx, |_, cx| cx.emit(FeedDetailsClosed))
-                            {
-                                log::debug!("feed details already closed: {error:#}");
-                            }
-                        })
-                        .child("Done")
-                })),
-        )
+        .child(header)
         .child(body)
 }
 
-fn detail_button(
-    s: Scale,
-    theme: StatusTheme,
-    radius: f32,
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .flex_none()
-        .h(s(TITLE_ROW_HEIGHT))
-        .px(s(8.))
-        .flex()
-        .items_center()
-        .rounded(s(radius))
-        .border_1()
-        .border_color(theme.panel_border())
-        .text_size(s(13.))
-        .cursor_pointer()
-        .hover(move |button| button.bg(theme.track()))
-        .on_click(on_click)
-        .child(label)
+fn detail_click<E: Clone + 'static>(
+    panel: WeakEntity<FeedPanelView>,
+    event: E,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static
+where
+    FeedPanelView: EventEmitter<E>,
+{
+    move |_, _, cx| {
+        if let Err(error) = panel.update(cx, |_, cx| cx.emit(event.clone())) {
+            log::debug!("feed details already closed: {error:#}");
+        }
+    }
 }
 
 /// Body for a feed without data: waiting, or offline with the error.
@@ -510,24 +472,16 @@ fn empty_body(s: Scale, view: &FeedView, compact: bool) -> AnyElement {
         FeedFreshness::Offline => "No data",
         _ => "Waiting for data",
     };
-    div()
+    status_column()
         .flex_1()
-        .flex()
-        .flex_col()
         .justify_center()
         .gap(s(4.))
-        .child(
-            div()
-                .text_size(s(16.))
-                .text_color(theme.muted())
-                .child(text),
+        .child(status_text(s(16.), theme.muted()).child(text))
+        .children(
+            view.feed
+                .last_poll_error()
+                .map(|error| status_text(s(13.), theme.faint()).child(error.to_string())),
         )
-        .children(view.feed.last_poll_error().map(|error| {
-            div()
-                .text_size(s(13.))
-                .text_color(theme.faint())
-                .child(error.to_string())
-        }))
         .into_any_element()
 }
 
@@ -557,18 +511,7 @@ fn meter(theme: StatusTheme, s: Scale, fraction: Option<f32>, height: f32, dim: 
         (_, true) | (None, _) => theme.faint(),
         (Some(fraction), false) => threshold_color(theme, fraction),
     };
-    div()
-        .flex_1()
-        .h(s(height))
-        .rounded(s(height / 2.))
-        .bg(theme.track())
-        .child(
-            div()
-                .h_full()
-                .rounded(s(height / 2.))
-                .w(relative(fraction.unwrap_or(0.0)))
-                .bg(color),
-        )
+    status_meter(theme, s(height), fraction.unwrap_or(0.0), color)
 }
 
 fn metric_row(
@@ -579,9 +522,7 @@ fn metric_row(
     value: String,
     dim: bool,
 ) -> Div {
-    div()
-        .flex()
-        .items_center()
+    centered_row()
         .gap(s(12.))
         .text_size(s(HOST_METRIC_SIZE))
         .child(
@@ -593,11 +534,8 @@ fn metric_row(
         )
         .child(meter(theme, s, fraction, 6., dim))
         .child(
-            div()
-                .w(s(152.))
+            end_cell(s(152.))
                 .flex_none()
-                .flex()
-                .justify_end()
                 .text_color(value_color(theme, dim))
                 .child(value),
         )
@@ -616,9 +554,7 @@ fn core_grid(theme: StatusTheme, s: Scale, cores: &[f32], dim: bool) -> Div {
         .gap_y(s(CORE_GRID_ROW_GAP))
         .text_size(s(HOST_LABEL_SIZE))
         .children(cores.iter().enumerate().map(|(index, percent)| {
-            div()
-                .flex()
-                .items_center()
+            centered_row()
                 .gap(s(4.))
                 .child(
                     div()
@@ -629,11 +565,8 @@ fn core_grid(theme: StatusTheme, s: Scale, cores: &[f32], dim: bool) -> Div {
                 )
                 .child(meter(theme, s, Some(percent / 100.0), 4., dim))
                 .child(
-                    div()
-                        .w(s(34.))
+                    end_cell(s(34.))
                         .flex_none()
-                        .flex()
-                        .justify_end()
                         .text_color(theme.muted())
                         .child(format!("{percent:.0}%")),
                 )
@@ -643,9 +576,9 @@ fn core_grid(theme: StatusTheme, s: Scale, cores: &[f32], dim: bool) -> Div {
 fn host_panel(s: Scale, view: &FeedView, battery: Option<Option<&BatteryReading>>) -> Div {
     let detail = view.detail_scroll.is_some();
     let theme = StatusTheme(view.style.palette);
-    let battery_label = (!detail)
-        .then_some(battery.flatten())
+    let battery_label = battery
         .flatten()
+        .filter(|_| !detail)
         .map(|reading| host_battery_label(s, theme, reading));
     let host = match view.reading() {
         Some(FeedData::Host(host)) => host,
@@ -680,9 +613,7 @@ fn host_panel(s: Scale, view: &FeedView, battery: Option<Option<&BatteryReading>
         battery_label
     } else {
         (view.freshness == FeedFreshness::Live).then(|| {
-            div()
-                .flex()
-                .items_center()
+            centered_row()
                 .gap(s(10.))
                 .text_color(theme.text())
                 .child(status_dot(s, theme.ok()))
@@ -750,8 +681,7 @@ impl HostSummary {
                 .uptime_seconds
                 .map(|up| format!("up {}", format_status_uptime(up))),
             values: [
-                host.cpu_percent
-                    .map_or_else(|| "—".into(), |value| format!("{value:.0}%")),
+                status_percent_text(host.cpu_percent),
                 percent(host.memory_used_bytes, host.memory_total_bytes),
                 percent(host.disk_used_bytes, host.disk_total_bytes),
             ],
@@ -766,9 +696,7 @@ fn host_summary(
     values: [String; 3],
     dim: bool,
 ) -> Div {
-    div()
-        .flex()
-        .items_center()
+    centered_row()
         .gap(s(8.))
         .text_size(s(13.))
         .child(div().flex_1().min_w_0().children(status))
@@ -784,9 +712,7 @@ fn host_summary(
                         .into_iter()
                         .zip(values)
                         .map(|(label, value)| {
-                            div()
-                                .flex()
-                                .items_center()
+                            centered_row()
                                 .gap(s(4.))
                                 .child(div().text_color(theme.muted()).child(label))
                                 .child(div().text_color(value_color(theme, dim)).child(value))
@@ -804,21 +730,12 @@ fn host_body(
     battery: Option<Option<&BatteryReading>>,
     scroll: &ScrollHandle,
 ) -> impl IntoElement {
-    let ratio = |used: Option<u64>, total: Option<u64>| match (used, total) {
-        (Some(used), Some(total)) if total > 0 => Some(used as f32 / total as f32),
-        _ => None,
-    };
-    let usage = |used: Option<u64>, total: Option<u64>| match (used, total) {
-        (Some(used), Some(total)) => format_status_usage(used, total),
-        _ => "—".into(),
-    };
     let temperature_color = match host.temperature_celsius {
         _ if dim => theme.muted(),
         Some(t) if t >= 85.0 => theme.bad(),
         Some(t) if t >= 75.0 => theme.warn(),
         _ => theme.text(),
     };
-    let rate_text = |rate: Option<f64>| rate.map_or("—".into(), format_status_rate);
     let network_header = div()
         .flex()
         .flex_wrap()
@@ -829,12 +746,12 @@ fn host_body(
         .child(
             div()
                 .text_color(if dim { theme.muted() } else { theme.receive() })
-                .child(format!("↓ {}", rate_text(host.network_receive_rate))),
+                .child(format!("↓ {}", status_rate_text(host.network_receive_rate))),
         )
         .child(
             div()
                 .text_color(if dim { theme.muted() } else { theme.send() })
-                .child(format!("↑ {}", rate_text(host.network_send_rate))),
+                .child(format!("↑ {}", status_rate_text(host.network_send_rate))),
         );
     let cpu_header = div()
         .flex()
@@ -846,7 +763,7 @@ fn host_body(
         .child(
             div()
                 .text_color(value_color(theme, dim))
-                .child(host.cpu_percent.map_or("—".into(), |p| format!("{p:.0}%"))),
+                .child(status_percent_text(host.cpu_percent)),
         )
         .child(div().flex_1())
         .children(host.temperature_celsius.map(|t| {
@@ -870,43 +787,35 @@ fn host_body(
         .gap(s(HOST_DETAIL_GAP))
         .child(cpu_header)
         .child(
-            div()
+            status_column()
                 .h(s(HOST_CPU_HISTORY_HEIGHT))
                 .flex_none()
-                .flex()
-                .flex_col()
                 .child(cpu_graph(s, theme, &history.cpu_percent, dim)),
         )
         .child(network_header)
         .child(
-            div()
+            status_column()
                 .h(s(HOST_NETWORK_HISTORY_HEIGHT))
                 .flex_none()
-                .flex()
-                .flex_col()
                 .child(network_graph(s, theme, history, dim)),
         )
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(s(HOST_DETAIL_GAP))
-                .child(metric_row(
-                    theme,
-                    s,
-                    "Mem",
-                    ratio(host.memory_used_bytes, host.memory_total_bytes),
-                    usage(host.memory_used_bytes, host.memory_total_bytes),
-                    dim,
-                ))
-                .child(metric_row(
-                    theme,
-                    s,
-                    "Disk",
-                    ratio(host.disk_used_bytes, host.disk_total_bytes),
-                    usage(host.disk_used_bytes, host.disk_total_bytes),
-                    dim,
-                )),
+            status_column().gap(s(HOST_DETAIL_GAP)).children(
+                [
+                    ("Mem", host.memory_used_bytes.zip(host.memory_total_bytes)),
+                    ("Disk", host.disk_used_bytes.zip(host.disk_total_bytes)),
+                ]
+                .map(|(label, usage)| {
+                    let fraction = usage
+                        .filter(|(_, total)| *total > 0)
+                        .map(|(used, total)| used as f32 / total as f32);
+                    let text = usage.map_or_else(
+                        || "—".into(),
+                        |(used, total)| format_status_usage(used, total),
+                    );
+                    metric_row(theme, s, label, fraction, text, dim)
+                }),
+            ),
         )
         .children(battery.map(|reading| battery_details(s, theme, reading)))
         .when(!host.core_percents.is_empty(), |body| {
@@ -919,23 +828,23 @@ fn status_dot(s: Scale, color: Hsla) -> Div {
 }
 
 /// List row with a state dot and a name that leaves room for trailing details.
-fn list_row(s: Scale, color: Hsla, name: String) -> Div {
-    div()
-        .flex()
-        .items_center()
+fn list_row(s: Scale, color: Hsla, name: String, text_color: Option<Hsla>) -> Div {
+    centered_row()
         .gap(s(10.))
         .text_size(s(14.))
         .child(status_dot(s, color))
-        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when_some(text_color, |text, color| text.text_color(color))
+                .child(name),
+        )
 }
 
 fn list_body(s: Scale, rows: impl IntoIterator<Item = Div>) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(s(8.))
-        .children(rows)
-        .into_any_element()
+    status_column().gap(s(8.)).children(rows).into_any_element()
 }
 
 fn services_panel(s: Scale, view: &FeedView) -> Div {
@@ -974,7 +883,7 @@ fn services_panel(s: Scale, view: &FeedView) -> Div {
         } else {
             service_state_color(theme, service.state)
         };
-        list_row(s, color, service.name.clone()).child(service_history_strip(
+        list_row(s, color, service.name.clone(), None).child(service_history_strip(
             s,
             theme,
             service,
@@ -1009,7 +918,7 @@ fn disks_panel(s: Scale, view: &FeedView) -> Div {
             DiskState::FailedBoth => (theme.bad(), "failed"),
         };
         let color = if dim { theme.faint() } else { color };
-        list_row(s, color, disk.device.clone()).children(
+        list_row(s, color, disk.device.clone(), None).children(
             [
                 (
                     disk.temperature_celsius
@@ -1022,13 +931,7 @@ fn disks_panel(s: Scale, view: &FeedView) -> Div {
             ]
             .into_iter()
             .map(|(text, width, color)| {
-                div()
-                    .flex_none()
-                    .w(s(width))
-                    .flex()
-                    .justify_end()
-                    .text_color(color)
-                    .child(text)
+                end_cell(s(width)).flex_none().text_color(color).child(text)
             }),
         )
     });
@@ -1057,9 +960,9 @@ fn tailnet_panel(s: Scale, view: &FeedView, carded: &CardedTailnetDevices) -> Di
         let offline = (!device.online).then(|| {
             device
                 .last_seen
-                .map_or_else(|| "offline".into(), |at| view.ago(Some(at)))
+                .map_or_else(|| "offline".into(), |at| view.ago(at))
         });
-        list_row(s, color, device.name.clone())
+        list_row(s, color, device.name.clone(), None)
             .when(!device.online, |row| row.text_color(theme.muted()))
             .when(!device.os.is_empty() || offline.is_some(), |row| {
                 row.child(
@@ -1104,7 +1007,7 @@ fn presence_panel(s: Scale, view: &FeedView, compact: bool) -> Div {
     } else {
         let seen = device
             .last_seen
-            .map(|_| format!("offline, seen {}", view.ago(device.last_seen)))
+            .map(|at| format!("offline, seen {}", view.ago(at)))
             .unwrap_or_else(|| "offline".into());
         (theme.faint(), seen)
     };
@@ -1114,20 +1017,7 @@ fn presence_panel(s: Scale, view: &FeedView, compact: bool) -> Div {
     } else {
         theme.muted()
     };
-    let state_row = div()
-        .flex()
-        .items_center()
-        .gap(s(10.))
-        .text_size(s(14.))
-        .child(status_dot(s, dot))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(state_color)
-                .child(state),
-        );
+    let state_row = list_row(s, dot, state, Some(state_color));
     let Some(error) = metrics_error.as_ref().filter(|_| !compact) else {
         // Keep the state and OS on one line in the collapsed host card.
         let row = state_row.child(div().flex_none().text_color(theme.muted()).child(
@@ -1139,9 +1029,7 @@ fn presence_panel(s: Scale, view: &FeedView, compact: bool) -> Div {
         ));
         return feed_panel(s, view, None, row.into_any_element(), true);
     };
-    let body = div()
-        .flex()
-        .flex_col()
+    let body = status_column()
         .gap(s(6.))
         .text_size(s(14.))
         .child(state_row)
@@ -1161,7 +1049,7 @@ fn presence_note(
     metrics_error: &str,
     dim: bool,
 ) -> Div {
-    let note = div().flex().flex_col().gap(s(2.)).text_size(s(13.));
+    let note = status_column().gap(s(2.)).text_size(s(13.));
     match metrics_error {
         _ if !device.online => note
             .text_color(theme.faint())

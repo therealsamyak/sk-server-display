@@ -3,15 +3,16 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, MouseButton, Pixels, Role, Stateful, Window, deferred,
-    div, prelude::*, relative,
+    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, Window, deferred, div, prelude::*,
+    relative,
 };
 
 use super::{
     IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
     ToggleFullscreen,
-    status_view_layout::{SCREEN_PADDING, control_button, fixed_width_control_button},
+    status_view_layout::{SCREEN_PADDING, StatusControls},
 };
+use crate::dashboard::status_elements::centered_row;
 use crate::dashboard::status_theme::{Scale, StatusTheme};
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
@@ -55,26 +56,24 @@ impl StatusView {
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
         let visible = self.toolbar_hovered || self.refresh_controls_hovered;
-        let right = div()
-            .flex()
-            .items_center()
+        let controls = StatusControls { s, theme };
+        let right = centered_row()
             .min_w_0()
             .gap(s(TOOLBAR_CONTROL_GAP))
             .when(show_window_controls, |row| {
                 row.child(
-                    self.window_controls(s, theme, window, cx)
+                    self.window_controls(controls, window, cx)
                         .when(!visible, |controls| controls.invisible()),
                 )
             })
             .child(
-                control_button(
-                    s,
-                    theme,
-                    "open-wallpaper-picker",
-                    "Wallpaper",
-                    cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
-                )
-                .flex_none(),
+                controls
+                    .control_button(
+                        "open-settings",
+                        "Settings",
+                        cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
+                    )
+                    .flex_none(),
             );
         div()
             .absolute()
@@ -124,20 +123,8 @@ impl StatusView {
                             center_bounds.set(bounds.first().copied());
                         })
                         .child(
-                            div()
-                                .id("control-display")
-                                .role(Role::Button)
-                                .aria_label("Cycle displays")
-                                .cursor_pointer()
-                                .text_size(s(13.))
-                                .text_color(theme.muted())
-                                .px(s(8.))
-                                .py(s(4.))
-                                .rounded(s(6.))
-                                .bg(theme.panel())
-                                .hover(move |style| style.text_color(theme.text()))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            controls
+                                .toolbar_button("control-display", "Cycle displays", 8.)
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     cx.stop_propagation();
                                     view.next_display(&NextStatusDisplay, window, cx)
@@ -171,20 +158,18 @@ impl StatusView {
 
     fn window_controls(
         &self,
-        s: Scale,
-        theme: StatusTheme,
+        controls: StatusControls,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let s = controls.s;
         div()
             .flex()
             .flex_wrap()
             .justify_end()
             .items_center()
             .gap(s(TOOLBAR_CONTROL_GAP))
-            .child(control_button(
-                s,
-                theme,
+            .child(controls.control_button(
                 "control-fullscreen",
                 if self.status_is_fullscreen(window) {
                     "Windowed"
@@ -195,26 +180,22 @@ impl StatusView {
                     view.toggle_fullscreen(&ToggleFullscreen, window, cx)
                 }),
             ))
-            .child(fixed_width_control_button(
-                s,
-                theme,
+            .child(controls.fixed_width_control_button(
                 "control-keep-awake",
-                keep_awake_label(self.power.read(cx).idle_power_state()),
+                keep_awake_label(self.settings.power.read(cx).idle_power_state()),
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
-            .child(self.refresh_controls(s, theme, cx))
-            .child(self.version_control(s, theme, cx))
-            .child(control_button(
-                s,
-                theme,
+            .child(self.refresh_controls(controls, cx))
+            .child(self.version_control(controls, cx))
+            .child(controls.control_button(
                 "control-quit",
                 "Quit",
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
     }
 
-    fn version_control(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Stateful<Div> {
+    fn version_control(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {
         const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
         const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
         let version = self.settings.release_check.read(cx).known_release_version();
@@ -228,41 +209,39 @@ impl StatusView {
                 format!("Check for updates. Installed {VERSION_LABEL}."),
             ),
         };
-        fixed_width_control_button(
-            s,
-            theme,
-            "control-update",
-            label,
-            &[VERSION_LABEL, UPDATE_LABEL],
-            cx.listener(|view, _, _, cx| view.check_for_updates(cx)),
-        )
-        .aria_label(accessible_label)
-        .justify_center()
-        .when(version.is_some(), |button| {
-            button
-                .border_color(theme.info().opacity(0.65))
-                .text_color(theme.info())
-        })
+        controls
+            .fixed_width_control_button(
+                "control-update",
+                label,
+                &[VERSION_LABEL, UPDATE_LABEL],
+                cx.listener(|view, _, _, cx| view.check_for_updates(cx)),
+            )
+            .aria_label(accessible_label)
+            .justify_center()
+            .when(version.is_some(), |button| {
+                button
+                    .border_color(controls.theme.info().opacity(0.65))
+                    .text_color(controls.theme.info())
+            })
     }
 
     /// Show a matching button below Refresh and keep it visible across the gap.
-    fn refresh_controls(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Div {
+    fn refresh_controls(&self, buttons: StatusControls, cx: &Context<Self>) -> Div {
         const REFRESH_LABEL: &str = "Refresh";
         const RELOAD_LABEL: &str = "Reload App";
-        let gap = s(TOOLBAR_CONTROL_GAP);
+        let gap = (buttons.s)(TOOLBAR_CONTROL_GAP);
         div()
             .relative()
             .flex_none()
             .child(
-                fixed_width_control_button(
-                    s,
-                    theme,
-                    "control-refresh",
-                    REFRESH_LABEL,
-                    &[REFRESH_LABEL, RELOAD_LABEL],
-                    cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-                )
-                .justify_center(),
+                buttons
+                    .fixed_width_control_button(
+                        "control-refresh",
+                        REFRESH_LABEL,
+                        &[REFRESH_LABEL, RELOAD_LABEL],
+                        cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
+                    )
+                    .justify_center(),
             )
             .child(
                 div()
@@ -292,19 +271,18 @@ impl StatusView {
             )
             .when(self.refresh_controls_hovered, |controls| {
                 controls.child(deferred(
-                    control_button(
-                        s,
-                        theme,
-                        "reload-app",
-                        RELOAD_LABEL,
-                        cx.listener(|view, _, _, cx| view.reload_app(cx)),
-                    )
-                    .absolute()
-                    .top(relative(1.))
-                    .mt(gap)
-                    .left_0()
-                    .w_full()
-                    .justify_center(),
+                    buttons
+                        .control_button(
+                            "reload-app",
+                            RELOAD_LABEL,
+                            cx.listener(|view, _, _, cx| view.reload_app(cx)),
+                        )
+                        .absolute()
+                        .top(relative(1.))
+                        .mt(gap)
+                        .left_0()
+                        .w_full()
+                        .justify_center(),
                 ))
             })
     }

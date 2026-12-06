@@ -55,12 +55,20 @@ impl TailscaleStatusReader {
         reader
     }
 
-    /// Reads the device with this name for a host card. A result from the
-    /// last 10 seconds is used again. This call blocks; run it on a
-    /// background thread.
-    pub fn read_host_presence(&self, name: &str) -> anyhow::Result<TailnetDevice> {
-        let devices = self.read_tailnet_devices(TAILSCALE_PRESENCE_MAX_AGE)?;
-        find_tailnet_device(&devices, name)
+    /// Reads tailnet devices. This call blocks; run it on a background thread.
+    pub fn fetch_tailnet_devices(&self) -> anyhow::Result<Vec<TailnetDevice>> {
+        Ok(self
+            .read_tailnet_devices(TAILSCALE_STATUS_REUSE)?
+            .as_ref()
+            .clone())
+    }
+
+    fn read_tailnet_device(&self, name: &str, max_age: Duration) -> anyhow::Result<TailnetDevice> {
+        self.read_tailnet_devices(max_age)?
+            .iter()
+            .find(|device| device.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .with_context(|| format!("{name} is not in the tailnet"))
     }
 
     /// Reads tailnet devices. A result newer than `max_age` is used again.
@@ -85,12 +93,6 @@ impl TailscaleStatusReader {
     }
 }
 
-/// Tailscale collector: all tailnet devices.
-#[derive(Clone, Debug)]
-pub struct TailscaleCollector {
-    pub reader: TailscaleStatusReader,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct TailscaleStatus {
     #[serde(rename = "Self")]
@@ -113,17 +115,6 @@ pub(crate) struct TailscalePeer {
     pub last_seen: Option<OffsetDateTime>,
 }
 
-impl TailscaleCollector {
-    /// Reads tailnet devices. This call blocks; run it on a background thread.
-    pub fn fetch_tailnet_devices(&self) -> anyhow::Result<Vec<TailnetDevice>> {
-        Ok(self
-            .reader
-            .read_tailnet_devices(TAILSCALE_STATUS_REUSE)?
-            .as_ref()
-            .clone())
-    }
-}
-
 /// Tailnet host collector: one device from `tailscale status --json`, for a
 /// host card without a metrics server.
 #[derive(Clone, Debug)]
@@ -136,21 +127,15 @@ pub struct TailnetHostCollector {
 impl TailnetHostCollector {
     /// Reads the device. This call blocks; run it on a background thread.
     pub fn fetch_tailnet_host(&self) -> anyhow::Result<TailnetDevice> {
-        let devices = self.reader.read_tailnet_devices(TAILSCALE_STATUS_REUSE)?;
-        find_tailnet_device(&devices, &self.name)
+        self.reader
+            .read_tailnet_device(&self.name, TAILSCALE_STATUS_REUSE)
     }
-}
 
-/// Finds one device by name. Case does not matter.
-pub(crate) fn find_tailnet_device(
-    devices: &[TailnetDevice],
-    name: &str,
-) -> anyhow::Result<TailnetDevice> {
-    devices
-        .iter()
-        .find(|device| device.name.eq_ignore_ascii_case(name))
-        .cloned()
-        .with_context(|| format!("{name} is not in the tailnet"))
+    /// Reads Glances fallback presence with the 10-second cache. This call blocks.
+    pub fn fetch_fallback_presence(&self) -> anyhow::Result<TailnetDevice> {
+        self.reader
+            .read_tailnet_device(&self.name, TAILSCALE_PRESENCE_MAX_AGE)
+    }
 }
 
 /// Runs `tailscale status --json` and parses its output.
@@ -252,9 +237,11 @@ mod tests {
         );
         assert_eq!(devices[3].last_seen, None);
         assert!(devices[4].last_seen.is_some());
-        let found = find_tailnet_device(&devices, "SERVER").unwrap();
+        let reader = TailscaleStatusReader::tailscale_reader_with_devices(devices);
+        let find = |name| reader.read_tailnet_device(name, Duration::MAX);
+        let found = find("SERVER").unwrap();
         assert_eq!(found.name, "server");
-        assert!(find_tailnet_device(&devices, "missing").is_err());
+        assert!(find("missing").is_err());
     }
 
     #[test]

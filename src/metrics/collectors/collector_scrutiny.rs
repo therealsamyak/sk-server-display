@@ -1,11 +1,14 @@
 //! Scrutiny collector: SMART disk health from the Scrutiny summary API.
 
+use std::collections::HashMap;
+
 use anyhow::Context as _;
 use serde::Deserialize;
-use std::collections::HashMap;
 use time::OffsetDateTime;
 
 use crate::metrics::status_model::{DiskHealth, DiskState};
+
+use super::request_metrics;
 
 /// Scrutiny collector for one Scrutiny web server.
 #[derive(Clone, Debug)]
@@ -27,7 +30,6 @@ pub(crate) struct ScrutinySummaryData {
 #[derive(Deserialize)]
 pub(crate) struct ScrutinyDeviceSummary {
     pub device: ScrutinyDevice,
-    #[serde(default)]
     pub smart: Option<ScrutinySmart>,
 }
 
@@ -44,9 +46,7 @@ pub(crate) struct ScrutinyDevice {
 
 #[derive(Deserialize)]
 pub(crate) struct ScrutinySmart {
-    #[serde(default)]
     pub temp: Option<f32>,
-    #[serde(default)]
     pub power_on_hours: Option<u64>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub collector_date: Option<OffsetDateTime>,
@@ -56,15 +56,12 @@ impl ScrutinyCollector {
     /// Reads disk health. This call blocks; run it on a background thread.
     pub fn fetch_scrutiny_disks(&self) -> anyhow::Result<Vec<DiskHealth>> {
         let url = format!("{}/api/summary", self.base_url.trim_end_matches('/'));
-        let response: ScrutinySummaryResponse = self
-            .agent
-            .get(&url)
-            .call()
+        request_metrics(&self.agent, &url)
             .context("Scrutiny request failed")?
             .body_mut()
             .read_json()
-            .context("Scrutiny response is not valid")?;
-        Ok(scrutiny_disks(response))
+            .map(scrutiny_disks)
+            .context("Scrutiny response is not valid")
     }
 }
 

@@ -21,63 +21,54 @@ const PANEL_AREA_HEIGHT: f32 = 0.64;
 #[derive(Clone, Copy)]
 pub struct StatusTheme(pub StylePalette);
 
+macro_rules! theme_colors {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(self) -> Hsla {
+                self.0.$name.status_color()
+            }
+        )+
+    };
+}
+
 impl StatusTheme {
-    /// Window color without a wallpaper, and while the wallpaper loads.
-    pub fn background(self) -> Hsla {
-        self.0.background.status_color()
-    }
-    /// Layer over the whole wallpaper.
-    pub fn scrim(self) -> Hsla {
-        self.0.scrim.status_color()
-    }
-    /// Layer behind each panel area of the side arrangement.
-    pub fn shade(self) -> Hsla {
-        self.0.shade.status_color()
-    }
-    pub fn panel(self) -> Hsla {
-        self.0.panel.status_color()
-    }
-    pub fn panel_border(self) -> Hsla {
-        self.0.panel_border.status_color()
-    }
-    pub fn track(self) -> Hsla {
-        self.0.track.status_color()
-    }
-    pub fn text(self) -> Hsla {
-        self.0.text.status_color()
-    }
-    pub fn muted(self) -> Hsla {
-        self.0.muted.status_color()
-    }
-    pub fn faint(self) -> Hsla {
-        self.0.faint.status_color()
-    }
-    pub fn ok(self) -> Hsla {
-        self.0.ok.status_color()
-    }
-    pub fn warn(self) -> Hsla {
-        self.0.warn.status_color()
-    }
-    pub fn bad(self) -> Hsla {
-        self.0.bad.status_color()
-    }
-    pub fn info(self) -> Hsla {
-        self.0.info.status_color()
-    }
-    pub fn receive(self) -> Hsla {
-        self.0.receive.status_color()
-    }
-    pub fn send(self) -> Hsla {
-        self.0.send.status_color()
-    }
-    /// Clock text color.
-    pub fn clock(self) -> Hsla {
-        self.0.clock.status_color()
-    }
-    /// Date text color.
-    pub fn date(self) -> Hsla {
-        self.0.date.status_color()
-    }
+    theme_colors!(
+        /// Window color without a wallpaper, and while the wallpaper loads.
+        background,
+        /// Layer over the whole wallpaper.
+        scrim,
+        /// Layer behind each panel area of the side arrangement.
+        shade,
+        /// Panel color.
+        panel,
+        /// Panel border color.
+        panel_border,
+        /// Track color.
+        track,
+        /// Text color.
+        text,
+        /// Muted color.
+        muted,
+        /// Faint color.
+        faint,
+        /// Ok color.
+        ok,
+        /// Warn color.
+        warn,
+        /// Bad color.
+        bad,
+        /// Info color.
+        info,
+        /// Receive color.
+        receive,
+        /// Send color.
+        send,
+        /// Clock text color.
+        clock,
+        /// Date text color.
+        date,
+    );
 }
 
 /// Scale function: design pixels to window pixels.

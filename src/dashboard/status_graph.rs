@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::{
+    dashboard::status_elements::status_column,
     dashboard::status_theme::{Scale, StatusTheme, threshold_color},
     metrics::{HOST_HISTORY_SAMPLES, HostHistory},
 };
@@ -165,23 +166,18 @@ pub fn network_graph(
 ) -> impl IntoElement {
     let ceiling = network_history_scale(history);
     let bars = |samples: &VecDeque<f64>, color: Hsla| {
-        let color = if dim { theme.faint() } else { color };
+        let color = if dim { theme.faint() } else { color }.opacity(GRAPH_BAR_OPACITY);
         samples
             .iter()
             .map(|rate| {
                 let rate = if rate.is_finite() { *rate } else { 0.0 };
-                (
-                    (rate / ceiling).clamp(0.0, 1.0) as f32,
-                    color.opacity(GRAPH_BAR_OPACITY),
-                )
+                ((rate / ceiling).clamp(0.0, 1.0) as f32, color)
             })
             .collect()
     };
-    div()
+    status_column()
         .flex_1()
         .min_h_0()
-        .flex()
-        .flex_col()
         .child(history_canvas(
             s(2.),
             bars(&history.network_receive_rate, theme.receive()),
@@ -202,33 +198,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpu_scale_keeps_idle_history_on_a_valid_axis() {
-        let samples = VecDeque::from([0.0, -1.0, f32::NAN, f32::INFINITY]);
-        assert!((cpu_history_scale(&samples) - 10.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn cpu_scale_rounds_up_to_fit_a_short_history() {
-        let samples = VecDeque::from([2.0, 23.0, 5.0]);
-        assert!((cpu_history_scale(&samples) - 30.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn cpu_scale_shows_typical_load_despite_an_isolated_spike() {
-        let samples = VecDeque::from([2.0, 4.0, 6.0, 2.0, 3.0, 100.0, 5.0, 7.0, 4.0, 3.0]);
-        assert!((cpu_history_scale(&samples) - 10.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn cpu_scale_grows_for_sustained_load() {
-        let samples = VecDeque::from([95.0; HOST_HISTORY_SAMPLES]);
-        assert!((cpu_history_scale(&samples) - 100.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn cpu_scale_stays_within_one_hundred_percent() {
-        let samples = VecDeque::from([105.0]);
-        assert!((cpu_history_scale(&samples) - 100.0).abs() < f32::EPSILON);
+    fn cpu_scale_handles_idle_short_spiky_sustained_and_overfull_histories() {
+        let saturated = [95.0; HOST_HISTORY_SAMPLES];
+        for (label, samples, expected) in [
+            ("idle", &[0.0, -1.0, f32::NAN, f32::INFINITY][..], 10.0),
+            ("short", &[2.0, 23.0, 5.0][..], 30.0),
+            (
+                "isolated spike",
+                &[2.0, 4.0, 6.0, 2.0, 3.0, 100.0, 5.0, 7.0, 4.0, 3.0][..],
+                10.0,
+            ),
+            ("sustained", &saturated[..], 100.0),
+            ("overfull", &[105.0][..], 100.0),
+        ] {
+            let samples = VecDeque::from(samples.to_vec());
+            assert!(
+                (cpu_history_scale(&samples) - expected).abs() < f32::EPSILON,
+                "{label}"
+            );
+        }
     }
 
     #[test]

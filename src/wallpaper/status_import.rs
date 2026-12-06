@@ -1,13 +1,18 @@
 //! Local wallpaper identity and editable display settings.
 
-use std::{borrow::Cow, num::NonZeroU32, path::PathBuf};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::status_style::{
     NO_AREA, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea, StyleArrangement,
-    StyleTone, status_style_by_name,
+    StyleTone, plain_status_style, status_style_by_name,
 };
 
 /// A saved wallpaper selection. Imported IDs remain stable when the name changes.
@@ -21,6 +26,41 @@ pub enum WallpaperId {
 impl WallpaperId {
     /// Select the neutral background with no image.
     pub const PLAIN: Self = Self::Preset(StatusStyleName::Plain);
+
+    /// Find the import with this wallpaper's stable ID.
+    pub(super) fn find_imported_wallpaper(
+        self,
+        imports: &[ImportedWallpaper],
+    ) -> Option<&ImportedWallpaper> {
+        match self {
+            Self::Preset(_) => None,
+            Self::Imported(id) => imports.iter().find(|entry| entry.id == id),
+        }
+    }
+
+    /// Resolve this wallpaper's saved image path.
+    pub(super) fn wallpaper_path<'a>(
+        self,
+        presets: Option<&'a HashMap<StatusStyleName, PathBuf>>,
+        imports: &'a [ImportedWallpaper],
+    ) -> Option<&'a Path> {
+        match self {
+            Self::Preset(preset) => presets?.get(&preset).map(PathBuf::as_path),
+            Self::Imported(_) => self
+                .find_imported_wallpaper(imports)
+                .map(|entry| entry.path.as_path()),
+        }
+    }
+
+    /// Resolve this wallpaper's layout and palette, using the neutral style for a missing import.
+    pub(super) fn resolve_wallpaper_style(self, imports: &[ImportedWallpaper]) -> StatusStyle {
+        match self {
+            Self::Preset(preset) => *status_style_by_name(preset),
+            Self::Imported(_) => self
+                .find_imported_wallpaper(imports)
+                .map_or_else(plain_status_style, ImportedWallpaper::wallpaper_style),
+        }
+    }
 
     /// A stable element ID for a wallpaper card or slideshow row.
     pub fn wallpaper_key(self) -> Cow<'static, str> {
@@ -87,7 +127,7 @@ impl ImportedWallpaper {
 
     /// Derive the complete display style for this image.
     pub fn wallpaper_style(&self) -> StatusStyle {
-        let mut style = *status_style_by_name(StatusStyleName::Plain);
+        let mut style = plain_status_style();
         let (scrim, panel, shade) = match self.appearance {
             PanelAppearance::Glass => (0.32, 0.78, 0.20),
             PanelAppearance::Opaque => (0.48, 1.0, 0.30),

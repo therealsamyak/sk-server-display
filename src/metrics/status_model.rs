@@ -26,20 +26,6 @@ pub struct HostMetrics {
 /// Number of processes that a host reading keeps for the btop window.
 pub const HOST_PROCESS_LIMIT: usize = 16;
 
-/// Sort processes by CPU use, then memory, and keep the busiest ones.
-pub fn busiest_host_processes(
-    processes: impl IntoIterator<Item = HostProcess>,
-) -> Vec<HostProcess> {
-    let mut processes: Vec<HostProcess> = processes.into_iter().collect();
-    processes.sort_by(|a, b| {
-        b.cpu_percent
-            .total_cmp(&a.cpu_percent)
-            .then(b.memory_bytes.cmp(&a.memory_bytes))
-    });
-    processes.truncate(HOST_PROCESS_LIMIT);
-    processes
-}
-
 /// One running process on a host, for the btop window process list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostProcess {

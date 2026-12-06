@@ -64,8 +64,14 @@ pub(crate) fn check_display_release() -> anyhow::Result<ReleaseCheck> {
         .map(|port| format!("http://127.0.0.1:{port}"));
     #[cfg(not(debug_assertions))]
     let fixture: Option<String> = None;
-    let api = fixture.as_ref().map(|root| format!("{root}/latest"));
-    let downloads = fixture.as_ref().map(|root| format!("{root}/download"));
+    let endpoints = fixture
+        .as_ref()
+        .map(|root| (format!("{root}/latest"), format!("{root}/download")));
+    let (api, downloads) = endpoints
+        .as_ref()
+        .map_or((RELEASE_API, RELEASE_DOWNLOADS), |(api, downloads)| {
+            (api, downloads)
+        });
     let agent = Agent::config_builder()
         .https_only(fixture.is_none())
         .proxy(None)
@@ -79,13 +85,7 @@ pub(crate) fn check_display_release() -> anyhow::Result<ReleaseCheck> {
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("Invalid installed version.")?;
     let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH);
-    check_release(
-        agent,
-        api.as_deref().unwrap_or(RELEASE_API),
-        downloads.as_deref().unwrap_or(RELEASE_DOWNLOADS),
-        &current,
-        &asset,
-    )
+    check_release(agent, api, downloads, &current, &asset)
 }
 
 fn asset_name(os: &str, arch: &str) -> String {
@@ -100,12 +100,12 @@ fn check_release(
     installed: &Version,
     asset: &str,
 ) -> anyhow::Result<ReleaseCheck> {
-    let response = agent
+    let mut response = match agent
         .get(api)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .call();
-    let mut response = match response {
+        .call()
+    {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) => return Ok(ReleaseCheck::Unavailable),
         Err(error) => return Err(error).context("Could not check GitHub for updates."),

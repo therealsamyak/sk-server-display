@@ -6,11 +6,10 @@ use serde::Deserialize;
 use crate::{
     metrics::collectors::collector_tailscale::TailnetHostCollector,
     metrics::status_collector::is_virtual_network_interface,
-    metrics::status_model::{
-        FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess,
-        busiest_host_processes,
-    },
+    metrics::status_model::{FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess},
 };
+
+use super::request_metrics;
 
 /// Glances collector for one host.
 #[derive(Clone, Debug)]
@@ -85,12 +84,10 @@ pub(crate) struct GlancesFilesystem {
 impl GlancesCollector {
     fn get<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> anyhow::Result<T> {
         let url = format!("{}/api/4/{plugin}", self.base_url.trim_end_matches('/'));
-        self.agent
-            .get(&url)
-            .call()
+        request_metrics(&self.agent, &url)
             .with_context(|| format!("Glances request failed: {plugin}"))?
             .body_mut()
-            .read_json::<T>()
+            .read_json()
             .with_context(|| format!("Glances response is not valid: {plugin}"))
     }
 
@@ -106,7 +103,7 @@ impl GlancesCollector {
         match self
             .presence
             .as_ref()
-            .and_then(|presence| presence.reader.read_host_presence(&presence.name).ok())
+            .and_then(|presence| presence.fetch_fallback_presence().ok())
         {
             Some(device) => Ok(FeedData::HostPresence(HostPresence {
                 device,
@@ -129,12 +126,26 @@ impl GlancesCollector {
         let interface = main_network_interface(&interfaces);
         // The top endpoint returns only the busiest processes, not the
         // full process list.
-        let processes: Vec<GlancesProcess> = if self.show_btop {
-            self.get(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
+        let mut processes: Vec<HostProcess> = if self.show_btop {
+            self.get::<Vec<GlancesProcess>>(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
                 .unwrap_or_default()
+                .into_iter()
+                .map(|process| HostProcess {
+                    pid: process.pid,
+                    name: process.name,
+                    cpu_percent: process.cpu_percent.unwrap_or_default(),
+                    memory_bytes: process.memory_info.map_or(0, |memory| memory.rss),
+                })
+                .collect()
         } else {
             Vec::new()
         };
+        processes.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then(b.memory_bytes.cmp(&a.memory_bytes))
+        });
+        processes.truncate(HOST_PROCESS_LIMIT);
 
         let disk = main_filesystem(&filesystems);
         Ok(HostMetrics {
@@ -149,12 +160,7 @@ impl GlancesCollector {
             uptime_seconds: parse_glances_uptime(&uptime),
             network_receive_rate: interface.and_then(|i| i.bytes_recv_rate_per_sec),
             network_send_rate: interface.and_then(|i| i.bytes_sent_rate_per_sec),
-            processes: busiest_host_processes(processes.into_iter().map(|process| HostProcess {
-                pid: process.pid,
-                name: process.name,
-                cpu_percent: process.cpu_percent.unwrap_or_default(),
-                memory_bytes: process.memory_info.map_or(0, |memory| memory.rss),
-            })),
+            processes,
         })
     }
 }
@@ -177,18 +183,13 @@ pub(crate) fn main_filesystem(filesystems: &[GlancesFilesystem]) -> Option<&Glan
 /// Picks the CPU temperature from Glances sensors: the CPU package sensor,
 /// then the AMD `Tctl` sensor, then the hottest core sensor.
 pub(crate) fn cpu_temperature(sensors: &[GlancesSensor]) -> Option<f32> {
-    let cores: Vec<&GlancesSensor> = sensors
-        .iter()
-        .filter(|s| s.kind == "temperature_core")
-        .collect();
-    cores
-        .iter()
+    let cores = || sensors.iter().filter(|s| s.kind == "temperature_core");
+    cores()
         .find(|s| s.label.starts_with("Package id"))
-        .or_else(|| cores.iter().find(|s| s.label == "Tctl"))
+        .or_else(|| cores().find(|s| s.label == "Tctl"))
         .map(|s| s.value)
         .or_else(|| {
-            cores
-                .iter()
+            cores()
                 .filter(|s| s.label.starts_with("Core"))
                 .map(|s| s.value)
                 .reduce(f32::max)
@@ -201,14 +202,13 @@ pub(crate) fn parse_glances_uptime(text: &str) -> Option<u64> {
         Some((days, clock)) => (days.split_whitespace().next()?.parse::<u64>().ok()?, clock),
         None => (0, text),
     };
-    let parts: Vec<u64> = clock
-        .split(':')
-        .map(|part| part.trim().parse().ok())
-        .collect::<Option<_>>()?;
-    let [hours, minutes, seconds] = parts[..] else {
-        return None;
-    };
-    Some(days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
+    let mut parts = clock.split(':');
+    let mut next = || parts.next()?.trim().parse::<u64>().ok();
+    let (hours, minutes, seconds) = (next()?, next()?, next()?);
+    parts
+        .next()
+        .is_none()
+        .then(|| days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
 }
 
 #[cfg(test)]

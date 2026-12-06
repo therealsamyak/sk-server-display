@@ -11,7 +11,6 @@ use std::{
 };
 
 use gpui::{Context, Task};
-use time::OffsetDateTime;
 
 use crate::dashboard::status_format::{format_status_age, status_age_text_valid_for};
 
@@ -38,16 +37,6 @@ impl StatusRedrawTimer {
     pub fn status_age_text(&self, age: Duration) -> String {
         self.redraw_after(status_age_text_valid_for(age));
         format_status_age(age)
-    }
-
-    /// Formats the age of a wall-clock time, such as `4s ago`. `—` when there
-    /// is no time.
-    pub fn status_ago_text(&self, now: OffsetDateTime, at: Option<OffsetDateTime>) -> String {
-        at.map(|at| {
-            let age = Duration::try_from(now - at).unwrap_or_default();
-            format!("{} ago", self.status_age_text(age))
-        })
-        .unwrap_or_else(|| "—".into())
     }
 
     /// Schedules the earliest visible change. Keep an existing timer for the

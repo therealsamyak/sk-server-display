@@ -16,10 +16,10 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 | macOS | `~/Library/Application Support/server-status-display/config.toml` |
 | Linux | `~/.config/server-status-display/config.toml` |
 
-See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Wallpaper** in the app to change the background.
+See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Settings** in the app to change the background. Select **Settings** > **Advanced** to let a camera [sleep the display](docs/configuration.md#sleep) when no one is around, or to [hide the app icon](docs/configuration.md#app-icon).
 
 ## Build from source
 
 Run `cargo run --release --locked`. On Linux, install the system libraries from the [Zed build guide](https://zed.dev/docs/development/linux) first.
 
-[License](LICENSE.md) · [Wallpaper credits](WALLPAPERS.md)
+[License](LICENSE.md) · [Wallpaper credits](WALLPAPERS.md) · [Model credits](assets/models/README.md)

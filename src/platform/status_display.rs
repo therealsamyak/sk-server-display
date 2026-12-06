@@ -60,41 +60,40 @@ impl DisplayOutputKind {
     }
 }
 
-/// One display candidate for the physical status display ranking.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PhysicalDisplayCandidate {
-    pub kind: DisplayOutputKind,
-    pub is_primary: bool,
-}
-
-/// Ranks candidates for the physical status display and returns the best index.
+/// Chooses the highest-ranked physical display, keeping the first tied candidate.
 ///
 /// Order: built-in panel, primary external, other external, indirect wired.
 /// A virtual display is never chosen.
-pub fn rank_physical_display_candidates(candidates: &[PhysicalDisplayCandidate]) -> Option<usize> {
-    let score = |candidate: &PhysicalDisplayCandidate| -> Option<u8> {
-        let kind = match candidate.kind {
-            DisplayOutputKind::BuiltIn => 30,
-            DisplayOutputKind::External => 20,
-            DisplayOutputKind::IndirectWired => 10,
-            DisplayOutputKind::Virtual => return None,
-        };
-        Some(kind + u8::from(candidate.is_primary))
-    };
+pub(super) fn rank_physical_display_candidates<T>(
+    candidates: impl Iterator<Item = (DisplayOutputKind, bool, T)>,
+) -> Option<T> {
     candidates
-        .iter()
         .enumerate()
-        .filter_map(|(index, candidate)| score(candidate).map(|score| (index, score)))
-        .max_by_key(|(index, score)| (*score, std::cmp::Reverse(*index)))
-        .map(|(index, _)| index)
+        .filter_map(|(index, (kind, is_primary, display))| {
+            let priority = match kind {
+                DisplayOutputKind::BuiltIn => 30,
+                DisplayOutputKind::External => 20,
+                DisplayOutputKind::IndirectWired => 10,
+                DisplayOutputKind::Virtual => return None,
+            };
+            let key = (priority + u8::from(is_primary), std::cmp::Reverse(index));
+            Some((key, display))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, display)| display)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn candidate(kind: DisplayOutputKind, is_primary: bool) -> PhysicalDisplayCandidate {
-        PhysicalDisplayCandidate { kind, is_primary }
+    fn ranked_index(candidates: &[(DisplayOutputKind, bool)]) -> Option<usize> {
+        rank_physical_display_candidates(
+            candidates
+                .iter()
+                .enumerate()
+                .map(|(index, &(kind, primary))| (kind, primary, index)),
+        )
     }
 
     #[test]
@@ -110,25 +109,25 @@ mod tests {
     #[test]
     fn built_in_panel_wins_over_primary_virtual_display() {
         let candidates = [
-            candidate(DisplayOutputKind::Virtual, true),
-            candidate(DisplayOutputKind::BuiltIn, false),
+            (DisplayOutputKind::Virtual, true),
+            (DisplayOutputKind::BuiltIn, false),
         ];
-        assert_eq!(rank_physical_display_candidates(&candidates), Some(1));
+        assert_eq!(ranked_index(&candidates), Some(1));
     }
 
     #[test]
     fn primary_external_wins_without_built_in_panel() {
         let candidates = [
-            candidate(DisplayOutputKind::External, false),
-            candidate(DisplayOutputKind::External, true),
-            candidate(DisplayOutputKind::IndirectWired, true),
+            (DisplayOutputKind::External, false),
+            (DisplayOutputKind::External, true),
+            (DisplayOutputKind::External, true),
+            (DisplayOutputKind::IndirectWired, true),
         ];
-        assert_eq!(rank_physical_display_candidates(&candidates), Some(1));
+        assert_eq!(ranked_index(&candidates), Some(1));
     }
 
     #[test]
     fn only_virtual_displays_give_no_choice() {
-        let candidates = [candidate(DisplayOutputKind::Virtual, true)];
-        assert_eq!(rank_physical_display_candidates(&candidates), None);
+        assert_eq!(ranked_index(&[(DisplayOutputKind::Virtual, true)]), None);
     }
 }
