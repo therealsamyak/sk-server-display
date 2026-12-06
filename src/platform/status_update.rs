@@ -15,6 +15,8 @@ use anyhow::{Context as _, ensure};
 use sha2::{Digest as _, Sha256};
 
 use super::status_release::ReleaseUpdate;
+#[cfg(not(target_os = "linux"))]
+use super::status_reload::status_launch_args;
 
 const WORKER_ARG: &str = "--status-update-worker";
 const STAGE_PREFIX: &str = ".server-status-update-";
@@ -25,8 +27,8 @@ const WORKER_BINARY: &str = "update-worker.exe";
 const WORKER_BINARY: &str = "update-worker";
 const BACKUP_BINARY: &str = "previous-build";
 const READY_MARKER: &str = "first-frame";
-const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
-const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
+pub(super) const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
+pub(super) const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
 
 /// A verified build and a worker staged beside the installed executable.
 pub(crate) struct PreparedAppUpdate {
@@ -66,10 +68,14 @@ impl PreparedAppUpdate {
     pub(crate) fn start_update_worker(self) -> anyhow::Result<ChildStdin> {
         let worker = self.folder.path().join(WORKER_BINARY);
         let mut command = Command::new(worker);
+        #[cfg(target_os = "linux")]
+        let args = env::args_os().skip(1);
+        #[cfg(not(target_os = "linux"))]
+        let args = status_launch_args();
         command
             .arg(WORKER_ARG)
             .arg(&self.executable)
-            .args(env::args_os().skip(1))
+            .args(args)
             .stdin(Stdio::piped());
         #[cfg(windows)]
         {

@@ -64,6 +64,13 @@ impl<T> FeedExpansions<T> {
     pub(super) fn sessions_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.cards.iter_mut().map(|card| &mut card.session)
     }
+
+    /// Expanded sessions and their feed indices.
+    pub(super) fn indexed_sessions_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> {
+        self.cards
+            .iter_mut()
+            .map(|card| (card.index, &mut card.session))
+    }
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ pub(crate) enum ReleaseCheck {
 }
 
 /// A newer build and the digest GitHub reports for its release asset.
+#[derive(Clone)]
 pub(crate) struct ReleaseUpdate {
     pub(crate) version: Version,
     pub(crate) size: u64,

@@ -4,6 +4,8 @@ The app works without a config file. To customize it, copy the [example config](
 
 Use `--config <file>` to select a different file. On Linux, if you set `XDG_CONFIG_HOME`, the default path is `$XDG_CONFIG_HOME/server-status-display/config.toml`.
 
+To reread all settings and artwork with the original launch options, hover over **Refresh** and select **Reload App** below it. On Linux, the app opens a fresh dashboard in the current process so a supervising service keeps running.
+
 ## General
 
 Put top-level settings before the first table.
@@ -133,7 +135,7 @@ command = "tailscale"
 Run the executable with `--help` to list its flags or `--version` to see the installed version.
 
 - `--config <file>` selects an existing config file.
-- `--display <selector>` accepts `auto` (default), `primary`, or a number starting at `1`. On Windows, `auto` prefers a physical display.
+- `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default selects the highest-numbered display. On Windows, `auto` prefers a physical display. With multiple Wayland displays, the fullscreen dashboard uses the selected output if the compositor supports wlr layer-shell version 4 or later and the app connects through a named Wayland socket. Other windows can appear in front of the dashboard on that output. The compositor controls placement for normal windows and connections without layer-shell support.
 - `--windowed` starts the app in a window. The default is fullscreen.
 - `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
 - `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.

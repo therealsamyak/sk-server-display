@@ -3,15 +3,19 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, RenderImage, Size, Subscription, Task, Window,
-    div, prelude::*,
+    AppContext as _, ClickEvent, Context, Entity, IntoElement, RenderImage, Size, Subscription,
+    Task, Window, div, prelude::*,
 };
 
-use super::{StatusView, status_view_layout::SCREEN_PADDING};
-use crate::dashboard::status_theme::Scale;
+use super::{
+    StatusView,
+    status_slideshow_swipe::SWIPE_SLOP,
+    status_view_layout::{SCREEN_PADDING, side_area_width},
+};
+use crate::dashboard::status_theme::StatusLayout;
 use crate::wallpaper::{
     ImportedWallpaper, PlaylistChoice, StatusPicker, StatusPickerEvent, StatusPlaybackMode,
-    StatusStyle, WallpaperId, load_status_wallpaper, plain_status_style,
+    StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper, plain_status_style,
 };
 
 pub(super) struct StatusWallpaper {
@@ -86,14 +90,19 @@ impl StatusView {
         self.warm_slideshow(window, cx);
     }
 
-    /// Tap area in the left or right window margin. A tap shows the previous
-    /// or next slideshow wallpaper and restarts the slide timer.
-    pub(super) fn slideshow_edge(
+    /// Wallpaper tap area behind each side column and window margin.
+    pub(super) fn slideshow_side_hitbox(
         &self,
-        s: Scale,
+        layout: StatusLayout,
         forward: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
+        let column_width = match self.wallpaper.style.arrangement {
+            StyleArrangement::Band => 0.,
+            StyleArrangement::Sides { left, right } => {
+                side_area_width(layout, if forward { right } else { left })
+            }
+        };
         div()
             .id(if forward {
                 "slideshow-next-edge"
@@ -105,10 +114,18 @@ impl StatusView {
             .bottom_0()
             .when(forward, |edge| edge.right_0())
             .when(!forward, |edge| edge.left_0())
-            .w(s(SCREEN_PADDING))
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .w(layout.scale(SCREEN_PADDING + column_width))
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 if view.swipe_consumed || view.swipe_in_motion() {
                     return;
+                }
+                if let ClickEvent::Mouse(event) = event {
+                    let distance = event.up.position - event.down.position;
+                    if f32::from(distance.x).abs().max(f32::from(distance.y).abs())
+                        >= f32::from(SWIPE_SLOP)
+                    {
+                        return;
+                    }
                 }
                 view.carousel
                     .update(cx, |carousel, _| carousel.step_slideshow(forward));
@@ -196,13 +213,13 @@ impl StatusView {
                 2
             }
         });
-        let loader = cx.spawn_in(window, async move |view, window| {
+        let loader = cx.spawn(async move |view, cx| {
             for (id, path) in queue {
-                let result = window
+                let result = cx
                     .background_spawn(async move { load_status_wallpaper(&path, target) })
                     .await;
                 if view
-                    .update_in(window, |view, _, cx| {
+                    .update(cx, |view, cx| {
                         match result {
                             Ok(image) => {
                                 if let Some(cache) = view.wallpaper.slideshow.as_mut() {
@@ -210,6 +227,9 @@ impl StatusView {
                                 }
                             }
                             Err(error) => {
+                                if let Some(cache) = &mut view.wallpaper.slideshow {
+                                    cache.paths.remove(&id);
+                                }
                                 log::warn!(
                                     "cannot preload wallpaper for {}: {error:#}",
                                     id.wallpaper_key()
@@ -275,9 +295,9 @@ impl StatusView {
                 });
             } else if let Some(path) = path.map(ToOwned::to_owned) {
                 let load = cx.background_spawn(async move { load_status_wallpaper(&path, target) });
-                self.wallpaper.task = Some(cx.spawn_in(window, async move |this, cx| {
+                self.wallpaper.task = Some(cx.spawn(async move |this, cx| {
                     let result = load.await;
-                    if let Err(error) = this.update_in(cx, |view, _, cx| {
+                    if let Err(error) = this.update(cx, |view, cx| {
                         view.wallpaper.task = None;
                         match result {
                             Ok(image) => {
@@ -373,6 +393,12 @@ impl StatusView {
         cx.notify();
     }
 
+    pub(super) fn reattach_picker_events(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.picker {
+            picker._events = cx.subscribe_in(&picker.view, window, Self::handle_picker_event);
+        }
+    }
+
     fn handle_picker_event(
         &mut self,
         picker: &Entity<StatusPicker>,
@@ -381,6 +407,24 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) {
         let result = match event {
+            StatusPickerEvent::Browse => {
+                if self.wallpaper_browse_pending(cx) {
+                    return;
+                }
+                if self.settings.layer_fullscreen {
+                    if let Some(form) = picker.read(cx).wallpaper_import_form_id() {
+                        self.replace_wayland_window(
+                            false,
+                            Some((picker.downgrade(), form)),
+                            window,
+                            cx,
+                        );
+                    }
+                } else {
+                    picker.update(cx, |picker, cx| picker.prompt_wallpaper_file(cx));
+                }
+                return;
+            }
             StatusPickerEvent::Preview { wallpaper, draft } => {
                 let title = draft
                     .as_ref()
