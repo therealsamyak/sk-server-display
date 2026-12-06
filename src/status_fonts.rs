@@ -16,29 +16,16 @@ pub const STATUS_MONO_FONT_FAMILY: &str = "IBM Plex Mono";
 
 /// Registers the bundled status display fonts with the GPUI text system.
 pub fn load_status_fonts(cx: &App) {
-    let fonts = vec![
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Light.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Light.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Regular.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf").as_slice(),
-        ),
-        Cow::Borrowed(
-            include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.ttf").as_slice(),
-        ),
+    let fonts: [&[u8]; 7] = [
+        include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Light.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Light.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Regular.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.ttf"),
     ];
+    let fonts = fonts.into_iter().map(Cow::Borrowed).collect();
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::error!("failed to load status display fonts: {error:#}");
     }

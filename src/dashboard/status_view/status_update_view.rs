@@ -10,6 +10,7 @@ use gpui::{App, AppContext as _, Context, Div, Entity, FontWeight, div, prelude:
 
 #[cfg(target_os = "linux")]
 use crate::app::{StatusDashboardProfile, replace_status_dashboard};
+use crate::dashboard::status_elements::{centered_row, status_text};
 #[cfg(not(target_os = "linux"))]
 use crate::platform::status_reload::{commit_app_reload, start_app_reload};
 use crate::{
@@ -22,9 +23,7 @@ use crate::{
     wallpaper::plain_status_style,
 };
 
-use super::{
-    Scale, StatusReleaseCheck, StatusTheme, StatusView, status_view_layout::control_button,
-};
+use super::{StatusReleaseCheck, StatusTheme, StatusView, status_view_layout::StatusControls};
 
 enum StatusProcessLaunch {
     #[cfg(target_os = "linux")]
@@ -47,10 +46,7 @@ pub(super) enum StatusUpdateDialog {
     Available(ReleaseUpdate),
     Downloading,
     Reloading,
-    Notice {
-        title: &'static str,
-        detail: Option<String>,
-    },
+    Notice(&'static str, Option<String>),
 }
 
 impl StatusUpdateDialog {
@@ -91,18 +87,16 @@ impl StatusView {
                 Ok(ReleaseCheck::Available(update)) => {
                     StatusUpdateDialog::Available(update.clone())
                 }
-                Ok(ReleaseCheck::Unavailable) => StatusUpdateDialog::Notice {
-                    title: "No public release is available",
-                    detail: None,
-                },
-                Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice {
-                    title: "You're up to date",
-                    detail: Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
-                },
-                Err(error) => StatusUpdateDialog::Notice {
-                    title: "Could not check for updates",
-                    detail: Some(error.clone()),
-                },
+                Ok(ReleaseCheck::Unavailable) => {
+                    StatusUpdateDialog::Notice("No public release is available", None)
+                }
+                Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice(
+                    "You're up to date",
+                    Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
+                ),
+                Err(error) => {
+                    StatusUpdateDialog::Notice("Could not check for updates", Some(error.clone()))
+                }
             });
         }
         cx.notify();
@@ -166,35 +160,25 @@ impl StatusView {
         }
         let installing = matches!(&launch, StatusProcessLaunch::Install(_));
         if installing && !self.settings.can_relaunch {
-            self.update_dialog = Some(StatusUpdateDialog::Notice {
-                title: "Cannot restart from this Wayland session",
-                detail: Some(
-                    "This dashboard was launched with an inherited Wayland connection.".into(),
-                ),
-            });
+            self.update_dialog = Some(StatusUpdateDialog::Notice(
+                "Cannot restart from this Wayland session",
+                Some("This dashboard was launched with an inherited Wayland connection.".into()),
+            ));
             cx.notify();
             return;
         }
         cx.set_global(StatusExitSignal::Preparing { installing });
-        let (dialog, failure_title) = match &launch {
-            #[cfg(target_os = "linux")]
-            StatusProcessLaunch::Reload(..) => {
-                (StatusUpdateDialog::Reloading, "Could not reload the app")
-            }
-            #[cfg(not(target_os = "linux"))]
-            StatusProcessLaunch::Reload => {
-                (StatusUpdateDialog::Reloading, "Could not reload the app")
-            }
-            StatusProcessLaunch::Install(_) => {
-                self.settings.release_check.update(cx, |check, cx| {
-                    check.invalidate_release_metadata();
-                    cx.notify();
-                });
-                (
-                    StatusUpdateDialog::Downloading,
-                    "Could not install the update",
-                )
-            }
+        let (dialog, failure_title) = if installing {
+            self.settings.release_check.update(cx, |check, cx| {
+                check.invalidate_release_metadata();
+                cx.notify();
+            });
+            (
+                StatusUpdateDialog::Downloading,
+                "Could not install the update",
+            )
+        } else {
+            (StatusUpdateDialog::Reloading, "Could not reload the app")
         };
         self.show_release_result = false;
         self.update_dialog = Some(dialog);
@@ -244,10 +228,10 @@ impl StatusView {
                 log::warn!("{failure_title}: {error:#}");
                 if let Err(error) = controller.update(cx, |controller, cx| {
                     controller.update_status_view(cx, |view, _, cx| {
-                        view.update_dialog = Some(StatusUpdateDialog::Notice {
-                            title: failure_title,
-                            detail: Some(format!("{error:#}")),
-                        });
+                        view.update_dialog = Some(StatusUpdateDialog::Notice(
+                            failure_title,
+                            Some(format!("{error:#}")),
+                        ));
                         cx.notify();
                     });
                 }) {
@@ -264,7 +248,7 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = StatusTheme(plain_status_style().palette);
-        let s: Scale = &px;
+        let controls = StatusControls { s: &px, theme };
         let (title, detail, close_label) = match dialog {
             StatusUpdateDialog::Available(update) => (
                 format!("Version {} is available", update.version),
@@ -273,7 +257,7 @@ impl StatusView {
             ),
             StatusUpdateDialog::Downloading => ("Downloading update…".into(), None, None),
             StatusUpdateDialog::Reloading => ("Reloading app…".into(), None, None),
-            StatusUpdateDialog::Notice { title, detail } => {
+            StatusUpdateDialog::Notice(title, detail) => {
                 ((*title).into(), detail.clone(), Some("OK"))
             }
         };
@@ -306,42 +290,35 @@ impl StatusView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .children(detail.map(|text| {
-                        div()
-                            .text_size(px(15.))
-                            .text_color(theme.muted())
-                            .child(text)
-                    }))
+                    .children(detail.map(|text| status_text(px(15.), theme.muted()).child(text)))
                     .children(close_label.map(|label| {
-                        div()
-                            .flex()
-                            .items_center()
+                        centered_row()
                             .justify_end()
                             .gap_2()
                             .child(
-                                control_button(
-                                    s,
-                                    theme,
-                                    "close-update-dialog",
-                                    label,
-                                    cx.listener(|view, _, _, cx| view.close_update_dialog(cx)),
-                                )
-                                .h(px(44.)),
+                                controls
+                                    .control_button(
+                                        "close-update-dialog",
+                                        label,
+                                        cx.listener(|view, _, _, cx| view.close_update_dialog(cx)),
+                                    )
+                                    .h(px(44.)),
                             )
                             .when(
                                 matches!(dialog, StatusUpdateDialog::Available(_)),
                                 |actions| {
                                     actions.child(
-                                        control_button(
-                                            s,
-                                            theme,
-                                            "install-update",
-                                            "Update and restart",
-                                            cx.listener(|view, _, _, cx| view.install_release(cx)),
-                                        )
-                                        .h(px(44.))
-                                        .border_color(theme.info().opacity(0.65))
-                                        .text_color(theme.text()),
+                                        controls
+                                            .control_button(
+                                                "install-update",
+                                                "Update and restart",
+                                                cx.listener(|view, _, _, cx| {
+                                                    view.install_release(cx)
+                                                }),
+                                            )
+                                            .h(px(44.))
+                                            .border_color(theme.info().opacity(0.65))
+                                            .text_color(theme.text()),
                                     )
                                 },
                             )

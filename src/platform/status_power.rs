@@ -1,4 +1,5 @@
-//! Read local battery status and inhibit idle sleep while requested.
+//! Read local battery status, inhibit idle sleep while requested, and turn
+//! the display off or on for camera presence detection.
 
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ mod platform;
 mod platform;
 
 const IDLE_INHIBITION_REASON: &str = "Stay awake is enabled in Server Status Display";
+const PRESENCE_INHIBITION_REASON: &str = "Camera sleep is enabled in Server Status Display";
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
 
@@ -58,8 +60,8 @@ impl LocalBatteryStatus {
             loop {
                 let (next_reader, reading) = executor
                     .spawn(async move {
-                        let text = reader.read_battery_status().await;
-                        (reader, text)
+                        let reading = platform::read_battery_status(&mut reader).await;
+                        (reader, reading)
                     })
                     .await;
                 reader = next_reader;
@@ -99,24 +101,11 @@ impl LocalBatteryStatus {
     }
 }
 
+#[cfg(target_os = "linux")]
+type BatteryReader = Option<ashpd::zbus::Connection>;
+#[cfg(not(target_os = "linux"))]
 #[derive(Default)]
-struct BatteryReader {
-    #[cfg(target_os = "linux")]
-    system_bus: Option<ashpd::zbus::Connection>,
-}
-
-impl BatteryReader {
-    async fn read_battery_status(&mut self) -> Option<BatteryReading> {
-        #[cfg(target_os = "linux")]
-        {
-            platform::read_battery_status(&mut self.system_bus).await
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            platform::read_battery_status()
-        }
-    }
-}
+struct BatteryReader {}
 
 #[derive(Clone, Copy)]
 enum BatteryPowerState {
@@ -169,56 +158,283 @@ pub(crate) enum IdlePowerState {
     Failed,
 }
 
+/// Display hold that camera presence detection asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PresenceHold {
+    /// Presence detection is off or not watching. Normal idle rules apply.
+    #[default]
+    Off,
+    /// A person was seen recently. The computer stays awake. The display
+    /// follows normal idle rules, so the operating system can still lock.
+    Awake,
+    /// No person was seen. The display sleeps, and the computer stays awake.
+    Asleep,
+}
+
+/// Idle sleep that the app asks the operating system to block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleRequest {
+    /// Block idle display sleep and idle system sleep.
+    DisplayAndSystem,
+    /// Block idle system sleep only, so the display can sleep.
+    SystemOnly,
+}
+
+/// Selects the idle request for the stay awake choice and the presence hold.
+///
+/// Camera detection blocks only idle system sleep, so detection continues.
+/// A display idle request also stops the automatic screen lock on KDE
+/// Plasma, GNOME, and macOS, so only stay awake asks for it.
+fn idle_request(keep_awake: bool, presence: PresenceHold) -> Option<IdleRequest> {
+    match presence {
+        PresenceHold::Asleep => Some(IdleRequest::SystemOnly),
+        PresenceHold::Awake if keep_awake => Some(IdleRequest::DisplayAndSystem),
+        PresenceHold::Awake => Some(IdleRequest::SystemOnly),
+        PresenceHold::Off => keep_awake.then_some(IdleRequest::DisplayAndSystem),
+    }
+}
+
+struct IdleMonitor {
+    request: IdleRequest,
+    _monitor: platform::DisplayPowerMonitor,
+}
+
 /// Owns the app's idle inhibition request and exposes its status.
 #[derive(Default)]
 pub(crate) struct StatusPower {
-    monitor: Option<platform::DisplayPowerMonitor>,
+    keep_awake: bool,
+    presence: PresenceHold,
+    monitor: Option<IdleMonitor>,
     state: IdlePowerState,
 }
 
 impl StatusPower {
-    /// Starts or releases the app's idle inhibition request.
+    /// Starts or releases the stay awake idle inhibition request.
     pub(crate) fn set_keep_awake(&mut self, keep_awake: bool, cx: &mut Context<Self>) {
-        if !keep_awake {
-            self.monitor = None;
-            self.state = IdlePowerState::Off;
-            cx.notify();
-        } else if self.monitor.is_none() {
-            self.start_idle_inhibition(cx);
+        self.keep_awake = keep_awake;
+        self.apply_idle_request(cx);
+    }
+
+    /// Changes the idle inhibition that camera presence detection needs.
+    pub(crate) fn set_presence_hold(&mut self, hold: PresenceHold, cx: &mut Context<Self>) {
+        if self.presence != hold {
+            self.presence = hold;
+            self.apply_idle_request(cx);
         }
     }
 
-    /// Returns the latest idle inhibition status for the toolbar.
-    pub(crate) fn idle_power_state(&self) -> IdlePowerState {
-        self.state
+    /// Whether the idle hold keeps the computer awake: `Some(true)` when
+    /// active, `Some(false)` when it failed, `None` while it starts or is off.
+    pub(crate) fn system_hold_ready(&self) -> Option<bool> {
+        match self.state {
+            IdlePowerState::Active => Some(true),
+            IdlePowerState::Failed => Some(false),
+            _ => None,
+        }
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_idle_inhibition(&mut self, cx: &mut Context<Self>) {
-        self.state = IdlePowerState::Pending;
-        self.monitor = Some(platform::DisplayPowerMonitor::start(cx));
+    /// Returns the stay awake status for the toolbar.
+    pub(crate) fn idle_power_state(&self) -> IdlePowerState {
+        if self.keep_awake {
+            self.state
+        } else {
+            IdlePowerState::Off
+        }
+    }
+
+    fn apply_idle_request(&mut self, cx: &mut Context<Self>) {
+        let current_request = self.monitor.as_ref().map(|monitor| monitor.request);
+        match idle_request(self.keep_awake, self.presence) {
+            None => {
+                self.monitor = None;
+                self.state = IdlePowerState::Off;
+            }
+            Some(request) if current_request != Some(request) => {
+                self.monitor = None;
+                self.start_idle_inhibition(request, cx);
+            }
+            Some(_) => {}
+        }
         cx.notify();
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn start_idle_inhibition(&mut self, cx: &mut Context<Self>) {
-        self.state = match platform::DisplayPowerMonitor::start(cx) {
-            Ok(monitor) => {
-                self.monitor = Some(monitor);
-                IdlePowerState::Active
-            }
+    fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
+        let reason = if self.keep_awake {
+            IDLE_INHIBITION_REASON
+        } else {
+            PRESENCE_INHIBITION_REASON
+        };
+        #[cfg(target_os = "linux")]
+        {
+            self.state = IdlePowerState::Pending;
+        }
+        let monitor = platform::DisplayPowerMonitor::start(request, reason, cx);
+        #[cfg(not(target_os = "linux"))]
+        let monitor = match monitor {
+            Ok(monitor) => monitor,
             Err(error) => {
                 log::warn!("idle inhibition unavailable: {error:#}");
-                IdlePowerState::Failed
+                self.state = IdlePowerState::Failed;
+                return;
             }
         };
-        cx.notify();
+        self.monitor = Some(IdleMonitor {
+            request,
+            _monitor: monitor,
+        });
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.state = IdlePowerState::Active;
+        }
+    }
+}
+
+/// Window that sends the Windows monitor command.
+#[cfg(target_os = "windows")]
+pub(crate) struct DisplayPowerWindow(Option<isize>);
+
+/// Empty command argument on platforms that control power outside the window.
+#[cfg(not(target_os = "windows"))]
+pub(crate) struct DisplayPowerWindow;
+
+/// Finds the window for the display power command.
+#[cfg(target_os = "windows")]
+pub(crate) fn display_power_window(cx: &mut gpui::App) -> DisplayPowerWindow {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    DisplayPowerWindow(cx.windows().into_iter().find_map(|handle| {
+        handle
+            .update(cx, |_, window, _| {
+                // GPUI's own `Window::window_handle` returns its window ID.
+                match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+                    RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                    _ => None,
+                }
+            })
+            .ok()
+            .flatten()
+    }))
+}
+
+/// Returns the unused window argument for the display power command.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn display_power_window(_: &mut gpui::App) -> DisplayPowerWindow {
+    DisplayPowerWindow
+}
+
+/// Why the display must stay on now, if the power state does not allow
+/// display sleep. Only Windows limits it, on battery with Modern Standby.
+#[cfg(target_os = "windows")]
+pub(crate) use platform::display_sleep_power_limit;
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn display_sleep_power_limit() -> Option<String> {
+    None
+}
+
+/// Display sleep refused before the power command ran, such as when more
+/// than one display is active. The display is still on, so no wake is needed.
+#[derive(Debug)]
+pub(crate) struct DisplaySleepRefused(pub(crate) anyhow::Error);
+
+impl std::fmt::Display for DisplaySleepRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for DisplaySleepRefused {}
+
+/// Turns the physical display off or on for camera presence detection.
+///
+/// The computer stays awake. Run it on the background executor: it can wait
+/// for a desktop service, a helper program, or the status window.
+pub(crate) use platform::set_display_power as set_status_display_power;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        count == 1,
+        "sleep needs one display, and {count} are active"
+    );
+    Ok(())
+}
+
+/// Runs a display power helper program and waits up to ten seconds for it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
+    use anyhow::{Context as _, bail, ensure};
+    use std::process::{Command, Stdio};
+
+    const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("could not start {program}"))?;
+    let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .with_context(|| format!("could not wait for {program}"))?
+        {
+            ensure!(status.success(), "{program} failed with {status}");
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            if let Err(error) = child.kill() {
+                log::debug!("could not stop {program}: {error}");
+            }
+            if let Err(error) = child.wait() {
+                log::debug!("could not reap {program}: {error}");
+            }
+            bail!("{program} did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::format_windows_battery;
+    use super::{
+        DisplaySleepRefused, IdleRequest, PresenceHold, format_windows_battery, idle_request,
+    };
+
+    #[test]
+    fn refused_display_sleep_stays_recognizable() {
+        fn refuse() -> anyhow::Result<()> {
+            Err(anyhow::anyhow!("sleep needs one display, and 2 are active"))
+                .map_err(DisplaySleepRefused)?;
+            Ok(())
+        }
+        let error = refuse().unwrap_err();
+        assert!(error.is::<DisplaySleepRefused>());
+        assert_eq!(
+            format!("{error:#}"),
+            "sleep needs one display, and 2 are active"
+        );
+        assert!(!anyhow::anyhow!("pmset failed").is::<DisplaySleepRefused>());
+    }
+
+    #[test]
+    fn presence_hold_selects_the_idle_request() {
+        let examples = [
+            (false, PresenceHold::Off, None),
+            (true, PresenceHold::Off, Some(IdleRequest::DisplayAndSystem)),
+            // Without stay awake, the screen lock timeout stays active.
+            (false, PresenceHold::Awake, Some(IdleRequest::SystemOnly)),
+            (
+                true,
+                PresenceHold::Awake,
+                Some(IdleRequest::DisplayAndSystem),
+            ),
+            (false, PresenceHold::Asleep, Some(IdleRequest::SystemOnly)),
+            (true, PresenceHold::Asleep, Some(IdleRequest::SystemOnly)),
+        ];
+        for (keep_awake, hold, expected) in examples {
+            assert_eq!(idle_request(keep_awake, hold), expected);
+        }
+    }
 
     #[test]
     fn windows_battery_distinguishes_power_states() {

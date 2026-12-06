@@ -74,61 +74,47 @@ impl StatusDisplays {
 
     /// Choose the display for the requested selector.
     pub(crate) fn choose(&self, selector: DisplaySelector, cx: &App) -> Option<DisplayChoice> {
-        let displays: Vec<_> = self
-            .displays
-            .iter()
-            .map(|(display, _)| display.clone())
-            .collect();
-        let choice = |display: &Rc<dyn PlatformDisplay>, detail: &str| {
-            let index = self
-                .displays
+        let displays = &self.displays;
+        let choice = |id, detail: &str| {
+            let (index, (_, bounds)) = displays
                 .iter()
-                .position(|(entry, _)| entry.id() == display.id())?;
+                .enumerate()
+                .find(|(_, (entry, _))| entry.id() == id)?;
             Some(DisplayChoice {
-                id: display.id(),
-                bounds: self.displays.get(index)?.1,
+                id,
+                bounds: *bounds,
                 label: format!("Display {} of {} ({detail})", index + 1, displays.len()),
                 layer_shell: self.layer_shell,
             })
         };
+        #[cfg(target_os = "windows")]
+        if selector == DisplaySelector::Auto
+            && let Some((display, detail)) = super::display_windows::find_physical_windows_display(
+                displays.iter().map(|(display, _)| display),
+            )
+        {
+            return choice(display.id(), &detail);
+        }
+
         match selector {
-            DisplaySelector::Last => choice(displays.last()?, "last"),
+            DisplaySelector::Last => choice(displays.last()?.0.id(), "last"),
             DisplaySelector::Number(number) => choice(
-                displays.get(number - 1).or_else(|| displays.first())?,
+                displays
+                    .get(number - 1)
+                    .or_else(|| displays.first())?
+                    .0
+                    .id(),
                 "selected",
             ),
-            DisplaySelector::Primary => {
-                let (display, detail) = primary_or_first(cx, &displays)?;
-                choice(&display, detail)
-            }
-            DisplaySelector::Auto => {
-                #[cfg(target_os = "windows")]
+            DisplaySelector::Primary | DisplaySelector::Auto => {
+                // GPUI on Wayland reports no primary display.
+                if let Some(primary) = cx.primary_display()
+                    && let Some(choice) = choice(primary.id(), "primary")
                 {
-                    use crate::platform::display_windows::find_physical_windows_display;
-                    if let Some((display, detail)) = find_physical_windows_display(&displays) {
-                        return choice(&display, &detail);
-                    }
+                    return Some(choice);
                 }
-                let (display, detail) = primary_or_first(cx, &displays)?;
-                choice(&display, detail)
+                choice(displays.first()?.0.id(), "first display")
             }
         }
     }
-}
-
-/// Returns the primary display, or the first display when the platform
-/// reports no primary display. Wayland in GPUI reports none.
-fn primary_or_first(
-    cx: &App,
-    displays: &[Rc<dyn PlatformDisplay>],
-) -> Option<(Rc<dyn PlatformDisplay>, &'static str)> {
-    cx.primary_display()
-        .and_then(|primary| displays.iter().find(|d| d.id() == primary.id()).cloned())
-        .map(|display| (display, "primary"))
-        .or_else(|| {
-            displays
-                .first()
-                .cloned()
-                .map(|display| (display, "first display"))
-        })
 }

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Stable version in Cargo.toml (for example, 0.1.0)
+        description: Version in Cargo.toml (for example, 0.3.0 or 0.3.0-rc1)
         required: true
         type: string
       publish:
@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - name: Check out selected commit
         uses: actions/checkout@v7.0.1
@@ -56,8 +57,8 @@ jobs:
           version="$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -er '.packages[] | select(.name == "server-status-display") | .version')"
           number='(0|[1-9][0-9]*)'
-          if [[ ! "$version" =~ ^$number\.$number\.$number$ ]]; then
-            echo "Cargo.toml must specify a stable SemVer version." >&2
+          if [[ ! "$version" =~ ^$number\.$number\.$number(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Cargo.toml must specify a SemVer version without build metadata." >&2
             exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RELEASE_VERSION" != "$version" ]]; then
@@ -65,6 +66,7 @@ jobs:
             exit 1
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -183,6 +185,11 @@ jobs:
           merge-multiple: true
           path: release-assets
 
+      - name: Add the bundled model license
+        # Each executable embeds the YOLOX-Nano model. Apache-2.0 requires a
+        # copy of its license with the release.
+        run: cp assets/models/LICENSE-YOLOX release-assets/LICENSE-YOLOX
+
       - name: Verify release assets
         shell: bash
         run: |
@@ -190,8 +197,8 @@ jobs:
           shopt -s nullglob
           hashes=(release-assets/*.sha256)
           assets=(release-assets/*)
-          if (( ${#hashes[@]} != 5 || ${#assets[@]} != 10 )); then
-            echo "Expected five executables and five SHA-256 files." >&2
+          if (( ${#hashes[@]} != 5 || ${#assets[@]} != 11 )); then
+            echo "Expected five executables, five SHA-256 files, and LICENSE-YOLOX." >&2
             exit 1
           fi
           for checksum in "${hashes[@]}"; do
@@ -203,6 +210,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
           set -euo pipefail
           ref="refs/tags/$RELEASE_TAG"
@@ -220,8 +228,14 @@ jobs:
               exit 1
             fi
           fi
+          # GitHub never marks a prerelease Latest, so the in-app update check skips it.
+          channel=()
+          if [[ "$RELEASE_PRERELEASE" == true ]]; then
+            channel=(--prerelease --latest=false)
+          fi
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Status Display $RELEASE_TAG" \
-            --generate-notes
+            --generate-notes \
+            "${channel[@]}"

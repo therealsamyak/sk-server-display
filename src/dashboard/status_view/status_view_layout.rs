@@ -11,6 +11,7 @@ use super::{
     FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
     status_slideshow_swipe::SWIPE_SLOP,
 };
+use crate::dashboard::status_elements::{centered_row, status_column, status_text};
 use crate::{
     dashboard::{
         status_format::{format_status_age, format_status_clock, format_status_date},
@@ -53,16 +54,11 @@ fn feed_alert(
     freshness: FeedFreshness,
     redraw: &StatusRedrawTimer,
 ) -> Option<Div> {
-    if matches!(freshness, FeedFreshness::Waiting | FeedFreshness::Live) {
-        return None;
-    }
-    let name = format!("{} ({})", feed.spec.title, feed.spec.source);
-    match freshness {
-        FeedFreshness::Stale => Some(alert_row(
-            s,
-            theme,
+    let name = || format!("{} ({})", feed.spec.title, feed.spec.source);
+    let (color, title, detail) = match freshness {
+        FeedFreshness::Stale => (
             theme.warn(),
-            format!("{name} is not responding."),
+            format!("{} is not responding.", name()),
             format!(
                 "Data is {} old. {}",
                 feed.last_success_age()
@@ -70,21 +66,21 @@ fn feed_alert(
                     .unwrap_or_default(),
                 feed.last_poll_error().unwrap_or_default(),
             ),
-        )),
-        FeedFreshness::Offline => Some(alert_row(
-            s,
-            theme,
+        ),
+        FeedFreshness::Offline => (
             theme.bad(),
-            format!("{name} is offline."),
+            format!("{} is offline.", name()),
             format!(
                 "Retrying every {}.",
-                format_status_age(feed.policy.poll_interval),
+                format_status_age(feed.policy.poll_interval)
             ),
-        )),
-        FeedFreshness::Waiting | FeedFreshness::Live => None,
-    }
+        ),
+        FeedFreshness::Waiting | FeedFreshness::Live => return None,
+    };
+    Some(alert_row(s, theme, color, title, detail))
 }
 
+/// Alert with a title and detail in the dashboard's current theme.
 pub(super) fn alert_row(
     s: Scale,
     theme: StatusTheme,
@@ -92,11 +88,9 @@ pub(super) fn alert_row(
     title: String,
     detail: String,
 ) -> Div {
-    div()
+    status_column()
         .occlude()
         .max_w_full()
-        .flex()
-        .flex_col()
         .gap(s(2.))
         .px(s(16.))
         .py(s(8.))
@@ -112,87 +106,100 @@ pub(super) fn alert_row(
                 .child(title),
         )
         .child(
-            div()
-                .text_size(s(13.))
-                .text_color(theme.muted())
+            status_text(s(13.), theme.muted())
                 .text_ellipsis()
                 .line_clamp(2)
                 .child(detail),
         )
 }
 
-pub(super) fn control_button(
-    s: Scale,
-    theme: StatusTheme,
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    control_button_with_content(s, theme, id, label, label, on_click)
+/// Scale and theme used by the top controls and modal actions.
+#[derive(Clone, Copy)]
+pub(super) struct StatusControls<'a> {
+    /// Dashboard control scale.
+    pub(super) s: Scale<'a>,
+    /// Dashboard control colors.
+    pub(super) theme: StatusTheme,
 }
 
-/// Control button as wide as the widest of `labels`, so a label change never
-/// shifts the toolbar. Hidden rows of zero height hold the other labels.
-pub(super) fn fixed_width_control_button(
-    s: Scale,
-    theme: StatusTheme,
-    id: &'static str,
-    label: &'static str,
-    labels: &'static [&'static str],
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let content = div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(label)
-        .children(
+impl StatusControls<'_> {
+    /// Button with a tap guard for the slideshow gesture.
+    pub(super) fn control_button(
+        self,
+        id: &'static str,
+        label: &'static str,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        self.control_button_with_content(id, label, label, on_click)
+    }
+
+    /// Control button as wide as the widest of `labels`, so a label change never
+    /// shifts the toolbar. Hidden rows of zero height hold the other labels.
+    pub(super) fn fixed_width_control_button(
+        self,
+        id: &'static str,
+        label: &'static str,
+        labels: &'static [&'static str],
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let content = status_column().items_center().child(label).children(
             labels
                 .iter()
                 .filter(|other| **other != label)
                 .map(|other| div().h_0().overflow_hidden().invisible().child(*other)),
         );
-    control_button_with_content(s, theme, id, label, content, on_click)
-}
+        self.control_button_with_content(id, label, content, on_click)
+    }
 
-fn control_button_with_content(
-    s: Scale,
-    theme: StatusTheme,
-    id: &'static str,
-    label: &'static str,
-    content: impl IntoElement,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .min_h(px(44.))
-        .flex()
-        .items_center()
-        .px(s(12.))
-        .py(s(4.))
-        .rounded(s(6.))
-        .bg(theme.panel())
-        .border_1()
-        .border_color(theme.panel_border())
-        .text_size(s(13.))
-        .text_color(theme.muted())
-        .cursor_pointer()
-        .hover(move |style| style.text_color(theme.text()))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            if let ClickEvent::Mouse(event) = event {
-                let movement = event.up.position - event.down.position;
-                if movement.x.abs().max(movement.y.abs()) >= SWIPE_SLOP {
-                    return;
+    fn control_button_with_content(
+        self,
+        id: &'static str,
+        label: &'static str,
+        content: impl IntoElement,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        self.toolbar_button(id, label, 12.)
+            .min_h(px(44.))
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(self.theme.panel_border())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                if let ClickEvent::Mouse(event) = event {
+                    let movement = event.up.position - event.down.position;
+                    if movement.x.abs().max(movement.y.abs()) >= SWIPE_SLOP {
+                        return;
+                    }
                 }
-            }
-            on_click(event, window, cx);
-        })
-        .child(content)
+                on_click(event, window, cx);
+            })
+            .child(content)
+    }
+
+    /// Shared appearance and pointer capture for top controls.
+    pub(super) fn toolbar_button(
+        self,
+        id: &'static str,
+        label: &'static str,
+        padding: f32,
+    ) -> Stateful<Div> {
+        let Self { s, theme } = self;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .px(s(padding))
+            .py(s(4.))
+            .rounded(s(6.))
+            .bg(theme.panel())
+            .text_size(s(13.))
+            .text_color(theme.muted())
+            .cursor_pointer()
+            .hover(move |style| style.text_color(theme.text()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
 }
 
 impl StatusView {
@@ -200,23 +207,38 @@ impl StatusView {
         &self,
         index: usize,
         feed: &StatusFeed,
-        panel: &Entity<FeedPanelView>,
-        expanded: bool,
+        panels: PagePanels<'_>,
+        band: bool,
         layout: StatusLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let height = if expanded {
+        let expandable = feed.spec.collector.has_expandable_panel();
+        let panel = &panels.regular[index];
+        if band && !expandable {
+            let style = StyleRefinement::default().min_w_0();
+            let style = if matches!(feed.spec.collector, StatusCollector::TailnetHost(_)) {
+                style.flex_none().h(layout.scale(HOST_CARD_HEIGHT))
+            } else {
+                style.flex_1().min_h_0()
+            };
+            return panel.clone().cached(style).into_any_element();
+        }
+        let detail = panels.expanded_panel(index).filter(|_| expandable);
+        let height = if detail.is_some() {
             expanded_panel_height(feed, layout)
         } else {
             side_panel_height(feed, &self.carded)
         };
-        div()
-            .id(("feed-card", index))
-            .occlude()
-            .w_full()
-            .h(layout.scale(height))
-            .flex_none()
-            .when(!expanded, |card| {
+        let card = div().occlude().w_full().h(layout.scale(height)).flex_none();
+        let panel = detail
+            .unwrap_or(panel)
+            .clone()
+            .cached(StyleRefinement::default().size_full());
+        if !expandable {
+            return card.child(panel).into_any_element();
+        }
+        card.id(("feed-card", index))
+            .when(detail.is_none(), |card| {
                 card.role(Role::Button)
                     .aria_label(format!("Expand {}", feed.spec.title))
                     .cursor_pointer()
@@ -226,7 +248,7 @@ impl StatusView {
                         }
                     }))
             })
-            .child(panel.clone().cached(StyleRefinement::default().size_full()))
+            .child(panel)
             .into_any_element()
     }
 
@@ -237,6 +259,7 @@ impl StatusView {
         preview: &WallpaperPreview,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let controls = StatusControls { s, theme };
         let ready = self.preview_ready(preview);
         let message = self.preview_error.clone().unwrap_or_else(|| {
             if ready {
@@ -254,9 +277,7 @@ impl StatusView {
             .items_end()
             .pb(s(10.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                centered_row()
                     .gap(s(12.))
                     .max_w_full()
                     .flex_wrap()
@@ -271,31 +292,17 @@ impl StatusView {
                             .max_w(s(520.))
                             .child(message),
                     )
-                    .child(
-                        control_button(
-                            s,
-                            theme,
-                            "cancel-wallpaper-preview",
-                            "Back",
-                            cx.listener(|view, _, window, cx| view.cancel_preview(window, cx)),
-                        )
-                        .min_h(px(44.))
-                        .flex()
-                        .items_center(),
-                    )
+                    .child(controls.control_button(
+                        "cancel-wallpaper-preview",
+                        "Back",
+                        cx.listener(|view, _, window, cx| view.cancel_preview(window, cx)),
+                    ))
                     .when(ready, |bar| {
-                        bar.child(
-                            control_button(
-                                s,
-                                theme,
-                                "apply-wallpaper-preview",
-                                "Use wallpaper",
-                                cx.listener(|view, _, window, cx| view.apply_preview(window, cx)),
-                            )
-                            .min_h(px(44.))
-                            .flex()
-                            .items_center(),
-                        )
+                        bar.child(controls.control_button(
+                            "apply-wallpaper-preview",
+                            "Use wallpaper",
+                            cx.listener(|view, _, window, cx| view.apply_preview(window, cx)),
+                        ))
                     }),
             )
             .into_any_element()
@@ -313,31 +320,28 @@ impl StatusView {
         let scale = move |value| layout.scale(value);
         let s: Scale = &scale;
         let theme = StatusTheme(style.palette);
-        let mut alerts: Vec<AnyElement> = Vec::new();
-        if self.refresh_failed {
-            alerts.push(
-                alert_row(
-                    s,
-                    theme,
-                    theme.warn(),
-                    "Could not reload configuration".into(),
-                    "Check the configuration file, then select Refresh again.".into(),
+        let warn = |title: &str, detail: &str| {
+            alert_row(s, theme, theme.warn(), title.into(), detail.into()).into_any_element()
+        };
+        let mut alerts: Vec<_> = [
+            self.refresh_failed.then(|| {
+                warn(
+                    "Could not reload configuration",
+                    "Check the configuration file, then select Refresh again.",
                 )
-                .into_any_element(),
-            );
-        }
-        if self.preview.is_none() && self.carousel.read(cx).playback_art_unavailable() {
-            alerts.push(
-                alert_row(
-                    s,
-                    theme,
-                    theme.warn(),
-                    "Wallpaper unavailable".into(),
-                    "Open Wallpaper to check the image or choose another.".into(),
-                )
-                .into_any_element(),
-            );
-        }
+            }),
+            (self.preview.is_none() && self.carousel.read(cx).playback_art_unavailable()).then(
+                || {
+                    warn(
+                        "Wallpaper unavailable",
+                        "Open Wallpaper to check the image or choose another.",
+                    )
+                },
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let board = self.board.read(cx);
         for feed in board.status_feeds() {
             if let Some(change) = board.next_freshness_change(feed) {
@@ -351,7 +355,7 @@ impl StatusView {
         }
 
         let clock = status_clock(s, style, now, self.settings.local_offset);
-        let notices = div().w_full().flex().flex_col().gap(s(8.)).children(alerts);
+        let notices = status_column().w_full().gap(s(8.)).children(alerts);
         match style.arrangement {
             StyleArrangement::Band => {
                 self.band_content(s, layout, clock, notices.w(relative(0.5)), panels, cx)
@@ -397,35 +401,16 @@ impl StatusView {
             .gap(s(32.))
             .child(clock)
             .child(notices.items_end());
-        let panel_style = || StyleRefinement::default().flex_1().min_w_0().min_h_0();
-        // Presence cards match the height of a collapsed metrics card.
-        let status_card_style = || {
-            StyleRefinement::default()
-                .flex_none()
-                .min_w_0()
-                .h(s(HOST_CARD_HEIGHT))
-        };
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
-        for (index, (feed, panel)) in board.status_feeds().iter().zip(panels.regular).enumerate() {
-            let style = match feed.spec.collector {
-                StatusCollector::TailnetHost(_) => status_card_style(),
-                _ => panel_style(),
-            };
-            let panel = if feed.spec.collector.has_expandable_panel() {
-                let expanded = panels.expanded_panel(index);
-                self.feed_card(
-                    index,
-                    feed,
-                    expanded.unwrap_or(panel),
-                    expanded.is_some(),
-                    layout,
-                    cx,
-                )
-            } else {
-                panel.clone().cached(style).into_any_element()
-            };
+        for (index, feed) in board
+            .status_feeds()
+            .iter()
+            .take(panels.regular.len())
+            .enumerate()
+        {
+            let panel = self.feed_card(index, feed, panels, true, layout, cx);
             match &feed.spec.collector {
                 StatusCollector::Glances(_)
                 | StatusCollector::Local(_)
@@ -438,20 +423,9 @@ impl StatusView {
         }
         let host_count = host_panels.len();
         let column = |panels: Vec<AnyElement>, grow: f32| {
-            (!panels.is_empty()).then(|| {
-                let mut column = div()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .gap(s(PANEL_GAP))
-                    .children(panels);
-                column.style().flex_grow = Some(grow);
-                column.style().flex_basis = Some(relative(0.).into());
-                column
-            })
+            (!panels.is_empty()).then(|| panel_column(grow).gap(s(PANEL_GAP)).children(panels))
         };
-        let host_columns = if self.host_rows == 1 {
+        let host_columns = if host_count <= 2 {
             let grow = if host_count == 1 { 1.3 } else { 1. };
             host_panels
                 .into_iter()
@@ -467,11 +441,9 @@ impl StatusView {
             .children(host_columns)
             .children(column(service_panels, 1.))
             .children(column(side_panels, 1.));
-        div()
+        status_column()
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
             .gap(s(24.))
             .p(s(SCREEN_PADDING))
             .child(top)
@@ -492,27 +464,13 @@ impl StatusView {
         let board = self.board.read(cx);
         let mut hosts = Vec::new();
         let mut others = Vec::new();
-        for (index, (feed, panel)) in board.status_feeds().iter().zip(panels.regular).enumerate() {
-            let height = s(side_panel_height(feed, &self.carded));
-            let panel = if feed.spec.collector.has_expandable_panel() {
-                let expanded = panels.expanded_panel(index);
-                self.feed_card(
-                    index,
-                    feed,
-                    expanded.unwrap_or(panel),
-                    expanded.is_some(),
-                    layout,
-                    cx,
-                )
-            } else {
-                div()
-                    .occlude()
-                    .flex_none()
-                    .w_full()
-                    .h(height)
-                    .child(panel.clone().cached(StyleRefinement::default().size_full()))
-                    .into_any_element()
-            };
+        for (index, feed) in board
+            .status_feeds()
+            .iter()
+            .take(panels.regular.len())
+            .enumerate()
+        {
+            let panel = self.feed_card(index, feed, panels, false, layout, cx);
             if feed.spec.collector.is_host_collector() {
                 hosts.push(panel);
             } else {
@@ -520,31 +478,21 @@ impl StatusView {
             }
         }
         let mut clock = Some(clock);
-        let mut groups = Some((hosts, others));
         let mut area = |area: StyleArea, is_right: bool| {
             (area.width > 0.).then(|| {
                 let area_clock = area
                     .clock
                     .and_then(|anchor| clock.take().map(|c| (anchor, c)));
-                let (hosts, others) = groups.take().unwrap_or_default();
-                let (mut hosts, mut others) = (Some(hosts), Some(others));
                 let mut columns: Vec<SideColumn> = area
                     .groups
                     .iter()
-                    .map(|group| {
-                        let panels = match group {
-                            PanelGroup::Hosts => hosts.take(),
-                            PanelGroup::Others => others.take(),
-                        };
-                        let grow = match group {
-                            PanelGroup::Hosts => 1.,
-                            PanelGroup::Others => OTHERS_COLUMN_GROW,
-                        };
-                        (None, panels.unwrap_or_default(), grow)
+                    .map(|group| match group {
+                        PanelGroup::Hosts => (None, std::mem::take(&mut hosts), 1.),
+                        PanelGroup::Others => {
+                            (None, std::mem::take(&mut others), OTHERS_COLUMN_GROW)
+                        }
                     })
                     .collect();
-                // Panels not placed in this area go to the other area.
-                groups = Some((hosts.unwrap_or_default(), others.unwrap_or_default()));
                 // The clock stands on the host column, or alone.
                 let clock_column = area
                     .groups
@@ -603,6 +551,14 @@ pub(super) fn side_area_width(layout: StatusLayout, area: StyleArea) -> f32 {
 /// Width of the shade fade beyond a side area, in design pixels.
 const SHADE_FADE: f32 = 200.;
 
+fn panel_column(grow: f32) -> Div {
+    status_column()
+        .min_w_0()
+        .h_full()
+        .flex_grow(grow)
+        .flex_basis(relative(0.))
+}
+
 /// One column of a side area: the clock block, if any, and a panel stack.
 fn side_column(
     s: Scale,
@@ -612,18 +568,14 @@ fn side_column(
     grow: f32,
 ) -> Div {
     let stack = (!panels.is_empty()).then(|| {
-        div()
+        status_column()
             .w_full()
             .min_h_0()
             .flex_shrink(1.)
-            .flex()
-            .flex_col()
             .gap(s(PANEL_GAP))
             .children(panels)
     });
-    let mut column = div().min_w_0().h_full().flex().flex_col().gap(s(24.));
-    column.style().flex_grow = Some(grow);
-    column.style().flex_basis = Some(relative(0.).into());
+    let column = panel_column(grow).gap(s(24.));
     match (clock, stack) {
         (Some((clock_anchor, clock)), Some(stack)) => {
             let clock = clock.flex_none();
@@ -678,11 +630,9 @@ fn area_shade(
 fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime, offset: UtcOffset) -> Div {
     let kind = style.kind;
     let theme = StatusTheme(style.palette);
-    div().min_w_0().flex().flex_col().gap(s(16.)).child(
-        div()
+    status_column().min_w_0().gap(s(16.)).child(
+        status_column()
             .occlude()
-            .flex()
-            .flex_col()
             .font_family(kind.clock_family)
             .child(
                 div()

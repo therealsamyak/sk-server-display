@@ -11,20 +11,14 @@ use std::{
 
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
-use ureq::{
-    SendBody,
-    http::{Request, Uri},
-    middleware::MiddlewareNext,
-};
+use ureq::http::Uri;
 
 use crate::{
     metrics::collectors::collector_glances::GlancesCollector,
     metrics::collectors::collector_kuma::KumaCollector,
     metrics::collectors::collector_local::LocalCollector,
     metrics::collectors::collector_scrutiny::ScrutinyCollector,
-    metrics::collectors::collector_tailscale::{
-        TailnetHostCollector, TailscaleCollector, TailscaleStatusReader,
-    },
+    metrics::collectors::collector_tailscale::{TailnetHostCollector, TailscaleStatusReader},
     metrics::status_collector::StatusCollector,
 };
 
@@ -39,25 +33,20 @@ pub const DISK_POLL_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Status display configuration file contents.
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct StatusConfig {
     /// Folder with one wallpaper file for each status style, named after
     /// the style, such as `cyrene-bow.png`. JPEG and PNG files work. A
     /// relative path starts from the folder of the configuration file.
     /// If omitted, the preset gallery stays hidden.
-    #[serde(default)]
     pub preset_wallpapers: Option<PathBuf>,
     /// Connect directly to metrics URLs with no proxy or redirects.
-    #[serde(default)]
     pub direct_metrics_http: bool,
     /// Host cards, in column order. Empty: one card for this machine.
-    #[serde(default, rename = "host")]
+    #[serde(rename = "host")]
     pub hosts: Vec<HostConfig>,
-    #[serde(default)]
     pub uptime_kuma: Option<KumaConfig>,
-    #[serde(default)]
     pub scrutiny: Option<ScrutinyConfig>,
-    #[serde(default)]
     pub tailscale: TailscaleConfig,
 }
 
@@ -113,12 +102,10 @@ pub struct ScrutinyConfig {
 
 /// Tailscale device list.
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct TailscaleConfig {
-    #[serde(default)]
     pub show_devices: bool,
     /// Tailscale command name or path.
-    #[serde(default = "default_tailscale_command")]
     pub command: String,
 }
 
@@ -126,13 +113,9 @@ impl Default for TailscaleConfig {
     fn default() -> Self {
         Self {
             show_devices: false,
-            command: default_tailscale_command(),
+            command: "tailscale".into(),
         }
     }
-}
-
-fn default_tailscale_command() -> String {
-    "tailscale".into()
 }
 
 /// Default configuration file path, such as
@@ -227,6 +210,26 @@ pub struct StatusFeedSpec {
     pub poll_interval: Duration,
 }
 
+impl StatusFeedSpec {
+    fn new_feed_spec(title: String, collector: StatusCollector) -> Self {
+        let (source, poll_interval) = match &collector {
+            StatusCollector::Local(_) => ("local", HOST_POLL_INTERVAL),
+            StatusCollector::Glances(_) => ("Glances", HOST_POLL_INTERVAL),
+            StatusCollector::Kuma(_) => ("Uptime Kuma", SERVICE_POLL_INTERVAL),
+            StatusCollector::Scrutiny(_) => ("Scrutiny", DISK_POLL_INTERVAL),
+            StatusCollector::Tailscale(_) | StatusCollector::TailnetHost(_) => {
+                ("Tailscale", TAILNET_POLL_INTERVAL)
+            }
+        };
+        Self {
+            title,
+            source,
+            collector,
+            poll_interval,
+        }
+    }
+}
+
 /// Builds the status feeds in display order.
 pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFeedSpec>> {
     let agent = |interval: Duration| -> ureq::Agent {
@@ -236,15 +239,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
                 .clamp(Duration::from_millis(1500), Duration::from_secs(10)),
         ));
         let builder = if config.direct_metrics_http {
-            builder.proxy(None).max_redirects(0).middleware(
-                |request: Request<SendBody>, next: MiddlewareNext| {
-                    let response = next.handle(request)?;
-                    if response.status().is_redirection() {
-                        return Err(ureq::Error::StatusCode(response.status().as_u16()));
-                    }
-                    Ok(response)
-                },
-            )
+            builder.proxy(None).max_redirects(0)
         } else {
             builder
         };
@@ -257,38 +252,35 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         feeds.push(host_feed_spec(host, &tailscale, agent(HOST_POLL_INTERVAL))?);
     }
     if config.hosts.is_empty() {
-        feeds.push(local_feed_spec("This machine".into()));
+        feeds.push(StatusFeedSpec::new_feed_spec(
+            "This machine".into(),
+            StatusCollector::Local(LocalCollector::default()),
+        ));
     }
     if let Some(kuma) = &config.uptime_kuma {
-        feeds.push(StatusFeedSpec {
-            title: "Services".into(),
-            source: "Uptime Kuma",
-            collector: StatusCollector::Kuma(KumaCollector {
+        feeds.push(StatusFeedSpec::new_feed_spec(
+            "Services".into(),
+            StatusCollector::Kuma(KumaCollector {
                 base_url: source_url(&kuma.url).context("invalid Uptime Kuma URL")?,
                 status_page: kuma.status_page.clone(),
                 agent: agent(SERVICE_POLL_INTERVAL),
             }),
-            poll_interval: SERVICE_POLL_INTERVAL,
-        });
+        ));
     }
     if let Some(scrutiny) = &config.scrutiny {
-        feeds.push(StatusFeedSpec {
-            title: "Disks".into(),
-            source: "Scrutiny",
-            collector: StatusCollector::Scrutiny(ScrutinyCollector {
+        feeds.push(StatusFeedSpec::new_feed_spec(
+            "Disks".into(),
+            StatusCollector::Scrutiny(ScrutinyCollector {
                 base_url: source_url(&scrutiny.url).context("invalid Scrutiny URL")?,
                 agent: agent(DISK_POLL_INTERVAL),
             }),
-            poll_interval: DISK_POLL_INTERVAL,
-        });
+        ));
     }
     if config.tailscale.show_devices {
-        feeds.push(StatusFeedSpec {
-            title: "Tailnet".into(),
-            source: "Tailscale",
-            collector: StatusCollector::Tailscale(TailscaleCollector { reader: tailscale }),
-            poll_interval: TAILNET_POLL_INTERVAL,
-        });
+        feeds.push(StatusFeedSpec::new_feed_spec(
+            "Tailnet".into(),
+            StatusCollector::Tailscale(tailscale),
+        ));
     }
     Ok(feeds)
 }
@@ -305,38 +297,31 @@ fn host_feed_spec(
         | HostConfig::Tailscale { name, .. } => name.trim(),
     };
     ensure!(!title.is_empty(), "host name must not be empty");
-    match host {
-        HostConfig::Local { .. } => Ok(local_feed_spec(title.into())),
+    let collector = match host {
+        HostConfig::Local { .. } => StatusCollector::Local(LocalCollector::default()),
         HostConfig::Glances {
             url,
             fallback_device,
             show_btop,
             ..
-        } => Ok(StatusFeedSpec {
-            title: title.into(),
-            source: "Glances",
-            collector: StatusCollector::Glances(GlancesCollector {
-                base_url: source_url(url)
-                    .with_context(|| format!("invalid Glances URL for {title}"))?,
-                agent,
-                show_btop: *show_btop,
-                presence: fallback_device.as_ref().map(|name| TailnetHostCollector {
-                    reader: tailscale.clone(),
-                    name: name.clone(),
-                }),
+        } => StatusCollector::Glances(GlancesCollector {
+            base_url: source_url(url)
+                .with_context(|| format!("invalid Glances URL for {title}"))?,
+            agent,
+            show_btop: *show_btop,
+            presence: fallback_device.as_ref().map(|name| TailnetHostCollector {
+                reader: tailscale.clone(),
+                name: name.clone(),
             }),
-            poll_interval: HOST_POLL_INTERVAL,
         }),
-        HostConfig::Tailscale { device, .. } => Ok(StatusFeedSpec {
-            title: title.into(),
-            source: "Tailscale",
-            collector: StatusCollector::TailnetHost(TailnetHostCollector {
+        HostConfig::Tailscale { device, .. } => {
+            StatusCollector::TailnetHost(TailnetHostCollector {
                 reader: tailscale.clone(),
                 name: device.clone(),
-            }),
-            poll_interval: TAILNET_POLL_INTERVAL,
-        }),
-    }
+            })
+        }
+    };
+    Ok(StatusFeedSpec::new_feed_spec(title.into(), collector))
 }
 
 fn source_url(value: &str) -> anyhow::Result<String> {
@@ -353,37 +338,21 @@ fn source_url(value: &str) -> anyhow::Result<String> {
     Ok(value.trim_end_matches('/').into())
 }
 
-/// Builds the feed of the machine that runs the display.
-fn local_feed_spec(title: String) -> StatusFeedSpec {
-    StatusFeedSpec {
-        title,
-        source: "local",
-        collector: StatusCollector::Local(LocalCollector::default()),
-        poll_interval: HOST_POLL_INTERVAL,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn example_enables_only_local_metrics() {
-        let config: StatusConfig =
-            toml::from_str(include_str!("../../config.example.toml")).unwrap();
-        let feeds = build_status_feeds(&config).unwrap();
-        assert_eq!(feeds.len(), 1);
-        assert_eq!(feeds[0].title, "This machine");
-        assert_eq!(feeds[0].source, "local");
-    }
-
-    #[test]
-    fn empty_config_shows_only_this_machine() {
-        let config: StatusConfig = toml::from_str("").unwrap();
-        assert_eq!(config, StatusConfig::default());
-        let feeds = build_status_feeds(&config).unwrap();
-        assert_eq!(feeds.len(), 1);
-        assert_eq!(feeds[0].source, "local");
+    fn example_and_empty_config_enable_only_local_metrics() {
+        let empty: StatusConfig = toml::from_str("").unwrap();
+        assert_eq!(empty, StatusConfig::default());
+        let example = toml::from_str(include_str!("../../config.example.toml")).unwrap();
+        for config in [example, empty] {
+            let feeds = build_status_feeds(&config).unwrap();
+            assert_eq!(feeds.len(), 1);
+            assert_eq!(feeds[0].title, "This machine");
+            assert_eq!(feeds[0].source, "local");
+        }
     }
 
     #[test]

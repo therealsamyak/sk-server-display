@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.2.2"
+version = "0.3.0-rc1"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -19,10 +19,16 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.86"
+async-channel = "2.5"
 clap = { version = "4.5", features = ["derive"] }
 env_logger = "0.11"
+futures-lite = "2"
 log = "0.4"
+# Camera sleep: camera capture and the bundled offline person detector.
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"] }
 rand = "0.9"
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86", features = ["font-kit", "wayland", "x11"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -48,15 +54,20 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
     "Win32_System_Power",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay", "CGError"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "ps"] }
 
@@ -67,6 +78,8 @@ futures-lite = "2"
 wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "unstable"] }
 uuid = { version = "1", features = ["v5"] }
+# The same version and features as nokhwa, to skip video output devices.
+v4l = { version = "0.14", features = ["v4l2-sys"] }
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.

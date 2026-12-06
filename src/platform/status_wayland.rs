@@ -15,12 +15,12 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1,
 };
 
-#[derive(Default)]
 struct OutputGeometry {
     name: Option<String>,
     origin: Option<Point<Pixels>>,
     size: Option<Size<Pixels>>,
-    objects: Option<(wl_output::WlOutput, zxdg_output_v1::ZxdgOutputV1)>,
+    output: wl_output::WlOutput,
+    logical: zxdg_output_v1::ZxdgOutputV1,
 }
 
 #[derive(Default)]
@@ -56,23 +56,21 @@ impl OutputRegistry {
         handle: &QueueHandle<Self>,
     ) {
         match interface {
-            "wl_output" if !self.outputs.contains_key(&name) => {
-                if let Some(manager) = &self.manager {
-                    let output = registry.bind::<wl_output::WlOutput, _, _>(
-                        name,
-                        version.min(4),
-                        handle,
-                        name,
-                    );
+            "wl_output" => {
+                let Some(manager) = &self.manager else {
+                    return;
+                };
+                self.outputs.entry(name).or_insert_with(|| {
+                    let output = registry.bind(name, version.min(4), handle, name);
                     let logical = manager.get_xdg_output(&output, handle, name);
-                    self.outputs.insert(
-                        name,
-                        OutputGeometry {
-                            objects: Some((output, logical)),
-                            ..Default::default()
-                        },
-                    );
-                }
+                    OutputGeometry {
+                        name: None,
+                        origin: None,
+                        size: None,
+                        output,
+                        logical,
+                    }
+                });
             }
             "zwlr_layer_shell_v1" if version >= 4 => self.layer_shell = Some(name),
             _ => {}
@@ -98,10 +96,9 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for OutputRegistry {
                 state.add_global(registry, name, &interface, version, handle);
             }
             wl_registry::Event::GlobalRemove { name } => {
-                if let Some((output, logical)) = state
-                    .outputs
-                    .remove(&name)
-                    .and_then(|output| output.objects)
+                if let Some(OutputGeometry {
+                    output, logical, ..
+                }) = state.outputs.remove(&name)
                 {
                     logical.destroy();
                     if output.version() >= 3 {
@@ -228,11 +225,11 @@ impl WaylandOutputWatch {
     /// Wait for Wayland output events without blocking the dashboard thread.
     pub(crate) async fn next_layout(&mut self) -> anyhow::Result<WaylandOutputLayout> {
         loop {
-            if self.queue.dispatch_pending(&mut self.state)? > 0 {
-                self.queue.flush()?;
+            let dispatched = self.queue.dispatch_pending(&mut self.state)?;
+            self.queue.flush()?;
+            if dispatched > 0 {
                 return Ok(self.layout());
             }
-            self.queue.flush()?;
             if let Some(read) = self.queue.prepare_read() {
                 self.socket.readable().await?;
                 match read.read() {

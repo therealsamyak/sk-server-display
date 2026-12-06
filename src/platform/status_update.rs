@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::status_release::ReleaseUpdate;
 #[cfg(not(target_os = "linux"))]
-use super::status_reload::status_launch_args;
+use super::status_reload::status_startup_args;
 
 const WORKER_ARG: &str = "--status-update-worker";
 const STAGE_PREFIX: &str = ".server-status-update-";
@@ -71,7 +71,7 @@ impl PreparedAppUpdate {
         #[cfg(target_os = "linux")]
         let args = env::args_os().skip(1);
         #[cfg(not(target_os = "linux"))]
-        let args = status_launch_args();
+        let args = status_startup_args().1.skip(1);
         command
             .arg(WORKER_ARG)
             .arg(&self.executable)
@@ -82,12 +82,10 @@ impl PreparedAppUpdate {
             use std::os::windows::process::CommandExt as _;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        let mut child = command
+        let signal = command
             .spawn()
-            .context("Could not start the update worker.")?;
-        let signal = child
+            .context("Could not start the update worker.")?
             .stdin
-            .take()
             .context("Could not open the update worker's exit signal.")?;
         let _ = self.folder.keep();
         Ok(signal)
@@ -180,35 +178,32 @@ pub(crate) fn handle_app_update_worker() -> Option<anyhow::Result<()>> {
             command.env(CLEANUP_DIR, staging);
             command.spawn()
         };
+        let report_error = |message: String| launch(Some(&message)).context(message).map(drop);
         let _install_lock = match lock_installation(&target) {
             Ok(lock) => lock,
-            Err(error) => {
-                let message = format!("Could not start the update. {error:#}");
-                launch(Some(&message)).context(message)?;
-                return Ok(());
-            }
+            Err(error) => return report_error(format!("Could not start the update. {error:#}")),
         };
         let backup = staging.join(BACKUP_BINARY);
         let install = fs::copy(&target, &backup)
             .and_then(|_| replace_executable(&staging.join(STAGED_BINARY), &target));
         if let Err(error) = install {
-            let message = format!("Could not install the update. {error}");
-            launch(Some(&message)).context(message)?;
-        } else if let Err(error) = launch(None)
+            return report_error(format!("Could not install the update. {error}"));
+        }
+        let Err(error) = launch(None)
             .map_err(anyhow::Error::from)
             .and_then(|child| wait_for_update_window(child, &staging.join(READY_MARKER)))
-        {
-            let message =
-                format!("The update could not start. The previous build was restored. {error}");
-            replace_executable(&backup, &target).with_context(|| {
-                format!(
-                    "Could not restore the previous build at {}",
-                    backup.display()
-                )
-            })?;
-            launch(Some(&message)).context(message)?;
-        }
-        Ok(())
+        else {
+            return Ok(());
+        };
+        replace_executable(&backup, &target).with_context(|| {
+            format!(
+                "Could not restore the previous build at {}",
+                backup.display()
+            )
+        })?;
+        report_error(format!(
+            "The update could not start. The previous build was restored. {error}"
+        ))
     })())
 }
 
