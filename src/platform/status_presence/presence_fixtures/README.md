@@ -1,6 +1,6 @@
 # Presence test fixtures
 
-The person detector tests use these images in place of camera input. They are not camera captures. Neither image shows an identifiable face.
+Neither stock image shows an identifiable face.
 
 | File | Shows | Source | Author | License |
 | --- | --- | --- | --- | --- |
