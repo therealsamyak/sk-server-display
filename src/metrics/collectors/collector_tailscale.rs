@@ -157,6 +157,8 @@ pub(crate) fn find_tailnet_device(
 fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> {
     let mut command = Command::new(command_name);
     command.args(["status", "--json"]);
+    #[cfg(target_os = "macos")]
+    command.env("TAILSCALE_BE_CLI", "1");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt as _;
@@ -172,7 +174,9 @@ fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> 
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    serde_json::from_slice(&output.stdout).context("Tailscale status is not valid JSON")
+    serde_json::from_slice(&output.stdout).context(
+        "Tailscale status is not valid JSON. Check that `tailscale.command` runs the Tailscale CLI",
+    )
 }
 
 /// Converts Tailscale status to devices: this machine first, then online

@@ -28,7 +28,7 @@ use crate::{
     metrics::{HostHistory, StatusFeed},
     metrics::{StatusBoard, StatusFeedUpdated},
     platform::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus},
-    wallpaper::{StatusStyle, StyleArrangement, plain_status_style},
+    wallpaper::{StatusStyle, plain_status_style},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Hsla, IntoElement,
@@ -184,8 +184,6 @@ impl Render for FeedPanelView {
                 }
                 _ => None,
             };
-            let compact =
-                expanded || matches!(self.style.arrangement, StyleArrangement::Sides { .. });
             match &feed.spec.collector {
                 StatusCollector::Glances(_) | StatusCollector::Local(_) => {
                     let battery = self
@@ -194,7 +192,9 @@ impl Render for FeedPanelView {
                         .map(|battery| battery.read(cx).battery_reading());
                     host_panel(s, &view, battery)
                 }
-                StatusCollector::TailnetHost(_) => presence_panel(s, &view, compact),
+                // The card of a Tailscale host is always one collapsed
+                // host card high, in each arrangement.
+                StatusCollector::TailnetHost(_) => presence_panel(s, &view, true),
                 StatusCollector::Kuma(_) => services_panel(s, &view),
                 StatusCollector::Scrutiny(_) => disks_panel(s, &view),
                 StatusCollector::Tailscale(_) => tailnet_panel(s, &view, &self.carded),
@@ -499,8 +499,13 @@ fn detail_button(
 }
 
 /// Body for a feed without data: waiting, or offline with the error.
-fn empty_body(s: Scale, view: &FeedView) -> AnyElement {
+/// A compact card has room for one line under its title, and its header
+/// already says connecting or offline, so it shows only the poll error.
+fn empty_body(s: Scale, view: &FeedView, compact: bool) -> AnyElement {
     let theme = StatusTheme(view.style.palette);
+    if compact && let Some(error) = compact_poll_error(s, view) {
+        return error.into_any_element();
+    }
     let text = match view.freshness {
         FeedFreshness::Offline => "No data",
         _ => "Waiting for data",
@@ -524,6 +529,22 @@ fn empty_body(s: Scale, view: &FeedView) -> AnyElement {
                 .child(error.to_string())
         }))
         .into_any_element()
+}
+
+/// Last poll error of a compact card without data, on one line. The line
+/// cuts the start of a long error, as the end names the cause.
+fn compact_poll_error(s: Scale, view: &FeedView) -> Option<Div> {
+    let theme = StatusTheme(view.style.palette);
+    view.feed.last_poll_error().map(|error| {
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_start()
+            .text_size(s(13.))
+            .text_color(theme.muted())
+            .child(error.split_whitespace().collect::<Vec<_>>().join(" "))
+    })
 }
 
 fn value_color(theme: StatusTheme, dim: bool) -> Hsla {
@@ -630,16 +651,16 @@ fn host_panel(s: Scale, view: &FeedView, battery: Option<Option<&BatteryReading>
         Some(FeedData::Host(host)) => host,
         Some(FeedData::HostPresence(_)) => return presence_panel(s, view, !detail),
         _ => {
-            let has_battery_label = battery_label.is_some();
-            let body = if detail {
-                empty_body(s, view)
-            } else {
-                div().children(battery_label).into_any_element()
+            let (body, empty) = match (detail, battery_label) {
+                (true, _) => (empty_body(s, view, false), false),
+                (false, Some(label)) => (label.into_any_element(), false),
+                (false, None) => match compact_poll_error(s, view) {
+                    Some(error) => (error.into_any_element(), false),
+                    None => (div().into_any_element(), true),
+                },
             };
             return feed_panel(s, view, None, body, !detail)
-                .when(!detail && !has_battery_label, |panel| {
-                    panel.justify_center().gap_0()
-                });
+                .when(empty, |panel| panel.justify_center().gap_0());
         }
     };
     if let Some(scroll) = view.detail_scroll {
@@ -936,7 +957,7 @@ fn services_panel(s: Scale, view: &FeedView) -> Div {
             .gap_0();
     };
     let Some(services) = reading else {
-        return feed_panel(s, view, summary, empty_body(s, view), false);
+        return feed_panel(s, view, summary, empty_body(s, view, false), false);
     };
     let mut services: Vec<&ServiceHealth> = services.iter().collect();
     let rank = |state: ServiceState| match state {
@@ -973,7 +994,7 @@ fn services_panel(s: Scale, view: &FeedView) -> Div {
 fn disks_panel(s: Scale, view: &FeedView) -> Div {
     let theme = StatusTheme(view.style.palette);
     let Some(FeedData::Disks(disks)) = view.reading() else {
-        return feed_panel(s, view, None, empty_body(s, view), false);
+        return feed_panel(s, view, None, empty_body(s, view, false), false);
     };
     let dim = view.dim();
     let passed = disks
@@ -1023,7 +1044,7 @@ fn disks_panel(s: Scale, view: &FeedView) -> Div {
 fn tailnet_panel(s: Scale, view: &FeedView, carded: &CardedTailnetDevices) -> Div {
     let theme = StatusTheme(view.style.palette);
     let Some(FeedData::Tailnet(devices)) = view.reading() else {
-        return feed_panel(s, view, None, empty_body(s, view), false);
+        return feed_panel(s, view, None, empty_body(s, view, false), false);
     };
     let devices: Vec<_> = carded.visible_devices(devices).collect();
     let dim = view.dim();
@@ -1075,7 +1096,7 @@ fn presence_panel(s: Scale, view: &FeedView, compact: bool) -> Div {
         metrics_error,
     })) = view.reading()
     else {
-        return feed_panel(s, view, None, empty_body(s, view), compact);
+        return feed_panel(s, view, None, empty_body(s, view, compact), compact);
     };
     let dim = view.dim();
     let (dot, state) = if device.online {

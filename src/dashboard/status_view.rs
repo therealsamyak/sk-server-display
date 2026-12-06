@@ -12,9 +12,8 @@ mod status_view_layout;
 mod status_wallpaper_view;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    MouseButton, Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*,
-    relative,
+    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
+    Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -23,14 +22,16 @@ use crate::{
     platform::{IdlePowerState, LocalBatteryStatus, StatusPower, status_update::finish_app_update},
     status_fonts::STATUS_MONO_FONT_FAMILY,
     status_startup::{StartupMilestone, log_startup_milestone},
-    wallpaper::StatusCarousel,
+    wallpaper::{StatusCarousel, StatusPicker},
 };
 
 use super::{
+    quit_status_display,
     status_btop::{BtopWindowClosed, BtopWindowView},
     status_format::status_clock_text_valid_for,
     status_panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
     status_redraw::StatusRedrawTimer,
+    status_release_check::StatusReleaseCheck,
     status_theme::{Scale, StatusLayout, StatusTheme},
     status_window::StatusDisplayApp,
 };
@@ -73,11 +74,18 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
 
 /// Per-window settings of the status view.
 pub struct StatusViewSettings {
+    /// One background release check shared by each status window.
+    pub(super) release_check: Entity<StatusReleaseCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
     pub local_offset: UtcOffset,
     /// Whether the app should inhibit idle sleep.
     pub keep_awake: bool,
+    /// The window is a Wayland layer-shell surface that covers its display.
+    /// It is fullscreen, though the platform window does not say so.
+    pub layer_fullscreen: bool,
+    /// Whether a replacement app can connect to this graphical session.
+    pub can_relaunch: bool,
 }
 
 /// Status view: clock, alerts, host panels, services, disks, and tailnet.
@@ -107,14 +115,16 @@ pub struct StatusView {
     swipe_consumed: bool,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
+    refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
     power: Entity<StatusPower>,
     first_frame_requested: bool,
     refresh_failed: bool,
-    update_busy: bool,
+    show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
     redraw: StatusRedrawTimer,
     _subscriptions: Vec<Subscription>,
+    window_subscriptions: [Subscription; 2],
 }
 
 struct FeedDetailsSession {
@@ -143,7 +153,6 @@ impl StatusView {
         focus_handle.focus(window, cx);
         // The board emits events and does not notify, so the root view draws
         // again only for its own changes and for panel changes.
-        let view = cx.weak_entity();
         let battery = cx.new(LocalBatteryStatus::new_local_battery_status);
         let power = cx.new(|cx| {
             let mut power = StatusPower::default();
@@ -152,24 +161,7 @@ impl StatusView {
         });
         let subscriptions = vec![
             cx.observe(&power, |_, _, cx| cx.notify()),
-            window.observe_window_visibility(move |_, window, cx| {
-                if let Err(error) = view.update(cx, |view, cx| {
-                    if !window.is_visible() {
-                        view.pointer_pressed = false;
-                        view.swipe = None;
-                    }
-                    cx.notify();
-                }) {
-                    log::debug!("status window closed: {error:#}");
-                }
-            }),
-            cx.observe_window_activation(window, |view, window, cx| {
-                if !window.is_window_active() {
-                    view.pointer_pressed = false;
-                    view.swipe = None;
-                }
-                cx.notify();
-            }),
+            cx.observe(&settings.release_check, Self::release_check_finished),
         ];
         let mut view = Self {
             board,
@@ -192,17 +184,79 @@ impl StatusView {
             swipe_consumed: false,
             toolbar_hovered: false,
             toolbar_bounds: None,
+            refresh_controls_hovered: false,
             battery,
             power,
             first_frame_requested: false,
             refresh_failed: false,
-            update_busy: false,
-            update_dialog: None,
+            show_release_result: false,
+            update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             redraw: StatusRedrawTimer::default(),
             _subscriptions: subscriptions,
+            window_subscriptions: Self::observe_status_window(window, cx),
         };
         view.rebuild_feed_panels(cx);
         view
+    }
+
+    fn observe_status_window(window: &mut Window, cx: &mut Context<Self>) -> [Subscription; 2] {
+        let view = cx.weak_entity();
+        [
+            window.observe_window_visibility(move |_, window, cx| {
+                if let Err(error) = view.update(cx, |view, cx| {
+                    if !window.is_visible() {
+                        view.pointer_pressed = false;
+                        view.swipe = None;
+                    }
+                    cx.notify();
+                }) {
+                    log::debug!("status window closed: {error:#}");
+                }
+            }),
+            cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() {
+                    view.pointer_pressed = false;
+                    view.swipe = None;
+                    view.refresh_controls_hovered = false;
+                }
+                cx.notify();
+            }),
+        ]
+    }
+
+    /// Show the output label for the current dashboard.
+    pub(super) fn update_display_label(&mut self, label: &str, cx: &mut Context<Self>) {
+        if self.settings.display_label != label {
+            self.settings.display_label = label.to_owned();
+            cx.notify();
+        }
+    }
+
+    /// Attach the current dashboard to a replacement window without resetting its panels.
+    pub(super) fn reattach_status_window(
+        &mut self,
+        layer_fullscreen: bool,
+        focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.layer_fullscreen = layer_fullscreen;
+        self.window_subscriptions = Self::observe_status_window(window, cx);
+        self.pointer_pressed = false;
+        self.swipe = None;
+        self.swipe_consumed = false;
+        self.toolbar_hovered = false;
+        self.toolbar_bounds = None;
+        self.refresh_controls_hovered = false;
+        for (index, details) in self.details.indexed_sessions_mut() {
+            details._btop = Self::subscribe_status_btop(index, &details.panel, window, cx);
+        }
+        self.reattach_picker_events(window, cx);
+        focus
+            .as_ref()
+            .unwrap_or(&self.focus_handle)
+            .focus(window, cx);
+        cx.notify();
     }
 
     fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
@@ -277,15 +331,7 @@ impl StatusView {
                 view.close_feed_details(index, cx);
             }
         });
-        let btop = cx.subscribe_in(
-            &panel,
-            window,
-            move |view, _, _: &FeedBtopRequested, window, cx| {
-                if !view.swipe_consumed && !view.swipe_in_motion() {
-                    view.open_btop_window(index, window, cx);
-                }
-            },
-        );
+        let btop = Self::subscribe_status_btop(index, &panel, window, cx);
         self.details.expand_feed_card(
             index,
             group,
@@ -297,6 +343,23 @@ impl StatusView {
             },
         );
         cx.notify();
+    }
+
+    fn subscribe_status_btop(
+        index: usize,
+        panel: &Entity<FeedPanelView>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            panel,
+            window,
+            move |view, _, _: &FeedBtopRequested, window, cx| {
+                if !view.swipe_consumed && !view.swipe_in_motion() {
+                    view.open_btop_window(index, window, cx);
+                }
+            },
+        )
     }
 
     /// Opens the btop window of a host, or brings an open one to that host.
@@ -327,14 +390,83 @@ impl StatusView {
         cx.notify();
     }
 
+    /// Whether the status window covers its display, as a fullscreen
+    /// window or as a layer-shell surface.
+    pub(crate) fn status_is_fullscreen(&self, window: &Window) -> bool {
+        self.settings.layer_fullscreen || window.is_fullscreen()
+    }
+
+    fn wallpaper_browse_pending(&self, cx: &App) -> bool {
+        self.controller
+            .read_with(cx, |controller, _| controller.wallpaper_browse_pending())
+            .unwrap_or(false)
+    }
+
     fn toggle_fullscreen(
         &mut self,
         _: &ToggleFullscreen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.toggle_fullscreen();
-        cx.notify();
+        if self.wallpaper_browse_pending(cx) {
+            return;
+        }
+        // A layer-shell surface cannot become a normal window, and a Wayland
+        // toplevel cannot choose its fullscreen output. The app opens a new
+        // status window in place of this one on the chosen display.
+        let reopen = self.settings.layer_fullscreen
+            || (!window.is_fullscreen() && cx.compositor_name() == "Wayland");
+        if !reopen {
+            window.toggle_fullscreen();
+            cx.notify();
+            return;
+        }
+        self.replace_wayland_window(!self.status_is_fullscreen(window), None, window, cx);
+    }
+
+    fn replace_wayland_window(
+        &self,
+        fullscreen: bool,
+        browse: Option<(WeakEntity<StatusPicker>, EntityId)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let controller = self.controller.clone();
+        let view = cx.entity();
+        let focus = window.focused(cx);
+        window.defer(cx, move |window, cx| {
+            match controller.update(cx, |controller, cx| {
+                controller.reopen_status_window(fullscreen, view, focus, cx)
+            }) {
+                Ok(true) => {
+                    window.remove_window();
+                    if let Some((picker, form)) = browse {
+                        // Start the portal after GPUI drops the old layer surface.
+                        cx.defer(move |cx| {
+                            if let Err(error) = controller
+                                .update(cx, |app, cx| app.browse_wallpaper_file(picker, form, cx))
+                            {
+                                log::debug!("cannot start the wallpaper chooser: {error:#}");
+                            }
+                        });
+                    }
+                }
+                Ok(false) if fullscreen => window.toggle_fullscreen(),
+                Ok(false) => {
+                    if let Some((picker, _)) = browse {
+                        let _ = picker.update(cx, |picker, cx| {
+                            picker.set_save_error(
+                                Some(
+                                    "Could not open the file chooser. Enter the image path.".into(),
+                                ),
+                                cx,
+                            )
+                        });
+                    }
+                }
+                Err(error) => log::debug!("status display closed: {error:#}"),
+            }
+        });
     }
 
     fn exit_fullscreen(&mut self, _: &ExitFullscreen, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,13 +482,13 @@ impl StatusView {
         } else if !self.details.is_empty() {
             self.details.collapse_all_feed_cards();
             cx.notify();
-        } else if window.is_fullscreen() {
+        } else if self.status_is_fullscreen(window) {
             self.toggle_fullscreen(&ToggleFullscreen, window, cx);
         }
     }
 
     fn quit(&mut self, _: &QuitStatusDisplay, _: &mut Window, cx: &mut Context<Self>) {
-        cx.quit();
+        quit_status_display(cx);
     }
 
     fn refresh(&mut self, _: &RefreshStatus, _: &mut Window, cx: &mut Context<Self>) {
@@ -426,6 +558,14 @@ impl Render for StatusView {
                 }
             });
         }
+        let modal = self.picker.is_some() || self.update_dialog.is_some();
+        let slideshow_taps =
+            !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
+        if !slideshow_taps {
+            self.swipe = None;
+            self.pointer_pressed = false;
+            self.swipe_consumed = false;
+        }
         self.finish_swipe(window, cx);
         self.update_wallpaper(window, cx);
         self.warm_slideshow(window, cx);
@@ -439,16 +579,16 @@ impl Render for StatusView {
 
         let style = self.wallpaper.style;
         let theme = StatusTheme(style.palette);
-        let modal = self.picker.is_some() || self.update_dialog.is_some();
         let toolbar_present = !modal || self.preview.is_some();
         if !toolbar_present {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
-        let show_window_controls =
-            !modal && self.details.is_empty() && !self.automatic_slide_in_motion();
-        let slideshow_taps =
-            !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
+        let show_window_controls = self.preview.is_some()
+            || !modal && self.details.is_empty() && !self.automatic_slide_in_motion();
+        if !show_window_controls {
+            self.refresh_controls_hovered = false;
+        }
         let root = div()
             .id("status-root")
             .when(self.picker.is_none() || self.preview.is_some(), |root| {
@@ -460,57 +600,22 @@ impl Render for StatusView {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::next_display))
-            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if event.button == MouseButton::Left {
-                    this.begin_swipe(event.position, cx);
-                    this.pointer_pressed = true;
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
-                if event.button == MouseButton::Left {
-                    this.end_swipe(window, cx);
-                }
-                if event.button == MouseButton::Left && this.pointer_pressed {
-                    this.pointer_pressed = false;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.end_swipe(window, cx);
-                    if this.pointer_pressed {
-                        this.pointer_pressed = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if event.dragging() {
-                        this.drag_swipe(event.position, window, cx);
-                    }
-                }),
-            )
             .relative()
             .size_full()
             .bg(theme.background())
             .font_family(STATUS_MONO_FONT_FAMILY)
             .line_height(relative(1.25))
             .text_color(theme.text())
+            .when(slideshow_taps, |root| {
+                root.child(self.slideshow_side_hitbox(layout, false, cx))
+                    .child(self.slideshow_side_hitbox(layout, true, cx))
+            })
             .child(self.slideshow_pages(window, layout, now, cx))
             .when(slideshow_taps, |root| {
-                root.child(self.slideshow_edge(s, false, cx))
-                    .child(self.slideshow_edge(s, true, cx))
+                root.child(self.slideshow_drag_surface(cx))
             })
             .when(toolbar_present, |root| {
-                root.child(self.status_toolbar(
-                    s,
-                    theme,
-                    window,
-                    self.preview.is_some() || show_window_controls,
-                    cx,
-                ))
+                root.child(self.status_toolbar(s, theme, window, show_window_controls, cx))
             })
             .children(
                 self.btop

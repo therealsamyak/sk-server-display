@@ -162,16 +162,25 @@ pub fn load_status_config(explicit: Option<&Path>) -> anyhow::Result<StatusConfi
 #[derive(Clone, Debug)]
 pub(crate) struct StatusConfigFile {
     path: Option<PathBuf>,
-    required: bool,
+    explicit: bool,
+    loaded: bool,
 }
 
 impl StatusConfigFile {
     /// Resolves the explicit profile or the platform's default config path.
     pub(crate) fn new(explicit: Option<PathBuf>) -> Self {
         Self {
-            required: explicit.is_some(),
+            explicit: explicit.is_some(),
             path: explicit.or_else(default_status_config_path),
+            loaded: false,
         }
+    }
+
+    /// Reuse the original config path with the startup requirement.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn config_for_reload(mut self) -> Self {
+        self.loaded = false;
+        self
     }
 
     fn read_status_config(&mut self) -> anyhow::Result<StatusConfig> {
@@ -179,7 +188,9 @@ impl StatusConfigFile {
             return Ok(StatusConfig::default());
         };
         let text = match std::fs::read_to_string(path) {
-            Err(error) if !self.required && error.kind() == io::ErrorKind::NotFound => {
+            Err(error)
+                if !self.explicit && !self.loaded && error.kind() == io::ErrorKind::NotFound =>
+            {
                 return Ok(StatusConfig::default());
             }
             result => {
@@ -191,7 +202,7 @@ impl StatusConfigFile {
         if let (Some(wallpapers), Some(folder)) = (&config.preset_wallpapers, path.parent()) {
             config.preset_wallpapers = Some(folder.join(wallpapers));
         }
-        self.required = true;
+        self.loaded = true;
         Ok(config)
     }
 
@@ -381,7 +392,8 @@ mod tests {
         let path = directory.path().join("config.toml");
         let mut profile = StatusConfigFile {
             path: Some(path.clone()),
-            required: false,
+            explicit: false,
+            loaded: false,
         };
         let (config, _) = profile.load_status_feed_config().unwrap();
         assert_eq!(config, StatusConfig::default());
@@ -394,10 +406,36 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let error = profile.load_status_feed_config().unwrap_err();
         assert!(error.to_string().contains("cannot read status config"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            profile
+                .clone()
+                .config_for_reload()
+                .read_status_config()
+                .unwrap(),
+            StatusConfig::default()
+        );
 
         std::fs::write(&path, text).unwrap();
         let (_, feeds) = profile.load_status_feed_config().unwrap();
         assert_eq!(feeds[0].title, "Server");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reload_still_requires_an_explicit_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut profile = StatusConfigFile::new(Some(path.clone()));
+        profile.read_status_config().unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        let error = profile
+            .config_for_reload()
+            .read_status_config()
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot read status config"));
     }
 
     #[test]
