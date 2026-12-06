@@ -3,7 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Role, Window, div, prelude::*, relative,
+    Bounds, Context, Div, HoverListenerMode, MouseButton, Pixels, Role, Stateful, Window, deferred,
+    div, prelude::*, relative,
 };
 
 use super::{
@@ -14,6 +15,7 @@ use super::{
 use crate::dashboard::status_theme::{Scale, StatusTheme};
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
+const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_CLEARANCE: f32 = 110.;
 
 /// Every label of the stay awake button. The button keeps the width of the
@@ -52,12 +54,12 @@ impl StatusView {
         let margin = s(TOOLBAR_HOVER_MARGIN);
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
-        let visible = self.toolbar_hovered;
+        let visible = self.toolbar_hovered || self.refresh_controls_hovered;
         let right = div()
             .flex()
             .items_center()
             .min_w_0()
-            .gap(s(8.))
+            .gap(s(TOOLBAR_CONTROL_GAP))
             .when(show_window_controls, |row| {
                 row.child(
                     self.window_controls(s, theme, window, cx)
@@ -134,7 +136,10 @@ impl StatusView {
                                 .rounded(s(6.))
                                 .bg(theme.panel())
                                 .hover(move |style| style.text_color(theme.text()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|view, _, window, cx| {
+                                    cx.stop_propagation();
                                     view.next_display(&NextStatusDisplay, window, cx)
                                 }))
                                 .child(self.settings.display_label.clone())
@@ -176,12 +181,12 @@ impl StatusView {
             .flex_wrap()
             .justify_end()
             .items_center()
-            .gap(s(8.))
+            .gap(s(TOOLBAR_CONTROL_GAP))
             .child(control_button(
                 s,
                 theme,
                 "control-fullscreen",
-                if window.is_fullscreen() {
+                if self.status_is_fullscreen(window) {
                     "Windowed"
                 } else {
                     "Fullscreen"
@@ -198,26 +203,8 @@ impl StatusView {
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
-            .child(control_button(
-                s,
-                theme,
-                "control-refresh",
-                "Refresh",
-                cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-            ))
-            .child(
-                control_button(
-                    s,
-                    theme,
-                    "control-update",
-                    concat!("v", env!("CARGO_PKG_VERSION")),
-                    cx.listener(|view, _, window, cx| view.check_for_updates(window, cx)),
-                )
-                .aria_label(concat!(
-                    "Check for updates. Version ",
-                    env!("CARGO_PKG_VERSION")
-                )),
-            )
+            .child(self.refresh_controls(s, theme, cx))
+            .child(self.version_control(s, theme, cx))
             .child(control_button(
                 s,
                 theme,
@@ -225,6 +212,101 @@ impl StatusView {
                 "Quit",
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
+    }
+
+    fn version_control(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Stateful<Div> {
+        const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+        const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
+        let version = self.settings.release_check.read(cx).known_release_version();
+        let (label, accessible_label) = match version {
+            Some(version) => (
+                UPDATE_LABEL,
+                format!("Update to version {version} is available. Installed {VERSION_LABEL}."),
+            ),
+            None => (
+                VERSION_LABEL,
+                format!("Check for updates. Installed {VERSION_LABEL}."),
+            ),
+        };
+        fixed_width_control_button(
+            s,
+            theme,
+            "control-update",
+            label,
+            &[VERSION_LABEL, UPDATE_LABEL],
+            cx.listener(|view, _, _, cx| view.check_for_updates(cx)),
+        )
+        .aria_label(accessible_label)
+        .justify_center()
+        .when(version.is_some(), |button| {
+            button
+                .border_color(theme.info().opacity(0.65))
+                .text_color(theme.info())
+        })
+    }
+
+    /// Show a matching button below Refresh and keep it visible across the gap.
+    fn refresh_controls(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Div {
+        const REFRESH_LABEL: &str = "Refresh";
+        const RELOAD_LABEL: &str = "Reload App";
+        let gap = s(TOOLBAR_CONTROL_GAP);
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                fixed_width_control_button(
+                    s,
+                    theme,
+                    "control-refresh",
+                    REFRESH_LABEL,
+                    &[REFRESH_LABEL, RELOAD_LABEL],
+                    cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
+                )
+                .justify_center(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(relative(if self.refresh_controls_hovered {
+                        2.
+                    } else {
+                        1.
+                    }))
+                    .child(
+                        div()
+                            .id("refresh-controls-hover")
+                            .absolute()
+                            .inset_0()
+                            .when(self.refresh_controls_hovered, |area| area.bottom(-gap))
+                            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                                if view.refresh_controls_hovered != *hovered {
+                                    view.refresh_controls_hovered = *hovered;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            )
+            .when(self.refresh_controls_hovered, |controls| {
+                controls.child(deferred(
+                    control_button(
+                        s,
+                        theme,
+                        "reload-app",
+                        RELOAD_LABEL,
+                        cx.listener(|view, _, _, cx| view.reload_app(cx)),
+                    )
+                    .absolute()
+                    .top(relative(1.))
+                    .mt(gap)
+                    .left_0()
+                    .w_full()
+                    .justify_center(),
+                ))
+            })
     }
 }
 

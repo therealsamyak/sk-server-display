@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -62,7 +62,11 @@ objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std",
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "inhibit"] }
+async-io = "2"
 futures-lite = "2"
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "unstable"] }
+uuid = { version = "1", features = ["v5"] }
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.
