@@ -361,27 +361,67 @@ fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
 /// Runs a display power helper program and waits up to ten seconds for it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    use anyhow::{Context as _, bail, ensure};
-    use std::process::{Command, Stdio};
+    run_display_helper(program, args, false, DISPLAY_HELPER_TIMEOUT).map(drop)
+}
 
-    const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Runs a display query helper program, waits up to ten seconds for it, and
+/// returns its standard output.
+#[cfg(target_os = "linux")]
+fn run_display_query_command(program: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+    run_display_helper(program, args, true, DISPLAY_HELPER_TIMEOUT)
+}
+
+/// Longest wait for a display helper program.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DISPLAY_HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs a helper program with a deadline. A helper that does not finish in
+/// time is killed and reaped, so one hung helper never stalls later display
+/// commands.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_display_helper(
+    program: &str,
+    args: &[&str],
+    capture: bool,
+    timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{Context as _, bail, ensure};
+    use std::{
+        io::Read as _,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("could not start {program}"))?;
-    let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
-    loop {
+    // Read the output on another thread, so a full pipe never blocks the helper.
+    let (output_sender, output) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.read_to_end(&mut bytes).map(|_| bytes);
+            // The caller stops listening after the deadline.
+            output_sender.send(read).ok();
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
         if let Some(status) = child
             .try_wait()
             .with_context(|| format!("could not wait for {program}"))?
         {
-            ensure!(status.success(), "{program} failed with {status}");
-            return Ok(());
+            break status;
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             if let Err(error) = child.kill() {
                 log::debug!("could not stop {program}: {error}");
             }
@@ -391,6 +431,69 @@ fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()>
             bail!("{program} did not finish");
         }
         std::thread::sleep(Duration::from_millis(50));
+    };
+    ensure!(status.success(), "{program} failed with {status}");
+    if !capture {
+        return Ok(Vec::new());
+    }
+    // A process that the helper started can keep the pipe open after the
+    // helper exits. Wait for the output only until the deadline.
+    let remaining = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_secs(1));
+    match output.recv_timeout(remaining) {
+        Ok(read) => read.with_context(|| format!("could not read the output of {program}")),
+        Err(_) => bail!("{program} did not finish"),
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod helper_tests {
+    use std::time::{Duration, Instant};
+
+    use super::run_display_helper;
+
+    #[test]
+    fn display_helper_returns_its_output() {
+        let output = run_display_helper(
+            "sh",
+            &["-c", "echo one display"],
+            true,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(output, b"one display\n");
+    }
+
+    #[test]
+    fn display_helper_reports_a_failed_status() {
+        let error =
+            run_display_helper("sh", &["-c", "exit 3"], true, Duration::from_secs(5)).unwrap_err();
+        assert!(error.to_string().contains("failed"), "{error:#}");
+    }
+
+    #[test]
+    fn hung_display_helper_is_stopped_at_the_deadline() {
+        let started = Instant::now();
+        let error =
+            run_display_helper("sleep", &["30"], true, Duration::from_millis(200)).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn helper_output_wait_ends_when_a_child_keeps_the_pipe_open() {
+        // The shell exits at once, but its background `sleep` keeps stdout open.
+        let started = Instant::now();
+        let error = run_display_helper(
+            "sh",
+            &["-c", "sleep 3 & echo started"],
+            true,
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
 
