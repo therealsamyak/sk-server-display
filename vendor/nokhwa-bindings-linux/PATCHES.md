@@ -2,7 +2,7 @@
 
 This is `nokhwa-bindings-linux` 0.1.4 from crates.io (nokhwa commit
 `2ea0883136a9d28361a4a72c0afbeb08b6d130c9`), licensed under Apache-2.0 (see
-`LICENSE`). The root `Cargo.toml` uses it through `[patch.crates-io]`.
+`LICENSE`, copied from that commit). The root `Cargo.toml` uses it through `[patch.crates-io]`.
 
 Changes from upstream, all in `src/lib.rs` and marked "Server Status Display patch":
 
