@@ -15,7 +15,7 @@ use std::process::ChildStdin;
 use gpui::{App, Global};
 
 pub(crate) use status_view::bind_status_keys;
-pub(crate) use status_window::{StatusDisplayApp, StatusWindowSettings};
+pub(crate) use status_window::{StatusDisplayApp, StatusPowerControls, StatusWindowSettings};
 
 /// An app-wide relaunch reservation or a committed exit signal.
 enum StatusExitSignal {

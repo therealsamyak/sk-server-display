@@ -76,6 +76,13 @@ pub struct StatusDisplayApp {
     _wayland_output_task: Option<Task<()>>,
 }
 
+/// Idle inhibition and camera sleep. They outlive each window and, on Linux,
+/// each reloaded dashboard.
+pub(crate) struct StatusPowerControls {
+    power: Entity<StatusPower>,
+    presence: Entity<StatusPresence>,
+}
+
 impl StatusDisplayApp {
     /// Return the launch settings and slideshow path for a dashboard reload.
     #[cfg(target_os = "linux")]
@@ -95,6 +102,18 @@ impl StatusDisplayApp {
         self.carousel.read(cx).state.presence.clone()
     }
 
+    /// Power requests and camera sleep, for a replacement dashboard.
+    ///
+    /// The replacement keeps them, so a reload never drops a sleep command in
+    /// flight or the wake that a sleeping display is owed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn status_power_controls(&self) -> StatusPowerControls {
+        StatusPowerControls {
+            power: self.power.clone(),
+            presence: self.presence.clone(),
+        }
+    }
+
     /// Whether the new dashboard opened a window.
     #[cfg(target_os = "linux")]
     pub(crate) fn has_status_window(&self) -> bool {
@@ -112,17 +131,25 @@ impl StatusDisplayApp {
     }
 
     /// Starts the status display: chooses a display and opens the window.
+    ///
+    /// Pass `controls` to keep the power requests and camera sleep of a
+    /// dashboard that this one replaces.
     pub fn start_status_display(
         board: Entity<StatusBoard>,
         carousel: Entity<StatusCarousel>,
         config: StatusConfig,
         settings: StatusWindowSettings,
+        controls: Option<StatusPowerControls>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let power = cx.new(|_| StatusPower::default());
-        let presence_settings = carousel.read(cx).state.presence.clone();
-        let presence =
-            cx.new(|cx| StatusPresence::new_status_presence(presence_settings, power.clone(), cx));
+        let StatusPowerControls { power, presence } = controls.unwrap_or_else(|| {
+            let power = cx.new(|_| StatusPower::default());
+            let presence_settings = carousel.read(cx).state.presence.clone();
+            let presence = cx.new(|cx| {
+                StatusPresence::new_status_presence(presence_settings, power.clone(), cx)
+            });
+            StatusPowerControls { power, presence }
+        });
         let app = cx.new(|cx| {
             let this = cx.weak_entity();
             let display_subscription = cx.observe_displays(move |event, cx| {
