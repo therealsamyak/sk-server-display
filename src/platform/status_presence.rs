@@ -9,7 +9,10 @@ mod presence_detector;
 
 use std::{
     num::NonZeroU32,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -44,6 +47,8 @@ const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
 ///
 /// Longer than one camera check can block, so a healthy camera always stops in time.
 const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(8);
+/// Longest wait at quit for a display command that is still running.
+const EXIT_DISPLAY_COMMAND_GRACE: Duration = Duration::from_secs(3);
 const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
 /// so a stalled camera never reads as absence.
@@ -286,7 +291,10 @@ pub(crate) struct StatusPresence {
     /// Shared with the camera worker. Filled only while the Advanced page is open.
     preview: Arc<PresencePreview>,
     preview_image: Option<Arc<RenderImage>>,
+    /// True while a display command runs off the UI thread.
+    display_command_running: Arc<AtomicBool>,
     _power_watch: Subscription,
+    _quit_watch: Subscription,
 }
 
 /// Result of one checked frame.
@@ -305,6 +313,10 @@ impl StatusPresence {
         cx: &mut Context<Self>,
     ) -> Self {
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
+        let quit_watch = cx.on_app_quit(|presence, cx| {
+            presence.wake_display_before_exit(cx);
+            async {}
+        });
         let mut presence = Self {
             settings: PresenceSettings::default(),
             power,
@@ -323,7 +335,9 @@ impl StatusPresence {
             last_check: None,
             preview: Arc::default(),
             preview_image: None,
+            display_command_running: Arc::default(),
             _power_watch: power_watch,
+            _quit_watch: quit_watch,
         };
         presence.apply_presence_settings(settings, cx);
         presence
@@ -747,7 +761,13 @@ impl StatusPresence {
         }
         self.wake_retry = None;
         let window = display_power_window(cx);
-        let change = cx.background_spawn(set_status_display_power(on, window));
+        let running = self.display_command_running.clone();
+        running.store(true, Ordering::SeqCst);
+        let change = cx.background_spawn(async move {
+            let result = set_status_display_power(on, window).await;
+            running.store(false, Ordering::SeqCst);
+            result
+        });
         cx.spawn(async move |presence, cx| {
             let result = change.await;
             if let Err(error) = presence.update(cx, |presence, cx| {
@@ -823,6 +843,37 @@ impl StatusPresence {
             self.start_display_power(next, cx);
         }
         cx.notify();
+    }
+
+    /// Wakes the display before the process exits, if camera sleep turned it
+    /// off or a sleep is still running.
+    ///
+    /// A replacement process, such as an installed update, starts with no
+    /// record of the sleep, so a returning person would not wake the display.
+    /// This runs on the UI thread at quit and blocks it for a few seconds at
+    /// most.
+    fn wake_display_before_exit(&mut self, cx: &mut Context<Self>) {
+        // No new sleep can start after this.
+        self.session = None;
+        self.tracker = None;
+        self.sleep_pending = false;
+        self.wake_retry = None;
+        if !self.wake_owed {
+            return;
+        }
+        // Let a running sleep finish first, so it cannot land after the wake.
+        let deadline = Instant::now() + EXIT_DISPLAY_COMMAND_GRACE;
+        while self.display_command_running.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let window = display_power_window(cx);
+        match futures_lite::future::block_on(set_status_display_power(true, window)) {
+            Ok(()) => {
+                self.wake_owed = false;
+                log::info!("camera sleep woke the display before quitting");
+            }
+            Err(error) => log::warn!("could not wake the display before quitting: {error:#}"),
+        }
     }
 
     /// Tries a failed wake again later, until a wake succeeds or a new
