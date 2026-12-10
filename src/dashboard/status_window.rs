@@ -150,6 +150,7 @@ impl StatusDisplayApp {
             });
             StatusPowerControls { power, presence }
         });
+        cx.set_global(super::StatusExitPresence(presence.downgrade()));
         let app = cx.new(|cx| {
             let this = cx.weak_entity();
             let display_subscription = cx.observe_displays(move |event, cx| {
