@@ -41,7 +41,9 @@ const PRESENCE_TICK: Duration = Duration::from_secs(1);
 /// Wait time before a failed wake runs again while detection is off.
 const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Longest wait for the previous camera thread to stop before a new one starts.
-const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(5);
+///
+/// Longer than one camera check can block, so a healthy camera always stops in time.
+const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(8);
 const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
 /// so a stalled camera never reads as absence.
