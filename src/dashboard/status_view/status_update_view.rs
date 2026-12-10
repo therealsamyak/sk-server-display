@@ -14,7 +14,7 @@ use crate::dashboard::status_elements::{centered_row, status_text};
 #[cfg(not(target_os = "linux"))]
 use crate::platform::status_reload::{commit_app_reload, start_app_reload};
 use crate::{
-    dashboard::StatusExitSignal,
+    dashboard::{StatusExitSignal, quit_after_display_settles},
     platform::{
         status_release::{ReleaseCheck, ReleaseUpdate},
         status_update::{PreparedAppUpdate, prepare_app_update},
@@ -221,7 +221,7 @@ impl StatusView {
                     PreparedStatusProcess::Install(update) => update.start_update_worker()?,
                 };
                 cx.set_global(StatusExitSignal::Committed { _signal: signal });
-                cx.quit();
+                quit_after_display_settles(cx);
                 Ok(())
             });
             if let Err(error) = committed {

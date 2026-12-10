@@ -9,10 +9,7 @@ mod presence_detector;
 
 use std::{
     num::NonZeroU32,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -47,8 +44,10 @@ const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
 ///
 /// Longer than one camera check can block, so a healthy camera always stops in time.
 const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(8);
-/// Longest wait at quit for a display command that is still running.
-const EXIT_DISPLAY_COMMAND_GRACE: Duration = Duration::from_secs(3);
+/// Longest wait at quit for display commands: a running sleep, then the wake
+/// that follows it. Each display helper has a ten-second deadline.
+const EXIT_DISPLAY_SETTLE: Duration = Duration::from_secs(21);
+const EXIT_DISPLAY_POLL: Duration = Duration::from_millis(50);
 const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
 /// so a stalled camera never reads as absence.
@@ -255,6 +254,12 @@ impl DisplayPowerQueue {
     }
 }
 
+/// True when a sleep reached the display or is running, so stopping camera
+/// sleep must wake it. A sleep that waits for the system hold never ran.
+fn display_may_be_dark(wake_owed: bool, sleep_pending: bool) -> bool {
+    wake_owed && !sleep_pending
+}
+
 /// Phase of the camera worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PresencePhase {
@@ -291,10 +296,9 @@ pub(crate) struct StatusPresence {
     /// Shared with the camera worker. Filled only while the Advanced page is open.
     preview: Arc<PresencePreview>,
     preview_image: Option<Arc<RenderImage>>,
-    /// True while a display command runs off the UI thread.
-    display_command_running: Arc<AtomicBool>,
+    /// The app quits after the display settles. No new sleep starts.
+    exiting: bool,
     _power_watch: Subscription,
-    _quit_watch: Subscription,
 }
 
 /// Result of one checked frame.
@@ -313,10 +317,6 @@ impl StatusPresence {
         cx: &mut Context<Self>,
     ) -> Self {
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
-        let quit_watch = cx.on_app_quit(|presence, cx| {
-            presence.wake_display_before_exit(cx);
-            async {}
-        });
         let mut presence = Self {
             settings: PresenceSettings::default(),
             power,
@@ -335,9 +335,8 @@ impl StatusPresence {
             last_check: None,
             preview: Arc::default(),
             preview_image: None,
-            display_command_running: Arc::default(),
+            exiting: false,
             _power_watch: power_watch,
-            _quit_watch: quit_watch,
         };
         presence.apply_presence_settings(settings, cx);
         presence
@@ -636,7 +635,7 @@ impl StatusPresence {
 
     /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
     fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
-        let asleep = self.wake_owed && !self.sleep_pending;
+        let asleep = display_may_be_dark(self.wake_owed, self.sleep_pending);
         self.tracker = None;
         self.sleep_pending = false;
         self.last_frame_at = None;
@@ -667,7 +666,7 @@ impl StatusPresence {
     }
 
     fn sleep_display(&mut self, cx: &mut Context<Self>) {
-        if self.display_sleep_blocked(cx) {
+        if self.exiting || self.display_sleep_blocked(cx) {
             return;
         }
         self.display_error = None;
@@ -748,8 +747,9 @@ impl StatusPresence {
     }
 
     fn start_display_power(&mut self, on: bool, cx: &mut Context<Self>) {
-        // A sleep can wait in the queue. Check the displays again before it runs.
-        if !on && self.display_sleep_blocked(cx) {
+        // A sleep can wait in the queue. Check the displays again before it
+        // runs, and never start one while the app quits.
+        if !on && (self.exiting || self.display_sleep_blocked(cx)) {
             if let Some(next) = self.display_power.finish_display_power(on) {
                 self.start_display_power(next, cx);
             }
@@ -761,13 +761,7 @@ impl StatusPresence {
         }
         self.wake_retry = None;
         let window = display_power_window(cx);
-        let running = self.display_command_running.clone();
-        running.store(true, Ordering::SeqCst);
-        let change = cx.background_spawn(async move {
-            let result = set_status_display_power(on, window).await;
-            running.store(false, Ordering::SeqCst);
-            result
-        });
+        let change = cx.background_spawn(set_status_display_power(on, window));
         cx.spawn(async move |presence, cx| {
             let result = change.await;
             if let Err(error) = presence.update(cx, |presence, cx| {
@@ -845,35 +839,32 @@ impl StatusPresence {
         cx.notify();
     }
 
-    /// Wakes the display before the process exits, if camera sleep turned it
-    /// off or a sleep is still running.
+    /// Stops camera sleep before the app quits, and wakes the display if a
+    /// sleep reached it or is still running. The returned task ends once no
+    /// display command runs, or after [`EXIT_DISPLAY_SETTLE`].
     ///
-    /// A replacement process, such as an installed update, starts with no
-    /// record of the sleep, so a returning person would not wake the display.
-    /// This runs on the UI thread at quit and blocks it for a few seconds at
-    /// most.
-    fn wake_display_before_exit(&mut self, cx: &mut Context<Self>) {
-        // No new sleep can start after this.
-        self.session = None;
-        self.tracker = None;
-        self.sleep_pending = false;
+    /// A replacement process, such as an installed update, has no record of
+    /// the sleep, so it would not wake the display for a returning person.
+    /// The wake waits in the display command queue behind a running sleep, so
+    /// a sleep never lands after it. The UI keeps running while it waits,
+    /// which a Windows sleep needs to finish.
+    pub(crate) fn settle_display_for_exit(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.exiting = true;
+        self.stop_presence_detection(PresencePhase::Off, cx);
         self.wake_retry = None;
-        if !self.wake_owed {
-            return;
-        }
-        // Let a running sleep finish first, so it cannot land after the wake.
-        let deadline = Instant::now() + EXIT_DISPLAY_COMMAND_GRACE;
-        while self.display_command_running.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let window = display_power_window(cx);
-        match futures_lite::future::block_on(set_status_display_power(true, window)) {
-            Ok(()) => {
-                self.wake_owed = false;
-                log::info!("camera sleep woke the display before quitting");
+        cx.spawn(async move |presence, cx| {
+            let deadline = Instant::now() + EXIT_DISPLAY_SETTLE;
+            while presence
+                .read_with(cx, |presence, _| presence.display_power.in_flight)
+                .unwrap_or(false)
+            {
+                if Instant::now() >= deadline {
+                    log::warn!("quitting before the display command finished");
+                    return;
+                }
+                cx.background_executor().timer(EXIT_DISPLAY_POLL).await;
             }
-            Err(error) => log::warn!("could not wake the display before quitting: {error:#}"),
-        }
+        })
     }
 
     /// Tries a failed wake again later, until a wake succeeds or a new
@@ -1019,6 +1010,29 @@ mod tests {
         assert_eq!(queue.request_display_power(true), None);
         assert_eq!(queue.finish_display_power(false), Some(true));
         assert_eq!(queue.finish_display_power(true), None);
+    }
+
+    #[test]
+    fn exit_wake_runs_after_a_running_sleep() {
+        let mut queue = DisplayPowerQueue::default();
+        // A sleep starts and owes a wake before its command finishes.
+        assert_eq!(queue.request_display_power(false), Some(false));
+        let wake_owed = true;
+        // The app quits while the sleep runs. Stopping camera sleep queues a wake.
+        assert!(display_may_be_dark(wake_owed, false));
+        assert_eq!(queue.request_display_power(true), None);
+        assert!(queue.in_flight, "the exit waits while a command runs");
+        // The wake starts only after the sleep finishes, so it lands last.
+        assert_eq!(queue.finish_display_power(false), Some(true));
+        assert!(queue.in_flight);
+        assert_eq!(queue.finish_display_power(true), None);
+        assert!(
+            !queue.in_flight,
+            "the exit continues once the wake finishes"
+        );
+        // A sleep that waits for the system hold never reached the display.
+        assert!(!display_may_be_dark(true, true));
+        assert!(!display_may_be_dark(false, false));
     }
 
     #[test]
