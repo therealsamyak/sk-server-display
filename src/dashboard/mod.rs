@@ -19,10 +19,17 @@ use crate::platform::StatusPresence;
 pub(crate) use status_view::bind_status_keys;
 pub(crate) use status_window::{StatusDisplayApp, StatusPowerControls, StatusWindowSettings};
 
-/// An app-wide relaunch reservation or a committed exit signal.
+/// An app-wide relaunch reservation, a quit in progress, or a committed
+/// exit signal. Any of them blocks a new relaunch.
 enum StatusExitSignal {
-    Preparing { installing: bool },
-    Committed { _signal: ChildStdin },
+    Preparing {
+        installing: bool,
+    },
+    /// The app quits once camera sleep settles the display.
+    Quitting,
+    Committed {
+        _signal: ChildStdin,
+    },
 }
 
 impl Global for StatusExitSignal {}
@@ -33,13 +40,15 @@ struct StatusExitPresence(WeakEntity<StatusPresence>);
 impl Global for StatusExitPresence {}
 
 /// Cancel an uncommitted relaunch before asking the platform to quit.
+///
+/// A repeated quit, or a quit after an update committed, waits for the exit
+/// that is already in progress.
 pub(crate) fn quit_status_display(cx: &mut App) {
-    if matches!(
-        cx.try_global::<StatusExitSignal>(),
-        Some(StatusExitSignal::Preparing { .. })
-    ) {
-        cx.remove_global::<StatusExitSignal>();
+    match cx.try_global::<StatusExitSignal>() {
+        Some(StatusExitSignal::Quitting | StatusExitSignal::Committed { .. }) => return,
+        Some(StatusExitSignal::Preparing { .. }) | None => {}
     }
+    cx.set_global(StatusExitSignal::Quitting);
     quit_after_display_settles(cx);
 }
 

@@ -44,9 +44,10 @@ const WAKE_RETRY_DELAY: Duration = Duration::from_secs(10);
 ///
 /// Longer than one camera check can block, so a healthy camera always stops in time.
 const CAMERA_WORKER_STOP_GRACE: Duration = Duration::from_secs(8);
-/// Longest wait at quit for display commands: a running sleep, then the wake
-/// that follows it. Each display helper has a ten-second deadline.
-const EXIT_DISPLAY_SETTLE: Duration = Duration::from_secs(21);
+/// Longest wait at quit for display commands. A running Linux sleep can run a
+/// display count helper and a power helper, and the wake runs one more. Each
+/// helper has a ten-second deadline, plus time to reap it and poll.
+const EXIT_DISPLAY_SETTLE: Duration = Duration::from_secs(33);
 const EXIT_DISPLAY_POLL: Duration = Duration::from_millis(50);
 const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// Longest wait for a camera frame. After it, the camera counts as stopped,
@@ -299,6 +300,7 @@ pub(crate) struct StatusPresence {
     /// The app quits after the display settles. No new sleep starts.
     exiting: bool,
     _power_watch: Subscription,
+    _quit_watch: Subscription,
 }
 
 /// Result of one checked frame.
@@ -317,6 +319,7 @@ impl StatusPresence {
         cx: &mut Context<Self>,
     ) -> Self {
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
+        let quit_watch = cx.on_app_quit(|presence, cx| presence.wake_on_native_quit(cx));
         let mut presence = Self {
             settings: PresenceSettings::default(),
             power,
@@ -337,6 +340,7 @@ impl StatusPresence {
             preview_image: None,
             exiting: false,
             _power_watch: power_watch,
+            _quit_watch: quit_watch,
         };
         presence.apply_presence_settings(settings, cx);
         presence
@@ -865,6 +869,26 @@ impl StatusPresence {
                 cx.background_executor().timer(EXIT_DISPLAY_POLL).await;
             }
         })
+    }
+
+    /// Best-effort wake for a quit that skips [`Self::settle_display_for_exit`],
+    /// such as Quit from the macOS Dock. GPUI waits only briefly for it, so it
+    /// runs only when no display command is running.
+    fn wake_on_native_quit(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> impl std::future::Future<Output = ()> + use<> {
+        let wake = (!self.exiting && self.wake_owed && !self.display_power.in_flight).then(|| {
+            let window = display_power_window(cx);
+            cx.background_spawn(set_status_display_power(true, window))
+        });
+        async move {
+            if let Some(wake) = wake
+                && let Err(error) = wake.await
+            {
+                log::warn!("could not wake the display before quitting: {error:#}");
+            }
+        }
     }
 
     /// Tries a failed wake again later, until a wake succeeds or a new
