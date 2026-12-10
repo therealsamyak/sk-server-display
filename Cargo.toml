@@ -64,6 +64,10 @@ windows = { version = "0.62", features = [
 ] }
 raw-window-handle = "0.6.2"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Stops a hung display helper together with the processes it started.
+rustix = { version = "1.1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }

@@ -5087,6 +5087,7 @@ dependencies = [
  "raw-window-handle",
  "rten",
  "rten-tensor",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
