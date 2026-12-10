@@ -445,6 +445,7 @@ const STALE_CAMERA_FRAMES: usize = 1;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const STALE_CAMERA_FRAMES: usize = 0;
 
+#[cfg(not(target_os = "linux"))]
 impl PresenceFrameSource for Camera {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
         let mut capture = || {
@@ -458,11 +459,17 @@ impl PresenceFrameSource for Camera {
     }
 }
 
+/// Open camera that the worker reads frames from.
+#[cfg(target_os = "linux")]
+type PresenceCamera = LinuxPresenceStream;
+#[cfg(not(target_os = "linux"))]
+type PresenceCamera = Camera;
+
 /// Opens the chosen camera. Stops before the stream starts when detection stopped.
 fn open_presence_camera(
     choice: PresenceCameraChoice,
     stop: &Receiver<()>,
-) -> Result<(Camera, String), WorkerExit> {
+) -> Result<(PresenceCamera, String), WorkerExit> {
     let backend = presence_camera_backend()?;
     #[cfg(debug_assertions)]
     if choice.id.starts_with("fixture-camera-") {
@@ -500,15 +507,131 @@ fn open_presence_camera(
     if presence_stopped(stop) {
         return Err(WorkerExit::Stopped);
     }
-    camera
-        .open_stream()
-        .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
     log::info!(
         "camera sleep opened {} at {}",
         choice.name,
         camera.camera_format()
     );
+    #[cfg(target_os = "linux")]
+    let camera = LinuxPresenceStream::open_linux_presence_stream(camera, &choice.index)?;
+    #[cfg(not(target_os = "linux"))]
+    camera
+        .open_stream()
+        .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
     Ok((camera, choice.name))
+}
+
+/// Longest wait for one Linux camera frame.
+///
+/// Shorter than the controller's stop grace, so a camera that stops sending
+/// frames closes before the controller calls the worker stuck.
+#[cfg(target_os = "linux")]
+const LINUX_CAMERA_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Linux camera stream with a bounded wait for each frame.
+///
+/// nokhwa's V4L2 stream waits for a frame without a deadline. A camera that
+/// stops sending frames but stays connected would then keep the worker and
+/// the camera open after detection turns off. This stream reads the camera
+/// that nokhwa opened and configured, but gives up after
+/// [`LINUX_CAMERA_FRAME_TIMEOUT`].
+#[cfg(target_os = "linux")]
+pub(super) struct LinuxPresenceStream {
+    // Declared first, so the stream stops before the device handle closes.
+    stream: v4l::io::mmap::Stream<'static>,
+    resolution: nokhwa::utils::Resolution,
+    format: FrameFormat,
+    /// Holds the device that nokhwa opened and configured.
+    _camera: Camera,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxPresenceStream {
+    fn open_linux_presence_stream(
+        camera: Camera,
+        index: &CameraIndex,
+    ) -> Result<Self, PresenceFailure> {
+        use v4l::{buffer::Type, video::Capture};
+
+        let start_error = |error: std::io::Error| {
+            classify_camera_error(
+                &NokhwaError::OpenStreamError(error.to_string()),
+                "could not start the camera",
+            )
+        };
+        let number = index
+            .as_index()
+            .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
+        let number = usize::try_from(number)
+            .map_err(|_| PresenceFailure::CameraError("the camera number is too large".into()))?;
+        let device = v4l::Device::new(number).map_err(start_error)?;
+        let active = device.format().map_err(start_error)?;
+        let format = linux_frame_format(&active.fourcc.repr).ok_or_else(|| {
+            PresenceFailure::CameraError(format!(
+                "the camera uses an unsupported format ({})",
+                active.fourcc
+            ))
+        })?;
+        let mut stream = v4l::io::mmap::Stream::with_buffers(&device, Type::VideoCapture, 4)
+            .map_err(start_error)?;
+        stream.set_timeout(LINUX_CAMERA_FRAME_TIMEOUT);
+        Ok(Self {
+            stream,
+            resolution: nokhwa::utils::Resolution::new(active.width, active.height),
+            format,
+            _camera: camera,
+        })
+    }
+
+    fn read_linux_frame(&mut self) -> Result<Buffer, PresenceFailure> {
+        use v4l::io::traits::CaptureStream;
+
+        let (data, meta) = self.stream.next().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                PresenceFailure::CameraError("the camera stopped sending frames".into())
+            } else {
+                classify_camera_error(
+                    &NokhwaError::ReadFrameError(error.to_string()),
+                    "the camera stopped sending frames",
+                )
+            }
+        })?;
+        let used = usize::try_from(meta.bytesused)
+            .ok()
+            .filter(|&used| used > 0 && used <= data.len())
+            .unwrap_or(data.len());
+        Ok(Buffer::new(self.resolution, &data[..used], self.format))
+    }
+
+    /// Stops the stream. Dropping the stream also stops it.
+    fn stop_stream(self) -> Result<(), String> {
+        drop(self);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PresenceFrameSource for LinuxPresenceStream {
+    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        for _ in 0..STALE_CAMERA_FRAMES {
+            self.read_linux_frame()?;
+        }
+        decode_presence_frame(&self.read_linux_frame()?).map_err(PresenceFailure::CameraError)
+    }
+}
+
+/// Maps a V4L2 pixel format to the frame format that nokhwa decodes.
+#[cfg(target_os = "linux")]
+fn linux_frame_format(fourcc: &[u8; 4]) -> Option<FrameFormat> {
+    match fourcc {
+        b"YUYV" => Some(FrameFormat::YUYV),
+        b"MJPG" => Some(FrameFormat::MJPEG),
+        b"GREY" | b"GRAY" => Some(FrameFormat::GRAY),
+        b"RGB3" => Some(FrameFormat::RAWRGB),
+        b"BGR3" => Some(FrameFormat::RAWBGR),
+        b"NV12" => Some(FrameFormat::NV12),
+        _ => None,
+    }
 }
 
 /// True when the opened camera is the camera that the list chose.
