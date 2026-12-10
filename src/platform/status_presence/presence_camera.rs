@@ -514,6 +514,13 @@ fn open_presence_camera(
     if presence_stopped(stop) {
         return Err(WorkerExit::Stopped);
     }
+    // A refused format change on Linux can apply the size and pixel format
+    // without the frame rate, and leave nokhwa's cached format stale. Read the
+    // format that the camera uses, so frames decode with the right layout.
+    #[cfg(target_os = "linux")]
+    camera
+        .refresh_camera_format()
+        .map_err(|error| classify_camera_error(&error, "could not read the camera format"))?;
     camera
         .open_stream()
         .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
