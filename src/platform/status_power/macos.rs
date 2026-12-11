@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use gpui::{ActivityGuard, App};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
@@ -124,6 +124,20 @@ pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result
         None => anyhow!("could not count the connected displays"),
     };
     Err(DisplaySleepRefused(refusal).into())
+}
+
+/// Starts the `caffeinate` wake without waiting for it, for a quit that
+/// cannot wait. `caffeinate -u -t 1` holds its assertion for one second
+/// before it exits, longer than GPUI waits at quit.
+pub(crate) fn start_display_wake() -> Result<()> {
+    std::process::Command::new("/usr/bin/caffeinate")
+        .args(["-u", "-t", "1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not start caffeinate")?;
+    Ok(())
 }
 
 /// Number of connected displays, including hardware mirrors and sleeping displays.

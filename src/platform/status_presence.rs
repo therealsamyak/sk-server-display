@@ -878,7 +878,14 @@ impl StatusPresence {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl std::future::Future<Output = ()> + use<> {
-        let wake = (!self.exiting && self.wake_owed && !self.display_power.in_flight).then(|| {
+        let needed = !self.exiting && self.wake_owed && !self.display_power.in_flight;
+        // `caffeinate` runs longer than GPUI waits at quit, so only start it.
+        #[cfg(target_os = "macos")]
+        let wake = needed.then(|| {
+            cx.background_spawn(async { super::status_power::start_status_display_wake() })
+        });
+        #[cfg(not(target_os = "macos"))]
+        let wake = needed.then(|| {
             let window = display_power_window(cx);
             cx.background_spawn(set_status_display_power(true, window))
         });
