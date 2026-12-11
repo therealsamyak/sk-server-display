@@ -348,6 +348,8 @@ impl std::error::Error for DisplaySleepRefused {}
 /// The computer stays awake. Run it on the background executor: it can wait
 /// for a desktop service, a helper program, or the status window.
 pub(crate) use platform::set_display_power as set_status_display_power;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::start_display_wake as start_status_display_wake;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
