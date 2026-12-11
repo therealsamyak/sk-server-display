@@ -445,11 +445,25 @@ const STALE_CAMERA_FRAMES: usize = 1;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const STALE_CAMERA_FRAMES: usize = 0;
 
+/// Longest time to read the frames for one check.
+///
+/// With the two-second Linux frame timeout, one check blocks for at most about
+/// five seconds, so a worker always stops within the controller's stop grace.
+const CAMERA_CHECK_DEADLINE: Duration = Duration::from_secs(3);
+
 impl PresenceFrameSource for Camera {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        let started = std::time::Instant::now();
         let mut capture = || {
-            self.frame()
-                .map_err(|error| classify_camera_error(&error, "the camera stopped sending frames"))
+            let frame = self.frame().map_err(|error| {
+                classify_camera_error(&error, "the camera stopped sending frames")
+            })?;
+            if started.elapsed() > CAMERA_CHECK_DEADLINE {
+                return Err(PresenceFailure::CameraError(
+                    "the camera sends frames too slowly".into(),
+                ));
+            }
+            Ok(frame)
         };
         for _ in 0..STALE_CAMERA_FRAMES {
             capture()?;
@@ -500,6 +514,13 @@ fn open_presence_camera(
     if presence_stopped(stop) {
         return Err(WorkerExit::Stopped);
     }
+    // A refused format change on Linux can apply the size and pixel format
+    // without the frame rate, and leave nokhwa's cached format stale. Read the
+    // format that the camera uses, so frames decode with the right layout.
+    #[cfg(target_os = "linux")]
+    camera
+        .refresh_camera_format()
+        .map_err(|error| classify_camera_error(&error, "could not read the camera format"))?;
     camera
         .open_stream()
         .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;

@@ -236,9 +236,15 @@ jobs:
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             channel=(--prerelease --latest=false)
           fi
+          # Hand-written notes, such as upgrade steps, go before the generated notes.
+          notes=()
+          if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$RELEASE_TAG.md")
+          fi
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Status Display $RELEASE_TAG" \
             --generate-notes \
+            "${notes[@]}" \
             "${channel[@]}"

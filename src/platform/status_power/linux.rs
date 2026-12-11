@@ -1,7 +1,4 @@
-use std::{
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use ashpd::{
@@ -17,7 +14,7 @@ use gpui::{BackgroundExecutor, Context, Task};
 use super::{
     AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, DisplayPowerWindow,
     DisplaySleepRefused, IdlePowerState, IdleRequest, StatusPower, ensure_one_active_display,
-    format_battery_status, run_display_power_command,
+    format_battery_status, run_display_power_command, run_display_query_command,
 };
 
 const UPOWER: &str = "org.freedesktop.UPower";
@@ -258,22 +255,12 @@ fn check_display_sleep_scope(backend: LinuxDisplayPower, wayland: bool) -> Resul
             ("xrandr", "--query", "could not count monitors with xrandr")
         }
     };
-    let output = Command::new(program)
-        .arg(arg)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .context(start_error)?;
-    anyhow::ensure!(
-        output.status.success(),
-        "{program} failed with {}",
-        output.status
-    );
+    let stdout = run_display_query_command(program, &[arg]).context(start_error)?;
     let count = match backend {
-        LinuxDisplayPower::KdeWayland => kde_enabled_output_count(&output.stdout)
+        LinuxDisplayPower::KdeWayland => kde_enabled_output_count(&stdout)
             .context("kscreen-doctor did not report the displays")?,
         LinuxDisplayPower::Gnome | LinuxDisplayPower::X11 => {
-            let count = x11_active_output_count(&String::from_utf8_lossy(&output.stdout));
+            let count = x11_active_output_count(&String::from_utf8_lossy(&stdout));
             anyhow::ensure!(count != 0, "xrandr reported no active display");
             count
         }

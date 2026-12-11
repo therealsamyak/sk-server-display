@@ -348,6 +348,8 @@ impl std::error::Error for DisplaySleepRefused {}
 /// The computer stays awake. Run it on the background executor: it can wait
 /// for a desktop service, a helper program, or the status window.
 pub(crate) use platform::set_display_power as set_status_display_power;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::start_display_wake as start_status_display_wake;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
@@ -361,36 +363,172 @@ fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
 /// Runs a display power helper program and waits up to ten seconds for it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    use anyhow::{Context as _, bail, ensure};
-    use std::process::{Command, Stdio};
+    run_display_helper(program, args, false, DISPLAY_HELPER_TIMEOUT).map(drop)
+}
 
-    const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Runs a display query helper program, waits up to ten seconds for it, and
+/// returns its standard output.
+#[cfg(target_os = "linux")]
+fn run_display_query_command(program: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+    run_display_helper(program, args, true, DISPLAY_HELPER_TIMEOUT)
+}
+
+/// Longest wait for a display helper program.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DISPLAY_HELPER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Runs a helper program with a deadline.
+///
+/// The helper runs in its own process group. When it does not finish in time,
+/// or a process that it started keeps its output open, the whole group is
+/// killed and the helper is reaped. One hung helper then never stalls later
+/// display commands, and no reader thread or pipe stays behind.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_display_helper(
+    program: &str,
+    args: &[&str],
+    capture: bool,
+    timeout: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{Context as _, bail, ensure};
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use std::{
+        io::Read as _,
+        os::unix::process::CommandExt as _,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+
+    /// Wait for the output reader after the group is killed.
+    const READER_CLEANUP: Duration = Duration::from_millis(500);
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .with_context(|| format!("could not start {program}"))?;
-    let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
-    loop {
+    let group = Pid::from_child(&child);
+    let stop_group = || {
+        // The group is gone once every process in it has exited.
+        if let Err(error) = kill_process_group(group, Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            log::debug!("could not stop {program}: {error}");
+        }
+    };
+    // Read the output on another thread, so a full pipe never blocks the helper.
+    let (output_sender, output) = std::sync::mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.read_to_end(&mut bytes).map(|_| bytes);
+            // The caller stops listening after the deadline.
+            output_sender.send(read).ok();
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
         if let Some(status) = child
             .try_wait()
             .with_context(|| format!("could not wait for {program}"))?
         {
-            ensure!(status.success(), "{program} failed with {status}");
-            return Ok(());
+            break status;
         }
-        if std::time::Instant::now() >= deadline {
-            if let Err(error) = child.kill() {
-                log::debug!("could not stop {program}: {error}");
-            }
+        if Instant::now() >= deadline {
+            stop_group();
             if let Err(error) = child.wait() {
                 log::debug!("could not reap {program}: {error}");
             }
+            // The pipe closes with the group, so the reader ends.
+            output.recv_timeout(READER_CLEANUP).ok();
             bail!("{program} did not finish");
         }
         std::thread::sleep(Duration::from_millis(50));
+    };
+    if !capture {
+        ensure!(status.success(), "{program} failed with {status}");
+        return Ok(Vec::new());
+    }
+    // A process that the helper started can keep the pipe open after the
+    // helper exits. Wait for the output only until the deadline.
+    let read = match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(read) => read,
+        Err(_) => {
+            stop_group();
+            output.recv_timeout(READER_CLEANUP).ok();
+            bail!("{program} did not finish");
+        }
+    };
+    ensure!(status.success(), "{program} failed with {status}");
+    read.with_context(|| format!("could not read the output of {program}"))
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod helper_tests {
+    use std::time::{Duration, Instant};
+
+    use super::run_display_helper;
+
+    #[test]
+    fn display_helper_returns_its_output() {
+        let output = run_display_helper(
+            "sh",
+            &["-c", "echo one display"],
+            true,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(output, b"one display\n");
+    }
+
+    #[test]
+    fn display_helper_reports_a_failed_status() {
+        let error =
+            run_display_helper("sh", &["-c", "exit 3"], true, Duration::from_secs(5)).unwrap_err();
+        assert!(error.to_string().contains("failed"), "{error:#}");
+    }
+
+    #[test]
+    fn hung_display_helper_is_stopped_at_the_deadline() {
+        let started = Instant::now();
+        let error =
+            run_display_helper("sleep", &["30"], true, Duration::from_millis(200)).unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn helper_children_that_keep_the_pipe_open_are_stopped() {
+        // The shell exits at once, but its background `sleep` keeps stdout open.
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'", pid_file.display());
+        let started = Instant::now();
+        let error = run_display_helper("sh", &["-c", &script], true, Duration::from_millis(300))
+            .unwrap_err();
+        assert!(error.to_string().contains("did not finish"), "{error:#}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        // The killed `sleep` is reparented and reaped soon after.
+        let gone = (0..100).any(|_| {
+            if rustix::process::test_kill_process(pid).is_err() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        });
+        assert!(gone, "the helper's child is still running");
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.3.0-rc1"
+version = "0.3.0"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -64,6 +64,10 @@ windows = { version = "0.62", features = [
 ] }
 raw-window-handle = "0.6.2"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Stops a hung display helper together with the processes it started.
+rustix = { version = "1.1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
@@ -88,6 +92,8 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+# Bounded V4L2 frame waits for camera sleep. See vendor/nokhwa-bindings-linux/PATCHES.md.
+nokhwa-bindings-linux = { path = "vendor/nokhwa-bindings-linux" }
 
 [profile.dev]
 debug = "limited"

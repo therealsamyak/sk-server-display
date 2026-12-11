@@ -1,0 +1,15 @@
+# Local patches
+
+This is `nokhwa-bindings-linux` 0.1.4 from crates.io (nokhwa commit
+`2ea0883136a9d28361a4a72c0afbeb08b6d130c9`), licensed under Apache-2.0 (see
+`LICENSE`, copied from that commit). The root `Cargo.toml` uses it through `[patch.crates-io]`.
+
+Changes from upstream, all in `src/lib.rs` and marked "Server Status Display patch":
+
+- `open_stream` sets a two-second timeout on each frame wait. Upstream waits
+  without a deadline, so a camera that stops sending frames but stays
+  connected blocks the capture thread and keeps the camera open.
+- `frame` and `frame_raw` return only the first `bytesused` bytes of a frame,
+  and reject a frame that the driver flags as corrupt or leaves empty.
+
+Remove this copy when upstream nokhwa bounds the frame wait.
