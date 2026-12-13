@@ -1,3 +1,4 @@
+mod slide_order;
 mod status_import;
 mod status_picker;
 mod status_playlist;

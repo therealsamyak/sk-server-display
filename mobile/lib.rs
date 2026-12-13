@@ -1,0 +1,24 @@
+//! Shared phone dashboard with a native entry point for each operating system.
+
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
+#[allow(dead_code)]
+#[path = "../src/dashboard/status_format.rs"]
+mod status_format;
+
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
+mod shared;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod dashboard;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use shared::Reading;
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android::reading;
+
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+use ios::reading;

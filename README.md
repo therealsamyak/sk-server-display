@@ -3,6 +3,7 @@
 A fullscreen dashboard for the clock, system metrics, and service status.
 
 [Screenshots](assets/screenshots/)
+For the self-contained mobile test builds, see [Android](android/README.md) and [iOS](ios/README.md).
 
 ## Quick start
 

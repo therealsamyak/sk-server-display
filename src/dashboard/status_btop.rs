@@ -21,6 +21,7 @@ use crate::dashboard::status_elements::{
 use crate::{
     dashboard::status_format::{
         format_status_bytes, format_status_uptime, status_percent_text, status_rate_text,
+        usage_fraction,
     },
     dashboard::status_graph::{cpu_graph, network_graph},
     dashboard::status_theme::{Scale, StatusLayout, StatusTheme, threshold_color},
@@ -444,7 +445,7 @@ fn memory_rows(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div {
                 || (0., "unavailable".into()),
                 |(used, total)| {
                     (
-                        used as f32 / total as f32,
+                        usage_fraction(used, total).unwrap_or_default(),
                         format!(
                             "{} / {}",
                             format_status_bytes(used),
