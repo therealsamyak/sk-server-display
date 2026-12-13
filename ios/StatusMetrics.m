@@ -14,7 +14,6 @@ void status_display_read_metrics(StatusReading *reading) {
     reading->battery = level < 0 ? -1 : (int32_t)lroundf(level * 100);
     reading->charging = device.batteryState == UIDeviceBatteryStateCharging
         || device.batteryState == UIDeviceBatteryStateFull;
-    reading->uptime = (uint64_t)process.systemUptime;
     reading->offset = (int32_t)NSTimeZone.localTimeZone.secondsFromGMT;
 
     mach_port_t host = mach_host_self();

@@ -7,7 +7,6 @@ typedef struct {
     int64_t memory_total;
     int64_t disk_available;
     int64_t disk_total;
-    uint64_t uptime;
     int32_t offset;
     int32_t battery;
     uint8_t charging;

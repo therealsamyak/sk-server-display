@@ -124,7 +124,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
         charging,
         memory: (available, total),
         disk: (free, capacity),
-        uptime: uptime.max(0) as u64,
+        uptime: uptime.try_into().ok(),
         offset,
     };
 }

@@ -8,7 +8,7 @@ pub struct Reading {
     pub charging: bool,
     pub memory: (i64, i64),
     pub disk: (i64, i64),
-    pub uptime: u64,
+    pub uptime: Option<u64>,
     pub offset: i32,
 }
 
