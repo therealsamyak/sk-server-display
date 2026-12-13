@@ -129,6 +129,14 @@ mod tests {
     use time::macros::{datetime, offset};
 
     #[test]
+    fn usage_meters_distinguish_missing_capacity_from_empty_and_clamp_overflow() {
+        assert_eq!(usage_fraction(0, 0), None);
+        assert_eq!(usage_fraction(0, 8), Some(0.));
+        assert_eq!(usage_fraction(3, 8), Some(0.375));
+        assert_eq!(usage_fraction(9, 8), Some(1.));
+    }
+
+    #[test]
     fn formats_bytes_and_usage() {
         assert_eq!(format_status_bytes(512), "512 B");
         assert_eq!(format_status_bytes(12_025_908_428), "11.2 GiB");
