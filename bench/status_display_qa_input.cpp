@@ -12,7 +12,7 @@
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if (argc != 2 && argc != 4) {
+    if (argc < 2 || argc > 4) {
         return 2;
     }
     const std::string_view action(argv[1]);
@@ -41,6 +41,19 @@ int main(int argc, char **argv) {
     if (action == "refresh" && argc == 2) {
         input->requestKeyboardKeyPress(KEY_R);
         input->requestKeyboardKeyRelease(KEY_R);
+    } else if (action == "type" && argc == 3) {
+        constexpr unsigned keys[] = {
+            KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,
+            KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R,
+            KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+        };
+        for (char ch : std::string_view(argv[2])) {
+            if (ch < 'a' || ch > 'z') {
+                return 2;
+            }
+            input->requestKeyboardKeyPress(keys[ch - 'a']);
+            input->requestKeyboardKeyRelease(keys[ch - 'a']);
+        }
     } else if ((action == "move" || action == "click") && argc == 4) {
         input->requestPointerMoveAbsolute(QPointF(std::strtol(argv[2], nullptr, 10),
                                                   std::strtol(argv[3], nullptr, 10)));
