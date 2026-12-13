@@ -4,6 +4,7 @@
 //! controls. Each feed panel is a cached child view (see `status_panel`), so
 //! a root redraw for the clock reuses the panels as they are.
 
+mod agent_panel;
 mod status_feed_expansion;
 mod status_slideshow_swipe;
 mod status_toolbar;
@@ -56,6 +57,8 @@ actions!(
         RefreshStatus,
         /// Moves the status window to the next display.
         NextStatusDisplay,
+        ToggleAgentUsage,
+        ToggleUsagePin,
     ]
 );
 
@@ -69,6 +72,8 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
         KeyBinding::new("f11", ToggleFullscreen, context),
         KeyBinding::new("escape", ExitFullscreen, context),
         KeyBinding::new("r", RefreshStatus, context),
+        KeyBinding::new("u", ToggleAgentUsage, context),
+        KeyBinding::new("p", ToggleUsagePin, context),
         KeyBinding::new("d", NextStatusDisplay, context),
         KeyBinding::new("ctrl-q", QuitStatusDisplay, context),
         KeyBinding::new("cmd-q", QuitStatusDisplay, context),
@@ -111,6 +116,7 @@ pub struct StatusView {
     /// Expanded feed cards, at most one in each expansion group.
     details: FeedExpansions<FeedDetailsSession>,
     btop: Option<BtopSession>,
+    agents: Option<agent_panel::AgentPanel>,
     pointer_pressed: bool,
     swipe: Option<SlideshowSwipe>,
     incoming_panels: Option<IncomingPanels>,
@@ -174,6 +180,7 @@ impl StatusView {
             preview_error: None,
             details: FeedExpansions::default(),
             btop: None,
+            agents: None,
             pointer_pressed: false,
             swipe: None,
             incoming_panels: None,
@@ -465,7 +472,7 @@ impl StatusView {
             self.cancel_preview(window, cx);
         } else if self.picker.is_some() {
             self.close_picker(window, cx);
-        } else if self.btop.take().is_some() {
+        } else if self.agents.take().is_some() || self.btop.take().is_some() {
             cx.notify();
         } else if !self.details.is_empty() {
             self.details.collapse_all_feed_cards();
@@ -544,7 +551,7 @@ impl Render for StatusView {
                 }
             });
         }
-        let modal = self.picker.is_some() || self.update_dialog.is_some();
+        let modal = self.picker.is_some() || self.update_dialog.is_some() || self.agents_expanded();
         let slideshow_taps =
             !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
         if !slideshow_taps {
@@ -585,6 +592,8 @@ impl Render for StatusView {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::next_display))
+            .on_action(cx.listener(Self::toggle_agent_usage))
+            .on_action(cx.listener(Self::toggle_usage_pin))
             .relative()
             .size_full()
             .bg(theme.background())
@@ -607,6 +616,10 @@ impl Render for StatusView {
                     .as_ref()
                     .filter(|_| !modal && self.preview.is_none())
                     .map(|btop| btop.view.clone()),
+            )
+            .when(
+                self.preview.is_none() && self.picker.is_none() && self.update_dialog.is_none(),
+                |root| root.children(self.agents.as_ref().map(|panel| panel.render(cx))),
             )
             .children(
                 self.picker

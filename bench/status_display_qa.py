@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from status_agent_qa import check_agent_usage
 from status_display_bench import AppProcess, NestedSession, start_app, start_nested_session
 from status_display_qa_driver import (
     GALLERY_REGION,
@@ -242,6 +243,8 @@ def main() -> None:
         build_qa_input(helper)
         session = start_nested_session(f"status-qa-{os.getpid()}", WIDTH, HEIGHT)
         try:
+            check_agent_usage(binary, session, helper, scratch / "agents", frames)
+            print("PASS: Open and pin local coding agent totals.")
             check_gallery_search(binary, session, helper, scratch / "gallery", frames)
             print("PASS: Filter the gallery, show no matches and clear the search.")
             home = scratch / "config"

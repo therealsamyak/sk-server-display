@@ -1,0 +1,257 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use serde_json::{Value, json};
+use time::Time;
+use time::format_description::well_known::Rfc3339;
+use time::macros::date;
+
+use super::*;
+
+fn transcript(root: &Path, name: &str, records: &[Value]) -> PathBuf {
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, lines(records)).unwrap();
+    path
+}
+
+fn lines(records: &[Value]) -> String {
+    records.iter().map(|record| format!("{record}\n")).collect()
+}
+
+fn append(path: &Path, records: &[Value]) {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(lines(records).as_bytes())
+        .unwrap();
+}
+
+fn at(day: Date, second: u8) -> String {
+    let noon = day
+        .with_time(Time::from_hms(12, 0, second).unwrap())
+        .assume_utc();
+    let offset = UtcOffset::local_offset_at(noon).unwrap_or(UtcOffset::UTC);
+    noon.replace_offset(offset).format(&Rfc3339).unwrap()
+}
+
+fn codex(day: Date, second: u8, multiplier: u64) -> Value {
+    json!({
+        "timestamp": at(day, second),
+        "type": "event_msg",
+        "payload": {"type": "token_count", "info": {
+            "last_token_usage": {"input_tokens": 100, "cached_input_tokens": 30, "cache_write_input_tokens": 20, "output_tokens": 15, "reasoning_output_tokens": 9},
+            "total_token_usage": {"input_tokens": 100 * multiplier, "cached_input_tokens": 30 * multiplier, "cache_write_input_tokens": 20 * multiplier, "output_tokens": 15 * multiplier}
+        }}
+    })
+}
+
+fn claude(day: Date, second: u8, id: &str, output: u64) -> Value {
+    json!({
+        "type": "assistant", "timestamp": at(day, second), "requestId": id,
+        "message": {"id": id, "model": "test-model", "usage": {
+            "input_tokens": 10, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 30, "output_tokens": output
+        }}
+    })
+}
+
+#[test]
+fn sums_local_calendar_days_and_deduplicates_usage() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let codex_dir = temp.path().join("codex");
+    let claude_dir = temp.path().join("claude");
+    let codex_copy = codex(today, 2, 3);
+    let codex_records = [
+        json!({"type":"session_meta","payload":{"id":"session-a"}}),
+        codex(date!(2025 - 12 - 31), 0, 1),
+        codex(date!(2026 - 01 - 01), 0, 2),
+        codex_copy.clone(),
+        codex_copy,
+        codex(today, 3, 4),
+        codex(date!(2026 - 01 - 08), 0, 5),
+    ];
+    transcript(
+        &codex_dir,
+        "sessions/2026/01/07/session.jsonl",
+        &codex_records,
+    );
+    transcript(
+        &codex_dir,
+        "sessions/2026/01/07/copied-session.jsonl",
+        &codex_records,
+    );
+    transcript(
+        &claude_dir,
+        "project/session.jsonl",
+        &[claude(today, 5, "one", 10)],
+    );
+    transcript(
+        &claude_dir,
+        "project/session/subagents/agent.jsonl",
+        &[claude(today, 6, "one", 40), claude(today, 7, "two", 5)],
+    );
+
+    let summary = UsageReader::default().read_roots(Some(&codex_dir), Some(&claude_dir), today);
+    assert_eq!(summary.days, [115, 0, 0, 0, 0, 0, 395]);
+    assert_eq!((summary.today, summary.week), (395, 510));
+    assert_eq!(
+        (summary.codex, summary.claude, summary.cached),
+        (230, 165, 100)
+    );
+    assert!(!summary.incomplete);
+}
+
+#[test]
+fn resumes_append_and_handles_partial_tail_replacement_and_deletion() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let claude_dir = temp.path().join("uninstalled");
+    let path = transcript(temp.path(), "sessions/session.jsonl", &[codex(today, 0, 1)]);
+    let mut reader = UsageReader::default();
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .today,
+        115
+    );
+    let original_offset = reader.files.values().next().unwrap().offset;
+    let second_record = codex(today, 1, 2).to_string();
+    let (first_half, second_half) = second_record.split_at(second_record.len() / 2);
+    let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+    writer.write_all(first_half.as_bytes()).unwrap();
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .today,
+        115
+    );
+    assert_eq!(
+        reader.files.values().next().unwrap().offset,
+        original_offset
+    );
+    writer.write_all(second_half.as_bytes()).unwrap();
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .today,
+        230
+    );
+    assert_eq!(
+        reader.files.values().next().unwrap().offset,
+        original_offset
+    );
+    writer.write_all(b"\n").unwrap();
+    drop(writer);
+    append(&path, &[codex(today, 2, 3)]);
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .today,
+        345
+    );
+    assert!(reader.files.values().next().unwrap().offset > original_offset);
+
+    let larger_replacement = json!({"type":"session_meta","payload":{"id":"new-session", "padding":"x".repeat(original_offset as usize * 4)}});
+    transcript(
+        temp.path(),
+        "sessions/session.jsonl",
+        &[larger_replacement, codex(today, 0, 1)],
+    );
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .today,
+        115
+    );
+    let tomorrow = today.next_day().unwrap();
+    let summary = reader.read_roots(Some(temp.path()), Some(&claude_dir), tomorrow);
+    assert_eq!(
+        (summary.today, summary.week, summary.days[5]),
+        (0, 115, 115)
+    );
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        reader
+            .read_roots(Some(temp.path()), Some(&claude_dir), today)
+            .week,
+        0
+    );
+}
+
+#[test]
+fn suppresses_copied_fork_history_and_codex_request_snapshots() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let meta = json!({"type":"session_meta","timestamp":at(today, 0),"payload":{"id":"child","forked_from_id":"parent"}});
+    let turn = json!({"type":"turn_context","payload":{"model":"test-model"}});
+    let request = json!({"type":"token_usage_record","timestamp":at(today, 3),"payload":{"response_id":"request-1","usage":{"input_tokens":100,"cached_input_tokens":30,"output_tokens":15}}});
+    transcript(
+        temp.path(),
+        "sessions/session.jsonl",
+        &[
+            meta,
+            codex(today, 0, 1),
+            turn.clone(),
+            request.clone(),
+            request,
+            codex(today, 3, 2),
+            turn,
+            codex(today, 5, 3),
+        ],
+    );
+    let summary = UsageReader::default().read_roots(
+        Some(temp.path()),
+        Some(&temp.path().join("uninstalled")),
+        today,
+    );
+    assert_eq!((summary.today, summary.cached), (230, 60));
+    assert!(!summary.incomplete);
+}
+
+#[test]
+fn reports_known_unreadable_usage_and_retains_valid_rows() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let path = transcript(temp.path(), "sessions/session.jsonl", &[codex(today, 0, 1)]);
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(b"{\"type\":\"token_count\",\n")
+        .unwrap();
+    let mut reader = UsageReader::default();
+    let summary = reader.read_roots(
+        Some(temp.path()),
+        Some(&temp.path().join("uninstalled")),
+        today,
+    );
+    assert_eq!(summary.today, 115);
+    assert!(summary.incomplete);
+}
+
+#[test]
+fn archiving_preserves_usage_and_fast_forks_keep_child_requests() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let meta = json!({"type":"session_meta","timestamp":at(today, 0),"payload":{"id":"child","forked_from_id":"parent"}});
+    let request = |thread, second, input| {
+        json!({"type":"token_usage_record","timestamp":at(today, second),
+        "payload":{"thread_id":thread,"response_id":thread,"usage":{"input_tokens":input,"output_tokens":15}}})
+    };
+    let path = transcript(
+        root,
+        "sessions/child.jsonl",
+        &[meta, request("child", 0, 100), request("parent", 3, 500)],
+    );
+    let mut reader = UsageReader::default();
+    let mut read = || reader.read_roots(Some(root), Some(&root.join("missing")), today);
+    assert_eq!(read().today, 115);
+    fs::create_dir(root.join("archived_sessions")).unwrap();
+    fs::rename(path, root.join("archived_sessions/child.jsonl")).unwrap();
+    let summary = read();
+    assert_eq!((summary.today, summary.week), (115, 115));
+    assert_eq!(summary.start, date!(2026 - 01 - 01));
+}
