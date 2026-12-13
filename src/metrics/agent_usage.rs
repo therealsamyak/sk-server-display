@@ -136,7 +136,7 @@ impl UsageReader {
             let Ok(id) = old_headers
                 .get(&path)
                 .filter(|(stamp, _)| *stamp == time)
-                .map_or_else(|| codex_header(&path), |(_, id)| Ok(*id))
+                .map_or_else(|| codex_header(&path, metadata.len()), |(_, id)| Ok(*id))
             else {
                 summary.incomplete = true;
                 continue;
@@ -251,11 +251,14 @@ fn local_date(timestamp: OffsetDateTime) -> Date {
     timestamp.to_offset(offset).date()
 }
 
-fn codex_header(path: &Path) -> io::Result<Option<u64>> {
+fn codex_header(path: &Path, scanned_size: u64) -> io::Result<Option<u64>> {
     let mut line = Vec::new();
     BufReader::new(File::open(path)?)
         .take(MAX_LINE_BYTES)
         .read_until(b'\n', &mut line)?;
+    if line.is_empty() && scanned_size > 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     let mut parser = Parser::default();
     parser
         .parse(Provider::Codex, &line)
