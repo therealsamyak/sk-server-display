@@ -207,7 +207,7 @@ fn suppresses_copied_fork_history_and_codex_request_snapshots() {
         today,
     );
     assert_eq!((summary.today, summary.cached), (230, 60));
-    assert!(!summary.incomplete);
+    assert!(summary.incomplete); // Missing parent history makes the legacy total uncertain.
 }
 
 #[test]
@@ -271,13 +271,28 @@ fn legacy_fork_counts_rapid_child_snapshots_after_copied_history() {
         record
     };
     let meta = json!({"type":"session_meta","timestamp":at(today, 1),"payload":{"id":"child","forked_from_id":"parent"}});
+    let turn = json!({"type":"turn_context","payload":{"model":"test"}});
+    transcript(
+        temp.path(),
+        "archived_sessions/parent.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            turn.clone(),
+            snapshot(-100, 1),
+            turn.clone(),
+            snapshot(-50, 2),
+        ],
+    );
     transcript(
         temp.path(),
         "sessions/legacy.jsonl",
         &[
             meta,
-            snapshot(-100, 1),
-            snapshot(0, 2),
+            turn.clone(),
+            snapshot(1, 1),
+            turn.clone(),
+            snapshot(5, 2),
+            turn,
             snapshot(10, 3),
             snapshot(50, 4),
         ],
@@ -287,5 +302,103 @@ fn legacy_fork_counts_rapid_child_snapshots_after_copied_history() {
         Some(&temp.path().join("missing")),
         today,
     );
-    assert_eq!((summary.today, summary.cached), (230, 60));
+    assert_eq!((summary.today, summary.cached), (460, 120));
+    assert!(!summary.incomplete);
+}
+
+#[test]
+fn fork_keeps_matching_totals_after_paths_diverge() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let parent = transcript(
+        root,
+        "sessions/parent.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            codex(today, 0, 1),
+            codex(today, 1, 2),
+            codex(today, 2, 4),
+        ],
+    );
+    let child = transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 3),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 4, 1),
+            codex(today, 5, 3),
+        ],
+    );
+    let mut reader = UsageReader::default();
+    let mut read = || reader.read_roots(Some(root), Some(&root.join("missing")), today);
+    assert_eq!(read().today, 4 * 115);
+    append(&child, &[codex(today, 6, 4)]);
+    assert_eq!(read().today, 5 * 115);
+    fs::create_dir(root.join("archived_sessions")).unwrap();
+    fs::rename(parent, root.join("archived_sessions/parent.jsonl")).unwrap();
+    assert_eq!(read().today, 5 * 115);
+}
+
+#[test]
+fn old_archived_history_is_used_only_for_fork_matching() {
+    let today = date!(2026 - 01 - 07);
+    let old = date!(2025 - 11 - 20);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let parent = transcript(
+        root,
+        "archived_sessions/old.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            codex(old, 0, 1),
+        ],
+    );
+    File::open(parent)
+        .unwrap()
+        .set_modified(old.midnight().assume_utc().into())
+        .unwrap();
+    transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 0),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 1, 1),
+            codex(today, 2, 2),
+        ],
+    );
+    let mut reader = UsageReader::default();
+    for _ in 0..2 {
+        let summary = reader.read_roots(Some(root), Some(&root.join("missing")), today);
+        assert_eq!((summary.today, summary.week), (115, 115));
+        assert!(!summary.incomplete);
+    }
+}
+
+#[test]
+fn identical_parent_activity_after_fork_is_independent() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    transcript(
+        root,
+        "sessions/parent.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            codex(today, 0, 1),
+            codex(today, 4, 2),
+        ],
+    );
+    transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 1),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 2, 1),
+            codex(today, 3, 2),
+        ],
+    );
+    let summary = UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+    assert_eq!(summary.today, 3 * 115);
+    assert!(!summary.incomplete);
 }

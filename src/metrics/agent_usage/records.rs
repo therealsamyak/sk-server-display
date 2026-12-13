@@ -14,7 +14,7 @@ pub(super) enum Provider {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Key {
-    CodexSnapshot(u64, OffsetDateTime, Tokens, Option<Tokens>),
+    CodexSnapshot(u64, OffsetDateTime, usize, u64),
     CodexRequest(Option<u64>, u64),
     Claude(u64),
 }
@@ -94,9 +94,11 @@ impl Tokens {
 
 #[derive(Clone, Default)]
 pub(super) struct Parser {
-    session: Option<u64>,
+    pub session: Option<u64>,
+    pub parent: Option<u64>,
+    pub snapshots: Vec<(OffsetDateTime, u64)>,
     saw_session: bool,
-    fork_anchor: Option<OffsetDateTime>,
+    pub fork_anchor: Option<OffsetDateTime>,
     ledger_active: bool,
     last_snapshot: Option<Tokens>,
     cumulative: Option<Tokens>,
@@ -134,17 +136,20 @@ impl Parser {
                         .as_str()
                         .or_else(|| payload["session_id"].as_str())
                         .map(hash);
-                    if payload["forked_from_id"].is_string()
-                        || payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"]
-                            .is_string()
-                    {
+                    self.parent = payload["forked_from_id"]
+                        .as_str()
+                        .or_else(|| {
+                            payload["source"]["subagent"]["thread_spawn"]["parent_thread_id"]
+                                .as_str()
+                        })
+                        .map(hash);
+                    if self.parent.is_some() {
                         self.fork_anchor = timestamp(record);
                     }
                 }
                 Ok(None)
             }
             Some("turn_context") => {
-                self.fork_anchor = None;
                 self.ledger_active = false;
                 Ok(None)
             }
@@ -162,7 +167,6 @@ impl Parser {
                 if matches!((self.session, thread), (Some(session), Some(id)) if session != id) {
                     return Ok(None);
                 }
-                self.fork_anchor = None;
                 self.ledger_active = true;
                 Ok(Some(Event::new(
                     timestamp,
@@ -191,23 +195,21 @@ impl Parser {
         };
         self.cumulative = cumulative;
         self.last_snapshot = Some(tokens);
-        if self.is_fork_copy(timestamp) || self.ledger_active || duplicate || tokens.total() == 0 {
+        if duplicate || tokens.total() == 0 {
+            return Ok(None);
+        }
+        // Forks can replay turn contexts and retimestamp every snapshot. Keep
+        // the original sequence including snapshots covered by request records.
+        let fingerprint = hash((tokens, cumulative));
+        let index = self.snapshots.len();
+        self.snapshots.push((timestamp, fingerprint));
+        if self.ledger_active || self.fork_anchor.is_some_and(|anchor| timestamp <= anchor) {
             return Ok(None);
         }
         let key = self
             .session
-            .map(|session| Key::CodexSnapshot(session, timestamp, tokens, cumulative));
+            .map(|session| Key::CodexSnapshot(session, timestamp, index, fingerprint));
         Ok(Some(Event::new(timestamp, tokens, key)))
-    }
-
-    fn is_fork_copy(&mut self, timestamp: OffsetDateTime) -> bool {
-        // Legacy copies share the fork timestamp or retain an earlier parent time.
-        // A later snapshot belongs to the child, even within the same second.
-        if self.fork_anchor.is_some_and(|anchor| timestamp <= anchor) {
-            return true;
-        }
-        self.fork_anchor = None;
-        false
     }
 }
 

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -31,6 +32,7 @@ pub(crate) struct UsageSummary {
 
 #[derive(Default)]
 pub(crate) struct UsageReader {
+    headers: HashMap<PathBuf, (SystemTime, Option<u64>)>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
 
@@ -66,6 +68,7 @@ impl UsageReader {
             cached: 0,
             incomplete: false,
         };
+        let mut older = Vec::new();
         let mut old_files = std::mem::take(&mut self.files);
         let active = codex.map(|home| home.join("sessions"));
         let archived = codex.map(|home| home.join("archived_sessions"));
@@ -80,7 +83,10 @@ impl UsageReader {
             };
             summary.incomplete |= !visit_transcripts(root, &mut |path, metadata| {
                 let modified = metadata.modified().ok();
-                if modified.is_some_and(|modified| modified < modified_since) {
+                if let Some(time) = modified.filter(|time| *time < modified_since) {
+                    if provider == Provider::Codex {
+                        older.push((path, metadata, time));
+                    }
                     return;
                 }
                 let key = (provider, path);
@@ -98,10 +104,112 @@ impl UsageReader {
             });
         }
 
+        self.load_parents(older, old_files, &mut summary);
+        self.aggregate(&mut summary);
+        summary.today = summary.days[6];
+        summary.week = summary.days.iter().copied().fold(0, u64::saturating_add);
+        summary
+    }
+
+    fn load_parents(
+        &mut self,
+        older: Vec<(PathBuf, Metadata, SystemTime)>,
+        mut old_files: HashMap<(Provider, PathBuf), Transcript>,
+        summary: &mut UsageSummary,
+    ) {
+        let start = summary.start;
+        // Old rollouts can be replayed into a new fork. Read only the header
+        // of older files until we have located the requested parent histories.
+        let mut needed: HashSet<_> = self
+            .files
+            .values()
+            .filter(|file| !file.parser.snapshots.is_empty() || file.tail.is_some())
+            .filter_map(|file| file.parser.parent)
+            .collect();
+        for file in self.files.values() {
+            if let Some(id) = file.parser.session {
+                needed.remove(&id);
+            }
+        }
+        let old_headers = std::mem::take(&mut self.headers);
+        for (path, metadata, time) in older {
+            if needed.is_empty() {
+                break;
+            }
+            let id = old_headers
+                .get(&path)
+                .filter(|(stamp, _)| *stamp == time)
+                .map(|(_, id)| *id)
+                .unwrap_or_else(|| codex_header(&path));
+            self.headers.insert(path.clone(), (time, id));
+            if !id.is_some_and(|id| needed.contains(&id)) {
+                continue;
+            }
+            let key = (Provider::Codex, path);
+            let mut file = old_files.remove(&key).unwrap_or_default();
+            if file
+                .refresh(&key.1, key.0, &metadata, Some(time), start)
+                .is_ok()
+            {
+                if let Some(id) = file.parser.session {
+                    needed.remove(&id);
+                }
+                summary.incomplete |= file.incomplete;
+                file.events.retain(|event| event.day >= start);
+                self.files.insert(key, file);
+            }
+        }
+    }
+
+    fn aggregate(&self, summary: &mut UsageSummary) {
+        let mut histories: HashMap<u64, Cow<'_, [(OffsetDateTime, u64)]>> = HashMap::new();
+        for transcript in self.files.values() {
+            if let Some(id) = transcript.parser.session {
+                let history = transcript.history();
+                let longest = histories.entry(id).or_default();
+                if history.len() > longest.len() {
+                    *longest = history;
+                }
+            }
+        }
         let mut unique = HashMap::<Key, Event>::new();
         for ((provider, _), transcript) in &self.files {
+            let parser = &transcript.parser;
+            let parent = parser.parent.and_then(|id| histories.get(&id));
+            let eligible = parent.map(|history| {
+                let end = parser.fork_anchor.map_or(history.len(), |fork| {
+                    history
+                        .iter()
+                        .position(|(time, _)| *time > fork)
+                        .unwrap_or(history.len())
+                });
+                &history[..end]
+            });
+            let shared = eligible.map_or(0, |history| {
+                parser
+                    .snapshots
+                    .iter()
+                    .zip(history.iter())
+                    .take_while(|(child, parent)| child.1 == parent.1)
+                    .count()
+            });
             for event in transcript.events.iter().chain(transcript.tail.iter()) {
                 if let Some(key) = event.key {
+                    if let Key::CodexSnapshot(_, _, index, fingerprint) = key
+                        && parser.parent.is_some()
+                    {
+                        // An unterminated final line is parsed provisionally, so
+                        // its fingerprint may not yet be in the saved sequence.
+                        if index <= shared
+                            && eligible
+                                .and_then(|history| history.get(index))
+                                .map(|entry| entry.1)
+                                == Some(fingerprint)
+                        {
+                            continue;
+                        }
+                        summary.incomplete |= parent.is_none();
+                    }
                     unique
                         .entry(key)
                         .and_modify(|held| held.merge(*event))
@@ -114,9 +222,6 @@ impl UsageReader {
         for (key, event) in unique {
             summary.add(key.provider(), event);
         }
-        summary.today = summary.days[6];
-        summary.week = summary.days.iter().copied().fold(0, u64::saturating_add);
-        summary
     }
 }
 
@@ -149,6 +254,17 @@ fn transcript_root(variable: &str, home: Option<&Path>, default: &str) -> Option
 fn local_date(timestamp: OffsetDateTime) -> Date {
     let offset = UtcOffset::local_offset_at(timestamp).unwrap_or(UtcOffset::UTC);
     timestamp.to_offset(offset).date()
+}
+
+fn codex_header(path: &Path) -> Option<u64> {
+    let mut line = Vec::new();
+    BufReader::new(File::open(path).ok()?)
+        .take(MAX_LINE_BYTES)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let mut parser = Parser::default();
+    parser.parse(Provider::Codex, &line).ok()?;
+    parser.session
 }
 
 fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> bool {
@@ -199,6 +315,16 @@ struct Transcript {
 }
 
 impl Transcript {
+    fn history(&self) -> Cow<'_, [(OffsetDateTime, u64)]> {
+        let mut history = Cow::Borrowed(&self.parser.snapshots[..]);
+        if let Some(Key::CodexSnapshot(_, time, _, fingerprint)) =
+            self.tail.and_then(|event| event.key)
+        {
+            history.to_mut().push((time, fingerprint));
+        }
+        history
+    }
+
     fn refresh(
         &mut self,
         path: &Path,
