@@ -382,3 +382,16 @@ impl StatusPicker {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::gallery_columns;
+
+    #[test]
+    fn gallery_adds_columns_at_each_width_threshold() {
+        for (width, count) in [(384., 2), (612., 3), (816., 4), (1060., 5)] {
+            assert_eq!(gallery_columns(width - 1.), count - 1);
+            assert_eq!(gallery_columns(width), count);
+        }
+    }
+}
