@@ -6,6 +6,7 @@ This is `nokhwa-bindings-linux` 0.1.4 from crates.io (nokhwa commit
 
 Changes from upstream, all in `src/lib.rs` and marked "Server Status Display patch":
 
+- Removed the unused V4L2 `Stream` import.
 - `open_stream` sets a two-second timeout on each frame wait. Upstream waits
   without a deadline, so a camera that stops sending frames but stays
   connected blocks the capture thread and keeps the camera open.
