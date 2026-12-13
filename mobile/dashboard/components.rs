@@ -1,4 +1,4 @@
-use super::Dashboard;
+use super::{Dashboard, Screen};
 use crate::{
     Reading,
     shared::usage,
@@ -6,19 +6,17 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-const ACCENT: u32 = 0x92e4ff;
-const MUTED: u32 = 0xb9cadd;
+pub(super) const ACCENT: u32 = 0x92e4ff;
+pub(super) const MUTED: u32 = 0xb9cadd;
 
 impl Dashboard {
     pub(super) fn gallery(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = card()
-            .gap_3()
-            .child(row().child(heading("Mobile wallpapers")).child(
-                action("done", "Done").on_click(cx.listener(|this, _, _, cx| {
-                    this.settings = false;
-                    cx.notify();
-                })),
-            ));
+        let mut panel = card().gap_3().child(
+            row().child(heading("Mobile wallpapers")).child(
+                action("done", "Done")
+                    .on_click(cx.listener(|this, _, _, cx| this.show(Screen::Home, cx))),
+            ),
+        );
         let portraits = &self.wallpapers.portraits;
         if portraits.is_empty() {
             return panel.child("No portraits installed. Using the solid background.");
@@ -113,7 +111,7 @@ pub(super) fn metrics(data: Reading) -> Div {
         })
 }
 
-fn card() -> Div {
+pub(super) fn card() -> Div {
     div()
         .flex()
         .flex_col()
@@ -124,7 +122,7 @@ fn card() -> Div {
         .bg(rgba(0x091424ec))
 }
 
-fn heading(label: &'static str) -> Div {
+pub(super) fn heading(label: &'static str) -> Div {
     div()
         .text_size(px(17.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -169,18 +167,20 @@ fn meter(label: &'static str, pair: (i64, i64), color: u32) -> Div {
                     format_status_usage(used, total)
                 })),
         )
+        .child(meter_track(ratio, color))
+}
+
+pub(super) fn meter_track(ratio: f32, color: u32) -> Div {
+    div()
+        .w_full()
+        .h(px(5.))
+        .rounded_full()
+        .bg(rgb(0x303c51))
         .child(
             div()
-                .w_full()
-                .h(px(5.))
+                .w(relative(ratio))
+                .h_full()
                 .rounded_full()
-                .bg(rgb(0x303c51))
-                .child(
-                    div()
-                        .w(relative(ratio))
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(color)),
-                ),
+                .bg(rgb(color)),
         )
 }

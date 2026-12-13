@@ -1,4 +1,5 @@
 mod components;
+mod status_board;
 mod wallpapers;
 
 use crate::{
@@ -14,18 +15,27 @@ use wallpapers::Wallpapers;
 struct Dashboard {
     focus: FocusHandle,
     wallpapers: Wallpapers,
-    settings: bool,
+    screen: Screen,
+}
+
+#[derive(PartialEq, Eq)]
+enum Screen {
+    Home,
+    Wallpapers,
+    StatusBoard,
 }
 
 impl Dashboard {
     fn new(files: PathBuf, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "android")]
+        crate::android::CAN_GO_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
         let wallpapers = Wallpapers::load(files);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 if this
                     .update(cx, |this, cx| {
-                        if !this.settings && this.wallpapers.rotation_due() {
+                        if this.screen != Screen::Wallpapers && this.wallpapers.rotation_due() {
                             this.wallpapers.advance();
                         }
                         cx.notify();
@@ -40,15 +50,49 @@ impl Dashboard {
         Self {
             focus: cx.focus_handle(),
             wallpapers,
-            settings: false,
+            screen: Screen::Home,
         }
+    }
+
+    fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        crate::android::CAN_GO_BACK
+            .store(screen != Screen::Home, std::sync::atomic::Ordering::Relaxed);
+        self.screen = screen;
+        cx.notify();
     }
 }
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(target_os = "android")]
-        crate::android::GALLERY.store(self.settings, std::sync::atomic::Ordering::Relaxed);
+        let root = div()
+            .size_full()
+            .relative()
+            .bg(rgb(0x12223a))
+            .text_color(rgb(0xf5f9ff))
+            .font_family(if cfg!(target_os = "ios") {
+                ".AppleSystemUIFont"
+            } else {
+                "Roboto"
+            })
+            .text_size(px(14.))
+            .line_height(px(20.));
+        let screen = div()
+            .id("screen")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.screen != Screen::Home && event.keystroke.key == "escape" {
+                    this.show(Screen::Home, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .relative()
+            .size_full();
+        if self.screen == Screen::StatusBoard {
+            return root.child(screen.child(self.status_board(cx)));
+        }
+
         let data = reading();
         let at = OffsetDateTime::now_utc();
         let offset = UtcOffset::from_whole_seconds(data.offset).unwrap_or(UtcOffset::UTC);
@@ -84,84 +128,59 @@ impl Render for Dashboard {
                     ),
             );
         let mut bottom = div().flex().flex_col().gap_3().w_full().max_w(px(520.));
-        if self.settings {
+        if self.screen == Screen::Wallpapers {
             bottom = bottom.child(self.gallery(cx));
         } else {
-            bottom = bottom.child(metrics(data)).child(
-                row()
-                    .child(action("wallpapers", "Wallpapers").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.settings = true;
-                            cx.notify();
-                        },
-                    )))
-                    .when(self.wallpapers.portraits.len() > 1, |row| {
-                        row.child(
-                            action("next", "Next").on_click(cx.listener(|this, _, _, cx| {
-                                this.wallpapers.advance();
-                                cx.notify();
-                            })),
-                        )
-                    }),
-            );
+            bottom = bottom
+                .child(
+                    action("open-status-board", "Status board")
+                        .on_click(cx.listener(|this, _, _, cx| this.show(Screen::StatusBoard, cx))),
+                )
+                .child(metrics(data))
+                .child(
+                    row()
+                        .child(action("wallpapers", "Wallpapers").on_click(
+                            cx.listener(|this, _, _, cx| this.show(Screen::Wallpapers, cx)),
+                        ))
+                        .when(self.wallpapers.portraits.len() > 1, |row| {
+                            row.child(action("next", "Next").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.wallpapers.advance();
+                                    cx.notify();
+                                },
+                            )))
+                        }),
+                );
         }
         if self.wallpapers.save_failed {
             bottom = bottom.child("Could not save wallpaper preferences.");
         }
         content = content.child(bottom);
-        div()
-            .size_full()
-            .relative()
-            .bg(rgb(0x12223a))
-            .text_color(rgb(0xf5f9ff))
-            .font_family(if cfg!(target_os = "ios") {
-                ".AppleSystemUIFont"
-            } else {
-                "Roboto"
-            })
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .when_some(
-                self.wallpapers.portraits.get(self.wallpapers.current),
-                |root, path| {
-                    root.child(
-                        img(path.clone())
-                            .absolute()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                },
-            )
-            .child(div().absolute().inset_0().bg(rgba(0x04091842)))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .w_full()
-                    .h(px(182.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(rgba(0x050a19ba), 0.),
-                        linear_color_stop(rgba(0x050a1900), 1.),
-                    )),
-            )
-            .child(
-                div()
-                    .id("screen")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if this.settings && event.keystroke.key == "escape" {
-                            this.settings = false;
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .relative()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
+        root.when_some(
+            self.wallpapers.portraits.get(self.wallpapers.current),
+            |root, path| {
+                root.child(
+                    img(path.clone())
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            },
+        )
+        .child(div().absolute().inset_0().bg(rgba(0x04091842)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .w_full()
+                .h(px(182.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x050a19ba), 0.),
+                    linear_color_stop(rgba(0x050a1900), 1.),
+                )),
+        )
+        .child(screen.overflow_y_scroll().child(content))
     }
 }
 

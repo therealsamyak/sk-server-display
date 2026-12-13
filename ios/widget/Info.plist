@@ -5,13 +5,13 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Device Status</string>
+    <string>Server Status Display</string>
     <key>CFBundleExecutable</key>
     <string>StatusDisplayWidget</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.therealsamyak.serverstatusdisplay.widget</string>
     <key>CFBundleName</key>
-    <string>Device Status</string>
+    <string>Status Display</string>
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleSupportedPlatforms</key>

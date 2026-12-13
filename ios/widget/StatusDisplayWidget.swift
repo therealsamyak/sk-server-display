@@ -94,8 +94,7 @@ private struct StatusWidgetView: View {
 
 }
 
-@main
-struct StatusDisplayWidget: Widget {
+private struct DeviceStatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "DeviceStatus", provider: StatusProvider()) { entry in
             StatusWidgetView(entry: entry)
@@ -103,5 +102,17 @@ struct StatusDisplayWidget: Widget {
         .configurationDisplayName("Device Status")
         .description("Shows this device’s battery, memory, and storage.")
         .supportedFamilies([.systemSmall])
+    }
+}
+
+@main
+struct StatusDisplayWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        DeviceStatusWidget()
+        InfrastructureWidget(panel: .overview)
+        InfrastructureWidget(panel: .containers)
+        InfrastructureWidget(panel: .agents)
+        InfrastructureWidget(panel: .services)
+        InfrastructureWidget(panel: .fleet)
     }
 }
