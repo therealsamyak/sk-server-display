@@ -455,3 +455,20 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
     );
     assert!(summary.incomplete);
 }
+
+#[test]
+fn archive_truncated_after_scan_reports_unexpected_eof() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = transcript(
+        temp.path(),
+        "archive.jsonl",
+        &[json!({"type":"session_meta","payload":{"id":"parent"}})],
+    );
+    let size = fs::metadata(&path).unwrap().len();
+    File::create(&path).unwrap();
+    assert_eq!(
+        codex_header(&path, size).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(codex_header(&path, 0).unwrap(), None);
+}
