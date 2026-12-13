@@ -402,3 +402,41 @@ fn identical_parent_activity_after_fork_is_independent() {
     assert_eq!(summary.today, 3 * 115);
     assert!(!summary.incomplete);
 }
+
+#[test]
+fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
+    let today = date!(2026 - 01 - 07);
+    let old = date!(2025 - 11 - 20);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let meta = json!({"type":"session_meta","payload":{"id":"parent"}});
+    transcript(
+        root,
+        "sessions/partial.jsonl",
+        &[meta.clone(), codex(old, 0, 1)],
+    );
+    let archived = transcript(
+        root,
+        "archived_sessions/complete.jsonl",
+        &[meta, codex(old, 0, 1), codex(old, 1, 2)],
+    );
+    File::open(archived)
+        .unwrap()
+        .set_modified(old.midnight().assume_utc().into())
+        .unwrap();
+    let mut distinct = codex(today, 0, 3);
+    distinct["payload"]["info"]["last_token_usage"]["output_tokens"] = json!(70);
+    transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 0),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 0, 1),
+            codex(today, 0, 2),
+            distinct,
+        ],
+    );
+    let summary = UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+    assert_eq!((summary.today, summary.week), (170, 170));
+    assert!(!summary.incomplete);
+}
