@@ -41,6 +41,11 @@ int main(int argc, char **argv) {
     if (action == "refresh" && argc == 2) {
         input->requestKeyboardKeyPress(KEY_R);
         input->requestKeyboardKeyRelease(KEY_R);
+    } else if (action == "find" && argc == 2) {
+        input->requestKeyboardKeyPress(KEY_LEFTCTRL);
+        input->requestKeyboardKeyPress(KEY_F);
+        input->requestKeyboardKeyRelease(KEY_F);
+        input->requestKeyboardKeyRelease(KEY_LEFTCTRL);
     } else if (action == "type" && argc == 3) {
         constexpr unsigned keys[] = {
             KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,

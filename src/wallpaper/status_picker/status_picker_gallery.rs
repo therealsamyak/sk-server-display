@@ -1,7 +1,9 @@
 //! Search, thumbnail loading and gallery interactions shared by the wallpaper pages.
 
+use std::path::PathBuf;
+
 use gpui::{
-    App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Role,
+    ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Role,
     SharedString, Size, Stateful, Window, div, point, prelude::*, px, rgb,
 };
 
@@ -23,25 +25,39 @@ fn gallery_columns(width: f32) -> u16 {
 }
 
 impl StatusPicker {
+    fn next_thumbnail(&self) -> Option<(WallpaperId, PathBuf)> {
+        let pending = |id| {
+            if self.thumbnails.contains_key(&id) {
+                return None;
+            }
+            self.wallpaper_path(id).map(|path| (id, path.to_owned()))
+        };
+        let visible = match self.page {
+            PickerPage::Slideshows => self
+                .selected_playlist()
+                .and_then(|playlist| playlist.styles.iter().copied().find_map(pending)),
+            PickerPage::Presets | PickerPage::Styles | PickerPage::AddStyles => {
+                self.gallery_entries().find_map(pending)
+            }
+            PickerPage::Advanced | PickerPage::Import => None,
+        };
+        // All uses the same order as the preset gallery.
+        visible
+            .or_else(|| preset_slideshow_styles(self.presets.as_deref()).find_map(pending))
+            .or_else(|| {
+                self.imports
+                    .iter()
+                    .find_map(|entry| pending(WallpaperId::Imported(entry.id)))
+            })
+    }
+
     pub(super) fn load_thumbnails(&self, cx: &mut Context<Self>) {
-        // Decode in gallery order. Hash-map iteration can leave the entire first
-        // row waiting behind dozens of offscreen 4K images.
-        // Re-evaluate after each decode so changing tabs or searching immediately
-        // prioritizes the new results. Keep only one large source image in memory.
+        // Re-evaluate after each decode so a new search or playlist takes priority
+        // without keeping several full-size source images in memory.
         cx.spawn(async move |picker, cx| {
-            while let Ok(Some((style, path))) = picker.read_with(cx, |picker, cx| {
-                picker
-                    .gallery_entries(cx)
-                    .chain(preset_slideshow_styles(picker.presets.as_deref()))
-                    .chain(
-                        picker
-                            .imports
-                            .iter()
-                            .map(|entry| WallpaperId::Imported(entry.id)),
-                    )
-                    .filter(|id| !picker.thumbnails.contains_key(id))
-                    .find_map(|id| picker.wallpaper_path(id).map(|path| (id, path.to_owned())))
-            }) {
+            while let Ok(Some((style, path))) =
+                picker.read_with(cx, |picker, _| picker.next_thumbnail())
+            {
                 let thumbnail = cx
                     .background_spawn(
                         async move { load_status_wallpaper(&path, Size::new(352, 198)) },
@@ -90,7 +106,7 @@ impl StatusPicker {
         !self.gallery_dragged || matches!(event, ClickEvent::Keyboard(_))
     }
 
-    fn gallery_entries(&self, cx: &App) -> impl Iterator<Item = WallpaperId> + '_ {
+    fn gallery_entries(&self) -> impl Iterator<Item = WallpaperId> + '_ {
         let adding = self.page == PickerPage::AddStyles;
         let show_presets = self.page == PickerPage::Presets;
         let imported = self
@@ -104,18 +120,13 @@ impl StatusPicker {
                 id != WallpaperId::PLAIN
                     && (show_presets || (adding && self.wallpaper_path(id).is_some()))
             });
-        let query = self
-            .search
-            .read(cx)
-            .picker_input_text()
-            .trim()
-            .to_lowercase();
+        let query = self.search_query.as_str();
         std::iter::once(WallpaperId::PLAIN)
             .chain(imported)
             .filter(move |_| !show_presets)
             .chain(presets)
             .filter(move |&id| {
-                query.is_empty() || self.wallpaper_title(id).to_lowercase().contains(&query)
+                query.is_empty() || self.wallpaper_title(id).to_lowercase().contains(query)
             })
     }
 
@@ -161,7 +172,7 @@ impl StatusPicker {
     pub(super) fn gallery(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let columns = gallery_columns(width);
         let adding = self.page == PickerPage::AddStyles;
-        let entries = self.gallery_entries(cx).collect::<Vec<_>>();
+        let entries = self.gallery_entries().collect::<Vec<_>>();
 
         let styles = if adding {
             self.selected_playlist()
