@@ -36,10 +36,10 @@ cargo gc build --manifest-path ../mobile/Cargo.toml --release --locked --target 
 backend=$(cargo gc metadata --manifest-path ../mobile/Cargo.toml --locked --format-version 1 --filter-platform aarch64-linux-android |
     python3 -c 'import json, sys, pathlib; print(next(pathlib.Path(p["manifest_path"]).parent for p in json.load(sys.stdin)["packages"] if p["name"] == "gpui-mobile"))')
 sources+=("$backend/src/android/java/dev/gpui/mobile/GpuiPlatformView.java")
-javac --release 17 -classpath "$jar" -d "$work/classes" "${sources[@]}"
-d8 --lib "$jar" --min-api 30 --output "$work/dex" "$work"/classes/{dev/gpui/mobile,io/github/therealsamyak/serverstatusdisplay}/*.class
 aapt2 compile --dir res -o "$work/resources.zip"
-aapt2 link -I "$jar" --manifest "$work/AndroidManifest.xml" --version-code 300 --version-name "$version" -o "$work/base.apk" "$work/resources.zip"
+aapt2 link --java "$work" -I "$jar" --manifest "$work/AndroidManifest.xml" --version-code 300 --version-name "$version" -o "$work/base.apk" "$work/resources.zip"
+javac --release 17 -classpath "$jar" -d "$work/classes" "${sources[@]}" "$work/io/github/therealsamyak/serverstatusdisplay/R.java"
+d8 --lib "$jar" --min-api 30 --output "$work/dex" "$work"/classes/{dev/gpui/mobile,io/github/therealsamyak/serverstatusdisplay}/*.class
 python3 - "$work" "$backend" <<'PY'
 import sys, zipfile
 from pathlib import Path

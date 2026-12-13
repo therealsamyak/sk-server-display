@@ -27,17 +27,30 @@ rustup target add aarch64-apple-ios
 
 The device build produces an unsigned bundle at
 `ios/target/aarch64-apple-ios/release/StatusDisplay.app`. Set `BUNDLE_ID` when
-building if your development provisioning profile uses a different bundle ID.
-For a device with Developer Mode enabled, use a development signing identity,
-a matching profile that includes the device, and matching entitlements:
+building to match your app's development profile. The widget's identifier is
+the app's identifier plus `.widget`. Use development provisioning profiles and
+entitlements that match each identifier and include the device. Enable
+Developer Mode on the device, then sign the widget before signing the app.
 
 ```sh
 app=ios/target/aarch64-apple-ios/release/StatusDisplay.app
-cp /path/to/development.mobileprovision "$app/embedded.mobileprovision"
-codesign --force --sign 'Apple Development: Your Name (TEAMID)' \
-    --entitlements /path/to/Entitlements.plist "$app"
+widget="$app/PlugIns/StatusDisplayWidget.appex"
+identity='Apple Development: Your Name (TEAMID)'
+cp /path/to/widget.mobileprovision "$widget/embedded.mobileprovision"
+cp /path/to/app.mobileprovision "$app/embedded.mobileprovision"
+codesign --force --sign "$identity" --entitlements /path/to/widget-entitlements.plist "$widget"
+codesign --force --sign "$identity" --entitlements /path/to/app-entitlements.plist "$app"
+codesign --verify --deep --strict "$app"
 xcrun devicectl device install app --device DEVICE_ID "$app"
 ```
+
+## Home Screen widget
+
+Touch and hold the Home Screen, choose **Add Widget**, and search for
+**Server Status Display**. Add the small **Device Status** widget to see local
+battery, memory, storage, and uptime. Each timeline asks WidgetKit for a new
+sample after 30 minutes. iOS decides when to refresh. **Sample age** shows how
+long ago the displayed readings were taken. A dash marks an unavailable reading.
 
 ## Wallpapers
 

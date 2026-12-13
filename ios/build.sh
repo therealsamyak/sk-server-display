@@ -45,9 +45,12 @@ fi
 app="$work/StatusDisplay.app"
 mkdir "$app"
 cp Info.plist PrivacyInfo.xcprivacy ../LICENSE.md "$app/"
+bundle_id=${BUNDLE_ID:-io.github.therealsamyak.serverstatusdisplay}
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
+build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)
 /usr/libexec/PlistBuddy \
     -c "Set :CFBundleSupportedPlatforms:0 $platform" \
-    -c "Set :CFBundleIdentifier ${BUNDLE_ID:-io.github.therealsamyak.serverstatusdisplay}" \
+    -c "Set :CFBundleIdentifier $bundle_id" \
     "$app/Info.plist"
 icon=../android/res/drawable-nodpi/icon.png
 for size in 120:60@2x 180:60@3x 152:76@2x 167:83.5@2x; do
@@ -57,12 +60,30 @@ for size in 120:60@2x 180:60@3x 152:76@2x 167:83.5@2x; do
 done
 
 xcrun --sdk "$sdk" clang -target "$clang_target" -isysroot "$sdk_root" -fobjc-arc \
-    -O2 -Wl,-dead_strip main.m "$output/libstatus_display.a" \
+    -fapplication-extension -O2 -c StatusMetrics.m -o "$work/StatusMetrics.o"
+xcrun --sdk "$sdk" clang -target "$clang_target" -isysroot "$sdk_root" -fobjc-arc \
+    -O2 -Wl,-dead_strip main.m "$work/StatusMetrics.o" "$output/libstatus_display.a" \
     -framework UIKit -framework Metal -framework QuartzCore -framework Foundation \
     -framework CoreGraphics -framework CoreText -framework UniformTypeIdentifiers \
     "${native_libs[@]}" -o "$app/StatusDisplay"
 
+widget="$app/PlugIns/StatusDisplayWidget.appex"
+mkdir -p "$widget"
+cp widget/Info.plist PrivacyInfo.xcprivacy "$widget/"
+/usr/libexec/PlistBuddy \
+    -c "Set :CFBundleSupportedPlatforms:0 $platform" \
+    -c "Set :CFBundleIdentifier $bundle_id.widget" \
+    -c "Add :CFBundleShortVersionString string $version" \
+    -c "Add :CFBundleVersion string $build_number" \
+    -c "Add :MinimumOSVersion string $minimum" \
+    "$widget/Info.plist"
+xcrun --sdk "$sdk" swiftc -target "$clang_target" -sdk "$sdk_root" -parse-as-library \
+    -application-extension -module-name StatusDisplayWidget -O \
+    -import-objc-header StatusMetrics.h widget/StatusDisplayWidget.swift "$work/StatusMetrics.o" \
+    -framework UIKit -framework Foundation -o "$widget/StatusDisplayWidget"
+
 if [[ "$sdk" = iphonesimulator ]]; then
+    codesign --force --sign - "$widget"
     codesign --force --sign - "$app"
 fi
 rm -rf "$output/StatusDisplay.app"
