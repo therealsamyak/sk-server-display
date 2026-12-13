@@ -24,7 +24,18 @@ public final class StatusActivity extends android.app.Activity implements Surfac
             else if (action == MotionEvent.ACTION_POINTER_DOWN) touch(MotionEvent.ACTION_CANCEL, 0, 0);
             return true;
         });
-        setContentView(view);
+        // Target SDK 35 enforces edge-to-edge. Keep the native render surface
+        // clear of display cutouts and system bars on every supported version.
+        getWindow().setDecorFitsSystemWindows(false);
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.setOnApplyWindowInsetsListener((container, insets) -> {
+            android.graphics.Insets safe = insets.getInsets(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            container.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return insets;
+        });
+        frame.addView(view);
+        setContentView(frame);
     }
 
     public View gpuiA11yHost() { return view; }

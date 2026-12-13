@@ -13,7 +13,6 @@ struct NativeReading {
     memory_total: i64,
     disk_available: i64,
     disk_total: i64,
-    uptime: u64,
     offset: i32,
     battery: i32,
     charging: u8,
@@ -33,7 +32,7 @@ pub(crate) fn reading() -> Reading {
         charging: native.charging != 0,
         memory: (native.memory_available, native.memory_total),
         disk: (native.disk_available, native.disk_total),
-        uptime: native.uptime,
+        uptime: None,
         offset: native.offset,
     }
 }

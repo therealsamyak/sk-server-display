@@ -1,7 +1,7 @@
 # Server Status Display for iOS
 
-The iOS app shares the mobile GPUI dashboard. It reads battery, memory, storage
-and uptime from iOS. It stores portraits and preferences in Documents. iOS may
+The iOS app shares the mobile GPUI dashboard. It reads battery, memory and storage
+from iOS. It stores portraits and preferences in Documents. iOS may
 include these in device backups according to your backup settings.
 Battery status may be unavailable in Simulator.
 
@@ -48,7 +48,7 @@ xcrun devicectl device install app --device DEVICE_ID "$app"
 
 Touch and hold the Home Screen, choose **Add Widget**, and search for
 **Server Status Display**. Add the small **Device Status** widget to see local
-battery, memory, storage, and uptime. Each timeline asks WidgetKit for a new
+battery, memory and storage. Each timeline asks WidgetKit for a new
 sample after 30 minutes. iOS decides when to refresh. **Sample age** shows how
 long ago the displayed readings were taken. A dash marks an unavailable reading.
 

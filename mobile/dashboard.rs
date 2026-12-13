@@ -193,12 +193,14 @@ impl Dashboard {
             )
             .child(meter("Memory", data.memory, ACCENT))
             .child(meter("Storage", data.disk, 0xc5b3ff))
-            .child(
-                row()
-                    .text_color(rgb(MUTED))
-                    .child("Uptime")
-                    .child(format_status_uptime(data.uptime)),
-            )
+            .when_some(data.uptime, |card, seconds| {
+                card.child(
+                    row()
+                        .text_color(rgb(MUTED))
+                        .child("Uptime")
+                        .child(format_status_uptime(seconds)),
+                )
+            })
     }
 }
 

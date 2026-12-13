@@ -57,12 +57,10 @@ private struct StatusWidgetView: View {
                 metric("Battery", reading.battery >= 0 ? "\(reading.battery)%" : "–")
                 metric("Memory", usedPercent(available: reading.memory_available, total: reading.memory_total))
                 metric("Storage", usedPercent(available: reading.disk_available, total: reading.disk_total))
-                metric("Uptime", uptime(reading.uptime))
             } else {
                 metric("Battery", "–")
                 metric("Memory", "–")
                 metric("Storage", "–")
-                metric("Uptime", "–")
             }
 
             Spacer(minLength: 0)
@@ -94,16 +92,6 @@ private struct StatusWidgetView: View {
         return "\(Int((100 * Double(used) / Double(total)).rounded()))%"
     }
 
-    private func uptime(_ seconds: UInt64) -> String {
-        let hours = seconds / 3_600
-        if hours >= 24 {
-            return "\(hours / 24)d \(hours % 24)h"
-        }
-        if hours > 0 {
-            return "\(hours)h \(seconds / 60 % 60)m"
-        }
-        return "\(seconds / 60)m"
-    }
 }
 
 @main
@@ -113,7 +101,7 @@ struct StatusDisplayWidget: Widget {
             StatusWidgetView(entry: entry)
         }
         .configurationDisplayName("Device Status")
-        .description("Shows this device’s battery, memory, storage, and uptime.")
+        .description("Shows this device’s battery, memory, and storage.")
         .supportedFamilies([.systemSmall])
     }
 }
