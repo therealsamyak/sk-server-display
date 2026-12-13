@@ -2,7 +2,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
-use time::{Date, Duration, OffsetDateTime};
+use time::{Date, OffsetDateTime};
 
 use super::local_date;
 
@@ -144,6 +144,7 @@ impl Parser {
                 Ok(None)
             }
             Some("turn_context") => {
+                self.fork_anchor = None;
                 self.ledger_active = false;
                 Ok(None)
             }
@@ -200,12 +201,9 @@ impl Parser {
     }
 
     fn is_fork_copy(&mut self, timestamp: OffsetDateTime) -> bool {
-        // Codex restamps copied parent events together at the beginning of a fork.
-        if self
-            .fork_anchor
-            .is_some_and(|anchor| timestamp - anchor < Duration::SECOND)
-        {
-            self.fork_anchor = Some(timestamp);
+        // Legacy copies share the fork timestamp or retain an earlier parent time.
+        // A later snapshot belongs to the child, even within the same second.
+        if self.fork_anchor.is_some_and(|anchor| timestamp <= anchor) {
             return true;
         }
         self.fork_anchor = None;

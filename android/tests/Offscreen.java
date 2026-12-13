@@ -72,7 +72,11 @@ public final class Offscreen extends Instrumentation {
         boolean header = frame.getPixel(20, 90) == 0xff0d1828;
         boolean cached = false;
         for (int y = HEIGHT - 250; y < HEIGHT; y++) {
-            if (frame.getPixel(220, y) == 0xffc5b3ff) cached = true;
+            // x=500 is inside the 68% cache fill but beyond the 62% storage fill.
+            if (frame.getPixel(220, y) == 0xffc5b3ff && frame.getPixel(500, y) == 0xffc5b3ff) {
+                cached = true;
+                break;
+            }
         }
         if (header != visible || (visible && cached != scrolled))
             throw new IllegalStateException("Unexpected board or scroll position");

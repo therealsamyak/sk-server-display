@@ -255,3 +255,37 @@ fn archiving_preserves_usage_and_fast_forks_keep_child_requests() {
     assert_eq!((summary.today, summary.week), (115, 115));
     assert_eq!(summary.start, date!(2026 - 01 - 01));
 }
+
+#[test]
+fn legacy_fork_counts_rapid_child_snapshots_after_copied_history() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let anchor = OffsetDateTime::parse(&at(today, 1), &Rfc3339).unwrap();
+    let snapshot = |milliseconds, multiplier| {
+        let mut record = codex(today, 1, multiplier);
+        record["timestamp"] = json!(
+            (anchor + Duration::milliseconds(milliseconds))
+                .format(&Rfc3339)
+                .unwrap()
+        );
+        record
+    };
+    let meta = json!({"type":"session_meta","timestamp":at(today, 1),"payload":{"id":"child","forked_from_id":"parent"}});
+    transcript(
+        temp.path(),
+        "sessions/legacy.jsonl",
+        &[
+            meta,
+            snapshot(-100, 1),
+            snapshot(0, 2),
+            snapshot(10, 3),
+            snapshot(50, 4),
+        ],
+    );
+    let summary = UsageReader::default().read_roots(
+        Some(temp.path()),
+        Some(&temp.path().join("missing")),
+        today,
+    );
+    assert_eq!((summary.today, summary.cached), (230, 60));
+}
