@@ -186,6 +186,13 @@ impl StatusView {
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
+            .child(controls.control_button(
+                "control-agent-usage",
+                "Usage",
+                cx.listener(|view, _, window, cx| {
+                    view.toggle_agent_usage(&super::ToggleAgentUsage, window, cx)
+                }),
+            ))
             .child(self.refresh_controls(controls, cx))
             .child(self.version_control(controls, cx))
             .child(controls.control_button(

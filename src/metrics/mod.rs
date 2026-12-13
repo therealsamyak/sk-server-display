@@ -1,3 +1,4 @@
+pub(crate) mod agent_usage;
 mod collectors;
 mod status_board;
 mod status_collector;
