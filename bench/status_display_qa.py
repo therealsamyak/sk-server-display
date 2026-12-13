@@ -205,10 +205,10 @@ def check_gallery_search(
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
         words = wait_for_qa_frame(session, frames / "gallery-toolbar.png", "settings")
         click_qa_word(helper, session, words, "Settings")
-        words = wait_for_qa_frame(
+        wait_for_qa_frame(
             session, frames / "gallery.png", "search", "kokomi", "nilou", region=GALLERY_REGION,
         )
-        click_qa_word(helper, session, words, "Search")
+        send_qa_input(helper, session, "find")
         time.sleep(0.35)  # GPUI installs the text input handler on the next frame.
         send_qa_input(helper, session, "type", "kokomi")
         wait_for_qa_frame(

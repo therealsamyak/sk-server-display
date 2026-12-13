@@ -13,9 +13,10 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
-    KeyDownEvent, ObjectFit, Pixels, Render, RenderImage, Role, ScrollHandle, SharedString,
-    Stateful, StyledImage as _, Subscription, Window, div, img, prelude::*, px, rgb, rgba,
+    AppContext as _, BoxShadow, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    FontWeight, KeyDownEvent, ObjectFit, Pixels, Render, RenderImage, Role, ScrollHandle,
+    SharedString, Stateful, StyledImage as _, Subscription, Window, div, img, prelude::*, px, rgb,
+    rgba,
 };
 
 use crate::{
@@ -123,6 +124,7 @@ pub struct StatusPicker {
     app_icon_hidden: bool,
     list_scroll: ScrollHandle,
     search: Entity<PickerInput>,
+    search_query: String,
     _search_changes: Subscription,
     gallery_scroll: ScrollHandle,
     gallery_press: Option<(Pixels, Pixels)>,
@@ -161,12 +163,17 @@ impl StatusPicker {
         let search = cx.new(|cx| {
             PickerInput::new_picker_input("Search wallpapers", "Search wallpapers…", false, cx)
         });
-        let search_changes = cx.observe(&search, |picker, _, cx| {
-            picker.gallery_scroll.set_offset(Default::default());
+        let search_changes = cx.observe(&search, |picker, input, cx| {
+            let query = input.read(cx).picker_input_text().trim().to_lowercase();
+            if picker.search_query != query {
+                picker.search_query = query;
+                picker.gallery_scroll.set_offset(Default::default());
+            }
             cx.notify();
         });
         let mut picker = Self {
             search,
+            search_query: String::new(),
             _search_changes: search_changes,
             active,
             presets,
@@ -670,6 +677,11 @@ fn button(
                 .tab_stop(true)
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(hover)))
-                .focus_visible(|style| style.border_color(rgb(PICKER_FOCUS)))
+                .focus_visible(|style| {
+                    style.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), rgb(PICKER_TEXT).into())
+                            .spread_radius(px(2.)),
+                    ])
+                })
         })
 }
