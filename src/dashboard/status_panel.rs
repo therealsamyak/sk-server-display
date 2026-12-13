@@ -16,7 +16,7 @@ use crate::dashboard::status_elements::{
 use crate::{
     dashboard::status_format::{
         format_status_bytes, format_status_uptime, format_status_usage, status_percent_text,
-        status_rate_text,
+        status_rate_text, usage_fraction,
     },
     dashboard::status_graph::{cpu_graph, network_graph},
     dashboard::status_redraw::StatusRedrawTimer,
@@ -806,9 +806,7 @@ fn host_body(
                     ("Disk", host.disk_used_bytes.zip(host.disk_total_bytes)),
                 ]
                 .map(|(label, usage)| {
-                    let fraction = usage
-                        .filter(|(_, total)| *total > 0)
-                        .map(|(used, total)| used as f32 / total as f32);
+                    let fraction = usage.and_then(|(used, total)| usage_fraction(used, total));
                     let text = usage.map_or_else(
                         || "—".into(),
                         |(used, total)| format_status_usage(used, total),

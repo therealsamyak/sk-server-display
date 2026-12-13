@@ -72,20 +72,10 @@ impl StatusPlaylist {
     ) -> Option<WallpaperId> {
         let index =
             current.and_then(|current| self.styles.iter().position(|&style| style == current));
-        let pivot = match (index, forward) {
-            (Some(index), true) => index + 1,
-            (Some(index), false) => index,
-            (None, true) => 0,
-            (None, false) => self.styles.len(),
-        };
-        let (before, after) = self.styles.split_at(pivot);
-        let mut slides = after.iter().chain(before).copied();
-        let available = |style: &WallpaperId| available(*style);
-        if forward {
-            slides.find(available)
-        } else {
-            slides.rfind(available)
-        }
+        super::slide_order::adjacent_slide(self.styles.len(), index, forward, |i| {
+            available(self.styles[i])
+        })
+        .map(|i| self.styles[i])
     }
 }
 

@@ -1,0 +1,130 @@
+use crate::{Reading, dashboard};
+use gpui_mobile::android::{host, jni as platform};
+use jni::{
+    EnvUnowned,
+    objects::{JClass, JObject, JString},
+    sys::jboolean,
+};
+use std::sync::{LazyLock, Mutex};
+
+static READING: LazyLock<Mutex<Reading>> = LazyLock::new(|| Mutex::new(Reading::default()));
+pub(crate) fn reading() -> Reading {
+    *READING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// android-activity links this symbol through gpui-mobile. The Java host uses
+// the persistent host renderer instead of starting a NativeActivity thread.
+#[unsafe(no_mangle)]
+fn android_main(_: android_activity::AndroidApp) {}
+
+pub(crate) static GALLERY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_start(
+    mut env: EnvUnowned,
+    activity: JObject,
+    directory: JString,
+) {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Warn)
+                .with_tag("StatusDisplay"),
+        );
+        platform::install_panic_hook();
+        if platform::set_host_activity(env, &activity).is_err() {
+            return env.throw_new(
+                jni::jni_str!("java/lang/IllegalStateException"),
+                jni::jni_str!("GPUI activity unavailable"),
+            );
+        }
+        let files = directory.try_to_string(env)?;
+        host::start(move |cx| dashboard::launch(cx, files.into()));
+        Ok(())
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_surface(
+    env: EnvUnowned,
+    _: JClass,
+    surface: JObject,
+    density: f32,
+) {
+    if surface.is_null() {
+        host::surface_destroyed();
+    } else {
+        // SAFETY: the SurfaceHolder callback supplies a live Surface on this JNI thread.
+        if let Some(window) = unsafe {
+            ndk::native_window::NativeWindow::from_surface(
+                env.as_raw().cast(),
+                surface.as_raw().cast(),
+            )
+        } {
+            host::surface_created(window, density);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_active(
+    _: EnvUnowned,
+    _: JClass,
+    active: jboolean,
+) {
+    if active {
+        host::resumed()
+    } else {
+        host::paused()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_touch(
+    _: EnvUnowned,
+    _: JClass,
+    action: i32,
+    x: f32,
+    y: f32,
+) {
+    host::motion_event(action as u32, 0, &[host::Pointer { id: 0, x, y }]);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_back(
+    _: EnvUnowned,
+    _: JClass,
+) -> jboolean {
+    if !GALLERY.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    host::key(4, 0, 0);
+    host::key(4, 1, 0);
+    true
+}
+
+// SAFETY: the only export with this name matches the static Java method in StatusActivity.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_metrics(
+    _: EnvUnowned,
+    _: JClass,
+    battery: i32,
+    charging: jboolean,
+    available: i64,
+    total: i64,
+    free: i64,
+    capacity: i64,
+    uptime: i64,
+    offset: i32,
+) {
+    *READING.lock().unwrap_or_else(|e| e.into_inner()) = Reading {
+        battery,
+        charging,
+        memory: (available, total),
+        disk: (free, capacity),
+        uptime: uptime.max(0) as u64,
+        offset,
+    };
+}

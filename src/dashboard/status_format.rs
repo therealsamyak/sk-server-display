@@ -30,6 +30,11 @@ pub fn format_status_bytes(bytes: u64) -> String {
     }
 }
 
+/// Fraction for a usage meter. Zero capacity means no reading.
+pub(super) fn usage_fraction(used: u64, total: u64) -> Option<f32> {
+    (total != 0).then(|| used.min(total) as f32 / total as f32)
+}
+
 /// Formats a used and total byte pair, such as `11.2 / 32.0 GiB`.
 pub fn format_status_usage(used: u64, total: u64) -> String {
     let (unit, divisor) = byte_unit(total);
