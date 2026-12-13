@@ -436,7 +436,22 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
             distinct,
         ],
     );
-    let summary = UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+    let mut reader = UsageReader::default();
+    let mut summary = reader.read_roots(Some(root), Some(&root.join("missing")), today);
     assert_eq!((summary.today, summary.week), (170, 170));
     assert!(!summary.incomplete);
+
+    // Simulate removal after the scan cached the header and stat result.
+    let archive = root.join("archived_sessions/complete.jsonl");
+    let metadata = fs::metadata(&archive).unwrap();
+    let modified = metadata.modified().unwrap();
+    assert!(reader.headers[&archive].1.is_some());
+    fs::remove_file(&archive).unwrap();
+    reader.files.remove(&(Provider::Codex, archive.clone()));
+    reader.load_parents(
+        vec![(archive, metadata, modified)],
+        HashMap::new(),
+        &mut summary,
+    );
+    assert!(summary.incomplete);
 }

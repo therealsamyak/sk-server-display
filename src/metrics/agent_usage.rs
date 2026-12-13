@@ -133,11 +133,14 @@ impl UsageReader {
             if needed.is_empty() {
                 break;
             }
-            let id = old_headers
+            let Ok(id) = old_headers
                 .get(&path)
                 .filter(|(stamp, _)| *stamp == time)
-                .map(|(_, id)| *id)
-                .unwrap_or_else(|| codex_header(&path));
+                .map_or_else(|| codex_header(&path), |(_, id)| Ok(*id))
+            else {
+                summary.incomplete = true;
+                continue;
+            };
             self.headers.insert(path.clone(), (time, id));
             if !id.is_some_and(|id| needed.contains(&id)) {
                 continue;
@@ -151,6 +154,8 @@ impl UsageReader {
                 summary.incomplete |= file.incomplete;
                 file.events.retain(|event| event.day >= start);
                 self.files.insert(key, file);
+            } else {
+                summary.incomplete = true;
             }
         }
     }
@@ -246,15 +251,16 @@ fn local_date(timestamp: OffsetDateTime) -> Date {
     timestamp.to_offset(offset).date()
 }
 
-fn codex_header(path: &Path) -> Option<u64> {
+fn codex_header(path: &Path) -> io::Result<Option<u64>> {
     let mut line = Vec::new();
-    BufReader::new(File::open(path).ok()?)
+    BufReader::new(File::open(path)?)
         .take(MAX_LINE_BYTES)
-        .read_until(b'\n', &mut line)
-        .ok()?;
+        .read_until(b'\n', &mut line)?;
     let mut parser = Parser::default();
-    parser.parse(Provider::Codex, &line).ok()?;
-    parser.session
+    parser
+        .parse(Provider::Codex, &line)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(parser.session)
 }
 
 fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> bool {
