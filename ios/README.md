@@ -44,13 +44,26 @@ codesign --verify --deep --strict "$app"
 xcrun devicectl device install app --device DEVICE_ID "$app"
 ```
 
-## Home Screen widget
+## Home Screen widgets
 
 Touch and hold the Home Screen, choose **Add Widget**, and search for
 **Server Status Display**. Add the small **Device Status** widget to see local
 battery, memory and storage. Each timeline asks WidgetKit for a new
 sample after 30 minutes. iOS decides when to refresh. **Sample age** shows how
 long ago the displayed readings were taken. A dash marks an unavailable reading.
+
+The widget picker also offers five medium widgets. Each has a **Demo** label.
+
+- **Infrastructure Overview** shows host, container, service and agent totals.
+- **Containers** shows running, restarting and stopped containers and CPU load.
+- **Coding Agent Usage** shows daily and weekly token totals, daily usage by agent
+  and the cached share.
+- **Service Health** shows public endpoints, internal services and backup health.
+- **Fleet & Disks** shows storage, CPU, memory and disk health.
+
+Demo widgets use fixed sample data bundled with the extension. They work offline
+and require no accounts or configuration. Building the WidgetKit extension and
+checking the widget picker requires macOS, Xcode and the iOS SDK.
 
 ## Wallpapers
 

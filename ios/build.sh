@@ -79,7 +79,8 @@ cp widget/Info.plist PrivacyInfo.xcprivacy "$widget/"
     "$widget/Info.plist"
 xcrun --sdk "$sdk" swiftc -target "$clang_target" -sdk "$sdk_root" -parse-as-library \
     -application-extension -module-name StatusDisplayWidget -O \
-    -import-objc-header StatusMetrics.h widget/StatusDisplayWidget.swift "$work/StatusMetrics.o" \
+    -import-objc-header StatusMetrics.h widget/StatusDisplayWidget.swift \
+    widget/InfrastructureWidgets.swift "$work/StatusMetrics.o" \
     -framework UIKit -framework Foundation -o "$widget/StatusDisplayWidget"
 
 if [[ "$sdk" = iphonesimulator ]]; then

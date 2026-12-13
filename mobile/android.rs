@@ -17,7 +17,7 @@ pub(crate) fn reading() -> Reading {
 #[unsafe(no_mangle)]
 fn android_main(_: android_activity::AndroidApp) {}
 
-pub(crate) static GALLERY: std::sync::atomic::AtomicBool =
+pub(crate) static CAN_GO_BACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
@@ -97,7 +97,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
     _: EnvUnowned,
     _: JClass,
 ) -> jboolean {
-    if !GALLERY.load(std::sync::atomic::Ordering::Relaxed) {
+    if !CAN_GO_BACK.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     host::key(4, 0, 0);
