@@ -15,6 +15,8 @@ mod tests;
 
 use records::{Event, Key, Parser, Provider};
 
+type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
+
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const GUARD_BYTES: usize = 256;
 
@@ -119,18 +121,13 @@ impl UsageReader {
     ) {
         let start = summary.start;
         // Old rollouts can be replayed into a new fork. Read only the header
-        // of older files until we have located the requested parent histories.
-        let mut needed: HashSet<_> = self
+        // of older files and compare all copies of the requested parents.
+        let needed: HashSet<_> = self
             .files
             .values()
             .filter(|file| !file.parser.snapshots.is_empty() || file.tail.is_some())
             .filter_map(|file| file.parser.parent)
             .collect();
-        for file in self.files.values() {
-            if let Some(id) = file.parser.session {
-                needed.remove(&id);
-            }
-        }
         let old_headers = std::mem::take(&mut self.headers);
         for (path, metadata, time) in older {
             if needed.is_empty() {
@@ -151,9 +148,6 @@ impl UsageReader {
                 .refresh(&key.1, key.0, &metadata, Some(time), start)
                 .is_ok()
             {
-                if let Some(id) = file.parser.session {
-                    needed.remove(&id);
-                }
                 summary.incomplete |= file.incomplete;
                 file.events.retain(|event| event.day >= start);
                 self.files.insert(key, file);
@@ -162,53 +156,49 @@ impl UsageReader {
     }
 
     fn aggregate(&self, summary: &mut UsageSummary) {
-        let mut histories: HashMap<u64, Cow<'_, [(OffsetDateTime, u64)]>> = HashMap::new();
+        let mut histories: HashMap<u64, Vec<History<'_>>> = HashMap::new();
         for transcript in self.files.values() {
             if let Some(id) = transcript.parser.session {
-                let history = transcript.history();
-                let longest = histories.entry(id).or_default();
-                if history.len() > longest.len() {
-                    *longest = history;
-                }
+                histories.entry(id).or_default().push(transcript.history());
             }
         }
         let mut unique = HashMap::<Key, Event>::new();
         for ((provider, _), transcript) in &self.files {
             let parser = &transcript.parser;
             let parent = parser.parent.and_then(|id| histories.get(&id));
-            let eligible = parent.map(|history| {
-                let end = parser.fork_anchor.map_or(history.len(), |fork| {
-                    history
-                        .iter()
-                        .position(|(time, _)| *time > fork)
-                        .unwrap_or(history.len())
-                });
-                &history[..end]
-            });
-            let shared = eligible.map_or(0, |history| {
-                parser
-                    .snapshots
+            // Compare each copy independently. A longer history may have
+            // diverged sooner or contain events recorded after this fork.
+            let shared = parent.map_or(0, |copies| {
+                let child = transcript.history();
+                copies
                     .iter()
-                    .zip(history.iter())
-                    .take_while(|(child, parent)| child.1 == parent.1)
-                    .count()
+                    .map(|history| {
+                        child
+                            .iter()
+                            .zip(history.iter())
+                            .take_while(|(child, parent)| {
+                                parser.fork_anchor.is_none_or(|fork| parent.0 <= fork)
+                                    && child.1 == parent.1
+                            })
+                            .count()
+                    })
+                    .max()
+                    .unwrap_or(0)
             });
             for event in transcript.events.iter().chain(transcript.tail.iter()) {
                 if let Some(key) = event.key {
-                    if let Key::CodexSnapshot(_, _, index, fingerprint) = key
+                    if let Key::CodexSnapshot(_, timestamp, index, _) = key
                         && parser.parent.is_some()
                     {
-                        // An unterminated final line is parsed provisionally, so
-                        // its fingerprint may not yet be in the saved sequence.
-                        if index <= shared
-                            && eligible
-                                .and_then(|history| history.get(index))
-                                .map(|entry| entry.1)
-                                == Some(fingerprint)
-                        {
+                        if index < shared {
                             continue;
                         }
-                        summary.incomplete |= parent.is_none();
+                        if parent.is_none() {
+                            summary.incomplete = true;
+                            if parser.fork_anchor.is_some_and(|anchor| timestamp <= anchor) {
+                                continue;
+                            }
+                        }
                     }
                     unique
                         .entry(key)
@@ -315,7 +305,7 @@ struct Transcript {
 }
 
 impl Transcript {
-    fn history(&self) -> Cow<'_, [(OffsetDateTime, u64)]> {
+    fn history(&self) -> History<'_> {
         let mut history = Cow::Borrowed(&self.parser.snapshots[..]);
         if let Some(Key::CodexSnapshot(_, time, _, fingerprint)) =
             self.tail.and_then(|event| event.key)

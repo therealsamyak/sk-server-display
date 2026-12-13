@@ -203,7 +203,7 @@ impl Parser {
         let fingerprint = hash((tokens, cumulative));
         let index = self.snapshots.len();
         self.snapshots.push((timestamp, fingerprint));
-        if self.ledger_active || self.fork_anchor.is_some_and(|anchor| timestamp <= anchor) {
+        if self.ledger_active {
             return Ok(None);
         }
         let key = self
