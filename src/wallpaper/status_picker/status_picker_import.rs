@@ -289,14 +289,16 @@ impl StatusPicker {
                                         |form| &mut form.appearance,
                                         cx,
                                     ))),
-                            )
-                            .child(
-                                div().flex().justify_end().child(
-                                    button("preview-import", "Preview wallpaper", ButtonTone::Primary)
-                                        .on_click(cx.listener(|picker, _, _, cx| picker.preview_import(cx))),
-                                ),
                             ),
                     ),
+            )
+            // Keep the action visible when tabbing through a short window.
+            .child(
+                div().flex_none().border_t_1().border_color(rgb(PICKER_BORDER)).px_5().py_3()
+                    .child(div().flex().w_full().max_w(px(680.)).mx_auto().justify_end().child(
+                        button("preview-import", "Preview wallpaper", ButtonTone::Primary)
+                            .on_click(cx.listener(|picker, _, _, cx| picker.preview_import(cx))),
+                    )),
             )
     }
 }
