@@ -22,3 +22,8 @@ use android::reading;
 mod ios;
 #[cfg(target_os = "ios")]
 use ios::reading;
+
+// Exercise the same file-backed preferences on hosts without a mobile SDK.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[path = "dashboard/wallpapers.rs"]
+mod wallpapers;
