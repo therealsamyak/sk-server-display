@@ -41,7 +41,7 @@ mod internal {
         control::{Control, Flags, Type, Value},
         frameinterval::FrameIntervalEnum,
         framesize::FrameSizeEnum,
-        io::traits::{CaptureStream, Stream},
+        io::traits::CaptureStream, // Server Status Display patch: remove unused Stream import.
         prelude::MmapStream,
         video::{capture::Parameters, Capture},
         Device, Format, FourCC,
