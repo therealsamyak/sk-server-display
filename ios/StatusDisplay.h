@@ -1,21 +1,8 @@
 #pragma once
 
 #include <stdbool.h>
-#include <stdint.h>
-
-typedef struct {
-    int64_t memory_available;
-    int64_t memory_total;
-    int64_t disk_available;
-    int64_t disk_total;
-    uint64_t uptime;
-    int32_t offset;
-    int32_t battery;
-    uint8_t charging;
-} StatusReading;
 
 void status_display_launch(const char *documents);
-void status_display_read_metrics(StatusReading *reading);
 
 // GPUI iOS host functions at the revision pinned in Cargo.toml.
 void *gpui_ios_get_window(void);

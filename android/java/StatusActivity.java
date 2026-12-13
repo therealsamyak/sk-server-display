@@ -1,6 +1,5 @@
 package io.github.therealsamyak.serverstatusdisplay;
 
-import android.app.ActivityManager;
 import android.os.*;
 import java.util.TimeZone;
 import android.view.*;
@@ -47,13 +46,9 @@ public final class StatusActivity extends android.app.Activity implements Surfac
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private void sample() {
-        ActivityManager.MemoryInfo ram = new ActivityManager.MemoryInfo();
-        getSystemService(ActivityManager.class).getMemoryInfo(ram);
-        BatteryManager battery = getSystemService(BatteryManager.class);
-        StatFs disk = new StatFs(getFilesDir().getPath());
-        metrics(battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
-            battery.isCharging(), ram.availMem, ram.totalMem, disk.getAvailableBytes(),
-            disk.getTotalBytes(), SystemClock.elapsedRealtime() / 1000,
+        PhoneMetrics data = new PhoneMetrics(this);
+        metrics(data.battery, data.charging, data.ram.availMem, data.ram.totalMem,
+            data.disk.getAvailableBytes(), data.disk.getTotalBytes(), SystemClock.elapsedRealtime() / 1000,
             TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000);
     }
 

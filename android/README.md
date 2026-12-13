@@ -1,8 +1,16 @@
 # Android 0.3.0 test build
 
-This standalone ARM64 app uses the [shared GPUI dashboard](../mobile/dashboard.rs).
+This standalone ARM64 app requires Android 11 (API 30) or later and uses the [shared GPUI dashboard](../mobile/dashboard.rs).
 It reads phone battery, RAM, storage and uptime locally. It requests no Android
 permissions. It has no remote feed, camera sleep, or automatic updater.
+
+## Home screen
+
+Add Server Status Display from the launcher's widget picker. Android updates
+the clock directly. Battery, RAM and storage are snapshots. The widget requests
+a refresh every 30 minutes and shows the sample time because Android can defer
+updates. Tap the timestamp to refresh or the rest of the card to open the app.
+The widget never displays personal wallpapers.
 
 ## Build
 
@@ -42,9 +50,9 @@ done
 adb -s "$ANDROID_SERIAL" shell am instrument -w "$pkg/$pkg.Offscreen"
 ```
 
-The test uses an app-owned 810×1755 virtual display and sends touch events inside
-GPUI. It never targets the primary display. Look for INSTRUMENTATION_CODE: -1.
-The dashboard, gallery, selection, rotation, back and next PNGs are private test
+The test uses an app-owned 810×1755 virtual display and dispatches touch events to
+the test Activity. It never targets the primary display. Look for INSTRUMENTATION_CODE: -1.
+The dashboard, gallery, selection, rotation, back, next, widget and relaunch PNGs are private test
 artifacts in the app cache. Retrieve them with, for example,
 `adb -s "$ANDROID_SERIAL" exec-out run-as "$pkg" cat cache/gallery.png > local/gallery.png`.
 Reinstall the normal build afterwards to remove instrumentation and debugging.

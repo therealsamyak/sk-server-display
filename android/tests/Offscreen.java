@@ -4,6 +4,10 @@ import android.app.*;
 import android.content.Intent;
 import android.hardware.display.*;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.graphics.PixelFormat;
 import android.media.Image;
 import android.media.ImageReader;
@@ -67,6 +71,28 @@ public final class Offscreen extends Instrumentation {
         }
     }
 
+    private void checkWidget() throws Exception {
+        Bitmap image = Bitmap.createBitmap(720, 270, Bitmap.Config.ARGB_8888);
+        runOnMainSync(() -> {
+            View card = StatusWidget.snapshot(activity).apply(activity, new FrameLayout(activity));
+            activity.addContentView(card, new FrameLayout.LayoutParams(image.getWidth(), image.getHeight()));
+            card.measure(View.MeasureSpec.makeMeasureSpec(image.getWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(image.getHeight(), View.MeasureSpec.EXACTLY));
+            card.layout(0, 0, image.getWidth(), image.getHeight());
+            TextView usage = card.findViewById(R.id.usage);
+            if (!usage.getText().toString().contains("Storage") || !card.findViewById(R.id.refresh).isClickable())
+                throw new IllegalStateException("Missing widget data or refresh action");
+            TextView clock = card.findViewById(R.id.clock);
+            clock.onVisibilityAggregated(true);
+            if (clock.getText().length() == 0) throw new IllegalStateException("Missing clock");
+            card.draw(new Canvas(image));
+            ((android.view.ViewGroup) card.getParent()).removeView(card);
+        });
+        try (FileOutputStream out = new FileOutputStream(new File(getTargetContext().getCacheDir(), "widget.png"))) {
+            image.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+    }
+
     private void launch() throws Exception {
         if (display == null || !display.getDisplay().isValid())
             throw new IllegalStateException("Virtual display unavailable");
@@ -110,6 +136,7 @@ public final class Offscreen extends Instrumentation {
             });
             launch();
             capture("dashboard");
+            checkWidget();
             tap(155, 1650);
             capture("gallery");
             tap(145, 1300);
