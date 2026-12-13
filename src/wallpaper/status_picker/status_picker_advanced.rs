@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::{
-    ButtonTone, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE,
+    ButtonTone, PICKER_BG, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE,
     PICKER_TEXT, StatusPicker, StatusPickerEvent, button, picker_column, read_numeric_input,
     selected_tone, wrapping_picker_row, write_numeric_inputs,
 };
@@ -30,15 +30,16 @@ pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
 const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
 /// Upstream license of the bundled YOLOX-Nano model, pinned to the copied commit.
 const YOLOX_LICENSE_URL: &str = "https://github.com/Megvii-BaseDetection/YOLOX/blob/6ddff4824372906469a7fae2dc3206c7aa4bbaee/LICENSE";
-/// Width of the settings column, so the switch stays near its label.
-const SLEEP_SETTINGS_WIDTH: f32 = 640.;
+const SETTINGS_CARD_PADDING: f32 = 16.;
+/// Limit line length and keep switches near their labels.
+const SETTINGS_CARD_WIDTH: f32 = 640. + 2. * (SETTINGS_CARD_PADDING + 1.);
+/// Fits both timeout inputs and Save side by side before the columns stack.
+const SLEEP_CONTROLS_WIDTH: f32 = 320.;
+const CAMERA_CHECK_WIDTH: f32 = 256.;
 const SWITCH_WIDTH: f32 = 44.;
 const SWITCH_HEIGHT: f32 = 24.;
-/// Size of the camera preview box: 4:3, like most camera frames.
-const CAMERA_PREVIEW_WIDTH: f32 = 240.;
-const CAMERA_PREVIEW_HEIGHT: f32 = 180.;
-/// Height of the camera status line, so its text never moves the fields below.
-const CAMERA_STATUS_HEIGHT: f32 = 24.;
+/// Reserve two lines for the changing camera status.
+const CAMERA_STATUS_HEIGHT: f32 = 40.;
 const SWITCH_KNOB: f32 = 18.;
 
 /// Splits a sleep time into minutes and seconds for the fields.
@@ -158,6 +159,7 @@ impl StatusPicker {
         div()
             .flex()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(self.advanced_page_content(cx))
     }
@@ -166,14 +168,16 @@ impl StatusPicker {
         div()
             .id("advanced-page")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .p_5()
+            .p_4()
             .child(
                 picker_column()
-                    .gap_6()
+                    .gap_4()
                     .w_full()
-                    .max_w(px(SLEEP_SETTINGS_WIDTH))
+                    .max_w(px(SETTINGS_CARD_WIDTH))
+                    .mx_auto()
                     .child(self.sleep_section(cx))
                     .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
             )
@@ -187,12 +191,9 @@ impl StatusPicker {
         let notice = presence.presence_notice_text();
         let status = presence.presence_status_text();
         let preview = presence.presence_preview_image();
-        settings_section("Sleep")
+        settings_card("Sleep")
             .child(settings_switch_row(
                 "Use camera detection",
-                Some(
-                    "Use the camera to wake and sleep automatically if people are detected nearby.",
-                ),
                 settings_switch(
                     "camera-detection-switch",
                     "Use camera detection",
@@ -202,13 +203,41 @@ impl StatusPicker {
                     picker.toggle_camera_detection(window, cx);
                 })),
             ))
+            .child(
+                picker_column()
+                    .max_w(px(520.))
+                    .gap_2()
+                    .child(settings_help(
+                        "Wake the display when people are detected nearby. When everyone leaves, the display sleeps after a delay.",
+                    ))
+                    .child(settings_help(
+                        "Detection runs on this device. The app discards camera frames after use.",
+                    )),
+            )
             .when(settings.enabled, |section| {
-                section
-                    .when(!cameras.is_empty(), |section| {
-                        section.child(self.camera_choices(&settings, &cameras, cx))
+                let controls = picker_column()
+                    .w(px(SLEEP_CONTROLS_WIDTH))
+                    .max_w_full()
+                    .min_w_0()
+                    .flex_grow_1()
+                    .gap_4()
+                    .when(!cameras.is_empty(), |controls| {
+                        controls.child(self.camera_choices(&settings, &cameras, cx))
                     })
-                    .child(camera_check(status, preview))
-                    .child(self.sleep_after_fields(cx))
+                    .child(self.sleep_after_fields(cx));
+                section
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .gap_4()
+                            .border_t_1()
+                            .border_color(rgb(PICKER_BORDER))
+                            .pt_4()
+                            .child(controls)
+                            .child(camera_check(status, preview)),
+                    )
                     .children(notice.map(|notice| {
                         div()
                             .id("sleep-notice")
@@ -223,21 +252,16 @@ impl StatusPicker {
     fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
         let AppIconText { title, label } = text;
         let hidden = self.app_icon_hidden;
-        settings_section(title)
-            .border_t_1()
-            .border_color(rgb(PICKER_BORDER))
-            .pt_5()
-            .child(settings_switch_row(
-                label,
-                None,
-                settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
-                    move |picker, _, _, cx| {
-                        picker.app_icon_hidden = !hidden;
-                        cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
-                        cx.notify();
-                    },
-                )),
-            ))
+        settings_card(title).child(settings_switch_row(
+            label,
+            settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
+                move |picker, _, _, cx| {
+                    picker.app_icon_hidden = !hidden;
+                    cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
+                    cx.notify();
+                },
+            )),
+        ))
     }
 
     /// Shows the saved app icon choice after a failed save.
@@ -281,7 +305,7 @@ impl StatusPicker {
                                 label,
                                 selected_tone(selected),
                             )
-                            .max_w(px(SLEEP_SETTINGS_WIDTH))
+                            .max_w_full()
                             .aria_selected(selected)
                             .on_click(cx.listener(
                                 move |picker, _, _, cx| {
@@ -294,11 +318,11 @@ impl StatusPicker {
     }
 
     fn sleep_after_fields(&self, cx: &mut Context<Self>) -> Div {
-        Self::duration_editor(
+        let editor = Self::duration_editor(
             "Sleep after",
             self.presence_timeout.iter().zip(PRESENCE_TIMEOUT_FIELDS),
             (
-                button("save-sleep-time", "Save", ButtonTone::Normal).on_click(cx.listener(
+                button("save-sleep-time", "Save", ButtonTone::Primary).on_click(cx.listener(
                     |picker, _, window, cx| {
                         picker.save_presence_timeout(window, cx);
                     },
@@ -306,40 +330,47 @@ impl StatusPicker {
                 self.presence_validation,
             ),
             cx,
-        )
+        );
+        picker_column().gap_2().child(editor).child(settings_help(
+            "Time without anyone in view before the display sleeps. Choose 10 seconds to 24 hours.",
+        ))
     }
 }
 
-/// Titled group of settings on the Advanced page.
-fn settings_section(title: &'static str) -> Div {
-    picker_column().gap_4().child(
-        div()
-            .text_size(px(18.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
-    )
-}
-
-/// Setting label with its switch on the right and an optional one-line description below.
-fn settings_switch_row(
-    label: &'static str,
-    description: Option<&'static str>,
-    switch: Stateful<Div>,
-) -> Div {
+fn settings_card(title: &'static str) -> Div {
     picker_column()
-        .gap_1()
+        .gap_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(PICKER_BORDER))
+        .bg(rgb(PICKER_SURFACE))
+        .p(px(SETTINGS_CARD_PADDING))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .child(switch),
+                .text_size(px(18.))
+                .line_height(px(24.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
         )
-        .children(
-            description.map(|description| div().text_color(rgb(PICKER_MUTED)).child(description)),
+}
+
+fn settings_switch_row(label: &'static str, switch: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label),
         )
+        .child(switch)
+}
+
+fn settings_help(text: &'static str) -> Div {
+    div().text_sm().text_color(rgb(PICKER_MUTED)).child(text)
 }
 
 /// On/off switch. Add the click handler at the call site.
@@ -357,7 +388,7 @@ fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<
         .rounded_full()
         .border_1()
         .border_color(rgb(if on { PICKER_FOCUS } else { PICKER_BORDER }))
-        .bg(rgb(if on { PICKER_FOCUS } else { PICKER_SURFACE }))
+        .bg(rgb(if on { PICKER_FOCUS } else { PICKER_BG }))
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
@@ -382,8 +413,9 @@ fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<
 fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Div {
     let frame = div()
         .id("camera-preview")
-        .w(px(CAMERA_PREVIEW_WIDTH))
-        .h(px(CAMERA_PREVIEW_HEIGHT))
+        .relative()
+        .w_full()
+        .aspect_ratio(4. / 3.)
         .flex_none()
         .rounded_md()
         .overflow_hidden()
@@ -391,7 +423,13 @@ fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Di
         .border_1()
         .border_color(rgb(PICKER_BORDER));
     let frame = match preview {
-        Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Contain)),
+        Some(image) => frame.child(
+            img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        ),
         None => frame
             .flex()
             .items_center()
@@ -401,18 +439,27 @@ fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Di
             .child("No camera image"),
     };
     picker_column()
+        .w(px(CAMERA_CHECK_WIDTH))
+        .max_w_full()
+        .flex_none()
         .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(PICKER_BORDER))
+        .bg(rgb(PICKER_BG))
+        .p_3()
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Camera check"),
         )
         .child(frame)
-        // The line keeps its height with no status, so the fields below stay in place.
         .child(
             div()
                 .id("camera-status")
                 .min_h(px(CAMERA_STATUS_HEIGHT))
+                .text_sm()
+                .text_color(rgb(PICKER_MUTED))
                 .children(status),
         )
 }

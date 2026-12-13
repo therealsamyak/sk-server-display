@@ -18,6 +18,8 @@ Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at
 preset_wallpapers = "wallpapers"
 ```
 
+In **Settings**, press **Ctrl+F** (**Command+F** on macOS) to search the current gallery by name. Select **Clear** to show all entries again. Search also works when adding wallpapers to a slideshow. Select a thumbnail to preview it or **Favorite** to add it to the Favorites slideshow.
+
 ### `direct_metrics_http`
 
 Connect directly to Glances, Uptime Kuma, and Scrutiny. Default `false`. When enabled, the app skips proxies and requires URLs that work without redirects.

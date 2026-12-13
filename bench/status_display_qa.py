@@ -22,6 +22,7 @@ RELOAD_ERROR = "could not reload configuration"
 # Settings menu content below the tabs. Small button text needs a cropped,
 # enlarged, inverted copy for OCR.
 PICKER_REGION = (345, 106, 1230, 934)
+GALLERY_REGION = (345, 106, 1230, 330)
 
 
 def build_qa_input(output: Path) -> None:
@@ -71,7 +72,7 @@ def read_qa_frame(
         )
     try:
         words = subprocess.check_output(
-            ["tesseract", str(source), "stdout", "--psm", "11", "tsv"],
+            ["tesseract", str(source), "stdout", "--psm", "6" if region == PICKER_REGION else "11", "tsv"],
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=10,
@@ -188,6 +189,45 @@ def check_unavailable_idle_inhibition(
         running.stop()
 
 
+def check_gallery_search(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    # Even without artwork the preset catalog is searchable. Use a separate profile.
+    folder = home / "server-status-display"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text(
+        'preset_wallpapers = "."\n[[host]]\nname = "Gallery display"\nsource = "local"\n',
+        encoding="utf-8",
+    )
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        wait_for_qa_frame(session, frames / "gallery-startup.png", "gallery display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / "gallery-toolbar.png", "settings")
+        click_qa_word(helper, session, words, "Settings")
+        words = wait_for_qa_frame(
+            session, frames / "gallery.png", "search", "kokomi", "nilou", region=GALLERY_REGION,
+        )
+        click_qa_word(helper, session, words, "Search")
+        time.sleep(0.35)  # GPUI installs the text input handler on the next frame.
+        send_qa_input(helper, session, "type", "kokomi")
+        wait_for_qa_frame(
+            session, frames / "gallery-match.png", "yolanda kokomi", "clear", "1 wallpaper",
+            absent="nilou", region=GALLERY_REGION,
+        )
+        send_qa_input(helper, session, "type", "z")
+        words = wait_for_qa_frame(
+            session, frames / "gallery-empty.png", "no matches", "clear",
+            absent="yolanda", region=GALLERY_REGION,
+        )
+        click_qa_word(helper, session, words, "Clear")
+        wait_for_qa_frame(
+            session, frames / "gallery-reset.png", "kokomi", "nilou", region=GALLERY_REGION,
+        )
+    finally:
+        running.stop()
+
+
 def open_advanced_tab(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
     name: str, env: dict[str, str],
@@ -201,7 +241,7 @@ def open_advanced_tab(
     click_qa_word(helper, session, words, "Advanced")
     words = wait_for_qa_frame(
         session, frames / f"{name}-off.png",
-        "use camera detection", "detected nearby", absent="sleep after",
+        "use camera detection", "detected nearby", absent="sleep after", region=PICKER_REGION,
     )
     # Linux cannot hide its taskbar entry, so the page offers no switch for it.
     text = " ".join(word["text"].lower() for word in words)
@@ -246,6 +286,16 @@ def check_sleep_without_camera(
         running.stop()
 
 
+def click_sleep_time(
+    helper: Path, session: NestedSession, minutes: dict[str, str], increments: int = 1,
+) -> None:
+    left = int(minutes["left"])
+    row = int(minutes["top"]) + int(minutes["height"]) // 2 + 84
+    for _ in range(increments):
+        send_qa_input(helper, session, "click", str(left + 96 - 23), str(row))
+    send_qa_input(helper, session, "click", str(left + 2 * (96 + 8) + 26), str(row))
+
+
 def check_sleep_camera_choice(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
@@ -262,15 +312,10 @@ def check_sleep_camera_choice(
         )
         click_qa_word(helper, session, words, "USB")
         wait_for_qa_state(state, 'camera = "fixture-camera-2"', "The camera choice was not saved")
-        # The plus button ends the 96-pixel Minutes field, level with the Save button.
+        # The stepper and Save share the row below the two 44px text inputs.
+        # Tesseract skips the filled Save button on some desktop themes.
         minutes = next(word for word in words if word["text"] == "Minutes")
-        save = next(word for word in words if word["text"] == "Save")
-        send_qa_input(
-            helper, session, "click",
-            str(int(minutes["left"]) + 96 - 23),
-            str(int(save["top"]) + int(save["height"]) // 2),
-        )
-        click_qa_word(helper, session, words, "Save")
+        click_sleep_time(helper, session, minutes)
         wait_for_qa_state(
             state, "absence_timeout_seconds = 360", "The typed sleep time was not saved",
         )
@@ -301,6 +346,8 @@ def main() -> None:
         build_qa_input(helper)
         session = start_nested_session(f"status-qa-{os.getpid()}", WIDTH, HEIGHT)
         try:
+            check_gallery_search(binary, session, helper, scratch / "gallery", frames)
+            print("PASS: Filter the gallery, show no matches and clear the search.")
             home = scratch / "config"
             check_profile_refresh(binary, session, helper, home, frames)
             print("PASS: Reload a new, missing, and restored default profile.")
