@@ -4,8 +4,9 @@ This is `nokhwa-bindings-linux` 0.1.4 from crates.io (nokhwa commit
 `2ea0883136a9d28361a4a72c0afbeb08b6d130c9`), licensed under Apache-2.0 (see
 `LICENSE`, copied from that commit). The root `Cargo.toml` uses it through `[patch.crates-io]`.
 
-Changes from upstream, all in `src/lib.rs` and marked "Server Status Display patch":
+Changes from upstream
 
+- Replaced direct libc clock reads with safe rustix calls and checked timestamp conversions. The crate forbids unsafe Rust.
 - Removed the unused V4L2 `Stream` import.
 - `open_stream` sets a two-second timeout on each frame wait. Upstream waits
   without a deadline, so a camera that stops sending frames but stays
