@@ -6,9 +6,7 @@ private struct StatusEntry: TimelineEntry {
     let reading: StatusReading?
 
     static func sample() -> StatusEntry {
-        var reading = StatusReading()
-        status_display_read_metrics(&reading)
-        return StatusEntry(date: .now, reading: reading)
+        StatusEntry(date: .now, reading: status_display_read_metrics())
     }
 }
 

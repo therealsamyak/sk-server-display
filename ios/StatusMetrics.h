@@ -12,5 +12,4 @@ typedef struct {
     uint8_t charging;
 } StatusReading;
 
-// Call on the main thread with a valid output pointer.
-void status_display_read_metrics(StatusReading *reading);
+StatusReading status_display_read_metrics(void);

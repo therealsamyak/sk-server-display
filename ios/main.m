@@ -2,11 +2,6 @@
 #import <UIKit/UIKit.h>
 #import "StatusDisplay.h"
 
-static NSURL *documentsDirectory(void) {
-    return [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-                                                inDomains:NSUserDomainMask].firstObject;
-}
-
 @interface StatusDisplayScene : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) CADisplayLink *displayLink;
@@ -32,19 +27,10 @@ static void wakeFrame(void *context) {
 
     self.gpuiWindow = gpui_ios_get_window();
     if (!self.gpuiWindow) {
-        NSURL *documents = documentsDirectory();
-        if (!documents.fileSystemRepresentation) {
+        if (!status_display_launch()) {
             NSLog(@"Could not locate the Server Status Display documents directory");
             return;
         }
-        NSError *error = nil;
-        NSURL *portraits = [documents URLByAppendingPathComponent:@"portraits" isDirectory:YES];
-        if (![NSFileManager.defaultManager createDirectoryAtURL:portraits
-                                    withIntermediateDirectories:YES attributes:nil error:&error]) {
-            NSLog(@"Could not create the portraits directory: %@", error.localizedDescription);
-        }
-
-        status_display_launch(documents.fileSystemRepresentation);
         self.gpuiWindow = gpui_ios_get_window();
     }
 

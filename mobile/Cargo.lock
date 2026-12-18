@@ -3253,6 +3253,7 @@ dependencies = [
  "jni 0.22.4",
  "log",
  "ndk",
+ "objc2-foundation",
  "time",
 ]
 
