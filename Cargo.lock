@@ -3340,8 +3340,8 @@ dependencies = [
 name = "nokhwa-bindings-linux"
 version = "0.1.4"
 dependencies = [
- "libc",
  "nokhwa-core",
+ "rustix 1.1.6",
  "v4l",
 ]
 

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#![forbid(unsafe_code)]
+
 #[cfg(target_os = "linux")]
 mod internal {
     use nokhwa_core::{
@@ -970,32 +972,35 @@ mod internal {
 
     /// Convert a V4L2 CLOCK_MONOTONIC timestamp to a wallclock Duration since UNIX_EPOCH.
     fn monotonic_to_wallclock(ts: v4l::Timestamp) -> Option<std::time::Duration> {
-        let frame_mono = std::time::Duration::from(ts);
+        // Server Status Display patch: check the driver's timeval before conversion.
+        use rustix::time::{clock_gettime, ClockId};
+        use std::time::Duration;
+
+        let micros = u32::try_from(ts.usec).ok()?;
+        if micros >= 1_000_000 {
+            return None;
+        }
+        let frame_mono = Duration::new(u64::try_from(ts.sec).ok()?, micros * 1000);
         if frame_mono.is_zero() {
             return None;
         }
 
-        let mut mono_now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let mut wall_now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: passing valid pointers to kernel clock_gettime
-        unsafe {
-            libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut mono_now);
-            libc::clock_gettime(libc::CLOCK_REALTIME, &mut wall_now);
-        }
-        let mono_now =
-            std::time::Duration::new(mono_now.tv_sec as u64, mono_now.tv_nsec as u32);
-        let wall_now =
-            std::time::Duration::new(wall_now.tv_sec as u64, wall_now.tv_nsec as u32);
+        let mono_now = Duration::try_from(clock_gettime(ClockId::Monotonic)).ok()?;
+        let wall_now = Duration::try_from(clock_gettime(ClockId::Realtime)).ok()?;
 
         // frame_age = how long ago the frame was captured (monotonic delta)
         let frame_age = mono_now.checked_sub(frame_mono)?;
         wall_now.checked_sub(frame_age)
+    }
+
+    #[test]
+    fn camera_timestamps_reject_invalid_driver_values() {
+        for (sec, usec) in [(0, 0), (-1, 0), (1, -1), (1, 1_000_000)] {
+            assert_eq!(monotonic_to_wallclock(v4l::Timestamp::new(sec, usec)), None);
+        }
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        let frame = std::time::Duration::try_from(now).unwrap();
+        assert!(monotonic_to_wallclock(frame.into()).is_some());
     }
 }
 
