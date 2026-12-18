@@ -156,3 +156,9 @@ pub(super) fn mac_battery_label(
         None => Some(AC_ONLY_BATTERY_LABEL.into()),
     }
 }
+
+/// IOKit reports disconnected UPS devices as "Off Line".
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn mac_ups_discharging(state: Option<&str>) -> bool {
+    matches!(state, Some("Battery Power" | "UPS Power"))
+}

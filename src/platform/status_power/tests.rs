@@ -84,3 +84,23 @@ fn mac_ups_discharge_suppresses_ac_labels() {
         Some("42% on battery")
     );
 }
+
+#[test]
+fn offline_ups_does_not_override_ac_power() {
+    use super::battery::{BatteryPowerState::PluggedIn, mac_battery_label, mac_ups_discharging};
+    let laptop = Some((Some(87.0), Some(PluggedIn)));
+    for state in ["Off Line", "AC Power"] {
+        let draining = mac_ups_discharging(Some(state));
+        assert_eq!(
+            mac_battery_label(laptop, draining).as_deref(),
+            Some("87% plugged in")
+        );
+        assert_eq!(
+            mac_battery_label(None, draining).as_deref(),
+            Some("100% plugged in")
+        );
+    }
+    for state in ["Battery Power", "UPS Power"] {
+        assert!(mac_ups_discharging(Some(state)));
+    }
+}
