@@ -83,9 +83,30 @@ pub(super) fn rank_physical_display_candidates<T>(
         .map(|(_, display)| display)
 }
 
+/// Match the pinned GPUI Windows backend's generate_uuid in gpui_windows/src/display.rs.
+/// It hashes all 32 UTF-16 code units, including trailing zeros, in big-endian order.
+#[cfg(any(target_os = "windows", all(test, target_os = "linux")))]
+pub(super) fn windows_display_uuid(name: &[u16; 32]) -> uuid::Uuid {
+    let bytes = name.map(u16::to_be_bytes);
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, bytes.as_flattened())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn windows_display_identity_matches_gpui() {
+        let mut name = [0; 32];
+        for (unit, value) in name.iter_mut().zip(r"\\.\DISPLAY1".encode_utf16()) {
+            *unit = value;
+        }
+        assert_eq!(
+            windows_display_uuid(&name).to_string(),
+            "78692035-3a04-52f3-a2bf-1133155ae828"
+        );
+    }
 
     fn ranked_index(candidates: &[(DisplayOutputKind, bool)]) -> Option<usize> {
         rank_physical_display_candidates(

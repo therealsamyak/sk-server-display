@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.3.0-rc1"
+version = "0.3.0"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -51,9 +51,9 @@ embed-resource = "3.0.12"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
+    "System_Power",
     "Win32_Devices_Display",
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_Power",
     "Win32_System_SystemServices",
@@ -63,6 +63,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 raw-window-handle = "0.6.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Stops a hung display helper together with the processes it started.
+rustix = { version = "1.1", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
@@ -77,9 +81,11 @@ async-io = "2"
 futures-lite = "2"
 wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "unstable"] }
-uuid = { version = "1", features = ["v5"] }
 # The same version and features as nokhwa, to skip video output devices.
 v4l = { version = "0.14", features = ["v4l2-sys"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+uuid = { version = "1", features = ["v5"] }
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.
@@ -88,6 +94,8 @@ async-process = { git = "https://github.com/zed-industries/async-process.git", r
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+# Bounded V4L2 frame waits for camera sleep. See vendor/nokhwa-bindings-linux/PATCHES.md.
+nokhwa-bindings-linux = { path = "vendor/nokhwa-bindings-linux" }
 
 [profile.dev]
 debug = "limited"

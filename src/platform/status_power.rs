@@ -1,10 +1,11 @@
 //! Read local battery status, inhibit idle sleep while requested, and turn
 //! the display off or on for camera presence detection.
 
-use std::time::Duration;
+use gpui::Context;
 
-use gpui::{Context, EventEmitter, Task};
-
+mod battery;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod display_command;
 #[cfg(target_os = "linux")]
 #[path = "status_power/linux.rs"]
 mod platform;
@@ -14,138 +15,27 @@ mod platform;
 #[cfg(target_os = "windows")]
 #[path = "status_power/windows.rs"]
 mod platform;
+#[cfg(test)]
+mod tests;
+
+#[cfg(not(target_os = "windows"))]
+use battery::BatteryPowerState;
+#[cfg(not(target_os = "linux"))]
+use battery::BatteryReader;
+#[cfg(any(target_os = "windows", test))]
+use battery::windows_battery_reading;
+#[cfg(target_os = "linux")]
+use battery::{AC_ONLY_BATTERY_LABEL, format_battery_status};
+pub(crate) use battery::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus};
+#[cfg(target_os = "macos")]
+use battery::{mac_battery_label, mac_ups_discharging};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use display_command::run_display_power_command;
+#[cfg(target_os = "linux")]
+use display_command::run_display_query_command;
 
 const IDLE_INHIBITION_REASON: &str = "Stay awake is enabled in Server Status Display";
 const PRESENCE_INHIBITION_REASON: &str = "Camera sleep is enabled in Server Status Display";
-const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
-
-/// Maintains the battery label for the computer running the dashboard.
-pub(crate) struct LocalBatteryStatus {
-    reading: Option<BatteryReading>,
-    _poll: Task<()>,
-}
-
-/// The compact battery label changed.
-pub(crate) struct BatteryLabelChanged;
-
-impl EventEmitter<BatteryLabelChanged> for LocalBatteryStatus {}
-
-/// Local battery status and optional estimates from the operating system.
-#[derive(PartialEq)]
-pub(crate) struct BatteryReading {
-    pub label: String,
-    pub net_watts: Option<f64>,
-    pub remaining_seconds: Option<u64>,
-    pub on_battery: bool,
-}
-
-impl BatteryReading {
-    fn new(label: String) -> Self {
-        Self {
-            label,
-            net_watts: None,
-            remaining_seconds: None,
-            on_battery: false,
-        }
-    }
-}
-
-impl LocalBatteryStatus {
-    /// Reads local battery status on the background executor.
-    pub(crate) fn new_local_battery_status(cx: &mut Context<Self>) -> Self {
-        let poll = cx.spawn(async |status, cx| {
-            let executor = cx.background_executor().clone();
-            let mut reader = BatteryReader::default();
-            loop {
-                let (next_reader, reading) = executor
-                    .spawn(async move {
-                        let reading = platform::read_battery_status(&mut reader).await;
-                        (reader, reading)
-                    })
-                    .await;
-                reader = next_reader;
-                if status
-                    .update(cx, |status, cx| {
-                        if status.reading != reading {
-                            let old_label = status.battery_label();
-                            let new_label = reading.as_ref().map(|reading| reading.label.as_str());
-                            if old_label != new_label {
-                                cx.emit(BatteryLabelChanged);
-                            }
-                            status.reading = reading;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-                executor.timer(BATTERY_POLL_INTERVAL).await;
-            }
-        });
-        Self {
-            reading: None,
-            _poll: poll,
-        }
-    }
-
-    /// Returns the most recent local battery label.
-    pub(crate) fn battery_label(&self) -> Option<&str> {
-        self.battery_reading().map(|reading| reading.label.as_str())
-    }
-
-    /// Returns the operating system's latest battery telemetry.
-    pub(crate) fn battery_reading(&self) -> Option<&BatteryReading> {
-        self.reading.as_ref()
-    }
-}
-
-#[cfg(target_os = "linux")]
-type BatteryReader = Option<ashpd::zbus::Connection>;
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-struct BatteryReader {}
-
-#[derive(Clone, Copy)]
-enum BatteryPowerState {
-    Charging,
-    PluggedIn,
-    OnBattery,
-}
-
-fn format_battery_status(percent: Option<f64>, state: Option<BatteryPowerState>) -> Option<String> {
-    let percent = percent.filter(|value| (0.0..=100.0).contains(value));
-    let state = state.map(|state| match state {
-        BatteryPowerState::Charging => "charging",
-        BatteryPowerState::PluggedIn => "plugged in",
-        BatteryPowerState::OnBattery => "on battery",
-    });
-    match (percent, state) {
-        (Some(percent), Some(state)) => Some(format!("{percent:.0}% {state}")),
-        (Some(percent), None) => Some(format!("{percent:.0}%")),
-        (None, Some(state)) => Some(state.into()),
-        (None, None) => None,
-    }
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn format_windows_battery(ac_line: u8, flags: u8, percent: u8) -> Option<String> {
-    const CHARGING: u8 = 8;
-    const NO_BATTERY: u8 = 128;
-    const UNKNOWN_FLAGS: u8 = 255;
-    let battery_known = flags != UNKNOWN_FLAGS;
-    if battery_known && flags & NO_BATTERY != 0 {
-        return (ac_line == 1).then(|| AC_ONLY_BATTERY_LABEL.into());
-    }
-    let state = match ac_line {
-        _ if battery_known && flags & CHARGING != 0 => Some(BatteryPowerState::Charging),
-        1 => Some(BatteryPowerState::PluggedIn),
-        0 => Some(BatteryPowerState::OnBattery),
-        _ => None,
-    };
-    format_battery_status(Some(f64::from(percent)), state)
-}
 
 /// State of the operating system's idle inhibition request.
 #[derive(Clone, Copy, Default)]
@@ -348,6 +238,8 @@ impl std::error::Error for DisplaySleepRefused {}
 /// The computer stays awake. Run it on the background executor: it can wait
 /// for a desktop service, a helper program, or the status window.
 pub(crate) use platform::set_display_power as set_status_display_power;
+#[cfg(target_os = "macos")]
+pub(crate) use platform::start_display_wake as start_status_display_wake;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
@@ -356,103 +248,4 @@ fn ensure_one_active_display(count: usize) -> anyhow::Result<()> {
         "sleep needs one display, and {count} are active"
     );
     Ok(())
-}
-
-/// Runs a display power helper program and waits up to ten seconds for it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    use anyhow::{Context as _, bail, ensure};
-    use std::process::{Command, Stdio};
-
-    const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("could not start {program}"))?;
-    let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .with_context(|| format!("could not wait for {program}"))?
-        {
-            ensure!(status.success(), "{program} failed with {status}");
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            if let Err(error) = child.kill() {
-                log::debug!("could not stop {program}: {error}");
-            }
-            if let Err(error) = child.wait() {
-                log::debug!("could not reap {program}: {error}");
-            }
-            bail!("{program} did not finish");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        DisplaySleepRefused, IdleRequest, PresenceHold, format_windows_battery, idle_request,
-    };
-
-    #[test]
-    fn refused_display_sleep_stays_recognizable() {
-        fn refuse() -> anyhow::Result<()> {
-            Err(anyhow::anyhow!("sleep needs one display, and 2 are active"))
-                .map_err(DisplaySleepRefused)?;
-            Ok(())
-        }
-        let error = refuse().unwrap_err();
-        assert!(error.is::<DisplaySleepRefused>());
-        assert_eq!(
-            format!("{error:#}"),
-            "sleep needs one display, and 2 are active"
-        );
-        assert!(!anyhow::anyhow!("pmset failed").is::<DisplaySleepRefused>());
-    }
-
-    #[test]
-    fn presence_hold_selects_the_idle_request() {
-        let examples = [
-            (false, PresenceHold::Off, None),
-            (true, PresenceHold::Off, Some(IdleRequest::DisplayAndSystem)),
-            // Without stay awake, the screen lock timeout stays active.
-            (false, PresenceHold::Awake, Some(IdleRequest::SystemOnly)),
-            (
-                true,
-                PresenceHold::Awake,
-                Some(IdleRequest::DisplayAndSystem),
-            ),
-            (false, PresenceHold::Asleep, Some(IdleRequest::SystemOnly)),
-            (true, PresenceHold::Asleep, Some(IdleRequest::SystemOnly)),
-        ];
-        for (keep_awake, hold, expected) in examples {
-            assert_eq!(idle_request(keep_awake, hold), expected);
-        }
-    }
-
-    #[test]
-    fn windows_battery_distinguishes_power_states() {
-        let examples = [
-            ((0, 4, 12), Some("12% on battery")),
-            ((1, 8 | 2, 65), Some("65% charging")),
-            ((1, 0, 80), Some("80% plugged in")),
-            ((1, 128, 255), Some("100% plugged in")),
-            ((0, 128, 255), None),
-            ((1, 255, 255), Some("plugged in")),
-            ((255, 255, 65), Some("65%")),
-            ((255, 255, 255), None),
-        ];
-        for ((ac_line, flags, percent), expected) in examples {
-            assert_eq!(
-                format_windows_battery(ac_line, flags, percent).as_deref(),
-                expected
-            );
-        }
-    }
 }

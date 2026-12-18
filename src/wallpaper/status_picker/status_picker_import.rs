@@ -1,17 +1,13 @@
 //! Import editor for a local image and its panel layout.
 
+mod editor;
+
 use std::{future::Future, num::NonZeroU32, path::PathBuf};
 
 use anyhow::Context as _;
-use gpui::{
-    App, AppContext as _, Context, Div, Entity, EntityId, PathPromptOptions, Styled as _, Window,
-    div, prelude::*, px, rgb,
-};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, PathPromptOptions, Window};
 
-use super::{
-    ButtonTone, PICKER_MUTED, PickerInput, PickerPage, StatusPicker, StatusPickerEvent, button,
-    picker_column, selected_tone, wrapping_picker_row,
-};
+use super::{PickerInput, PickerPage, StatusPicker, StatusPickerEvent};
 use crate::wallpaper::status_import::{
     ImportedWallpaper, PanelAppearance, PanelPlacement, WallpaperId,
 };
@@ -207,117 +203,4 @@ impl StatusPicker {
             Err(error) => self.set_save_error(Some(format!("{error:#}")), cx),
         }
     }
-
-    /// Render the import fields and the action to preview their combined effect.
-    pub(super) fn import_editor(&self, cx: &mut Context<Self>) -> Div {
-        let Some(form) = &self.import else {
-            return div();
-        };
-        let placements = [
-            (PanelPlacement::Bottom, "Bottom"),
-            (PanelPlacement::Left, "Left"),
-            (PanelPlacement::Right, "Right"),
-            (PanelPlacement::Split, "Split"),
-        ];
-        let appearances = [
-            (PanelAppearance::Glass, "Glass"),
-            (PanelAppearance::Opaque, "Opaque"),
-        ];
-        picker_column()
-            .min_h_0()
-            .flex_1()
-            .child(
-                div()
-                    .id("wallpaper-editor-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_5()
-                    .child(
-                        div()
-                            .max_w(px(680.))
-                            .flex()
-                            .flex_col()
-                            .gap_5()
-                            .child(
-                                field_label("Image file")
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .min_w(px(180.))
-                                                    .flex_1()
-                                                    .child(form.path.clone()),
-                                            )
-                                            .child(
-                                                button(
-                                                    "browse-wallpaper",
-                                                    "Browse…",
-                                                    ButtonTone::Normal,
-                                                )
-                                                .on_click(cx.listener(|_, _, _, cx| {
-                                                    cx.emit(StatusPickerEvent::Browse)
-                                                })),
-                                            ),
-                                    )
-                                    .child(div().text_sm().text_color(rgb(PICKER_MUTED)).child(
-                                        "Choose a local PNG or JPEG. Keep the file at this path.",
-                                    )),
-                            )
-                            .child(field_label("Wallpaper name").child(form.name.clone()))
-                            .child(field_label("Panel placement").child(import_options(
-                                "panel-placement",
-                                placements,
-                                form.placement,
-                                |form| &mut form.placement,
-                                cx,
-                            )))
-                            .child(field_label("Panel appearance").child(import_options(
-                                "panel-appearance",
-                                appearances,
-                                form.appearance,
-                                |form| &mut form.appearance,
-                                cx,
-                            ))),
-                    ),
-            )
-            .child(
-                div().flex().justify_end().p_5().child(
-                    button("preview-import", "Preview wallpaper", ButtonTone::Primary)
-                        .on_click(cx.listener(|picker, _, _, cx| picker.preview_import(cx))),
-                ),
-            )
-    }
-}
-
-fn import_options<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    options: impl IntoIterator<Item = (T, &'static str)>,
-    selected: T,
-    field: fn(&mut WallpaperImportForm) -> &mut T,
-    cx: &mut Context<StatusPicker>,
-) -> Div {
-    wrapping_picker_row().children(options.into_iter().map(|(value, label)| {
-        let selected = value == selected;
-        button(
-            (gpui::ElementId::from(id), label),
-            label,
-            selected_tone(selected),
-        )
-        .aria_selected(selected)
-        .on_click(cx.listener(move |picker, _, _, cx| {
-            if let Some(form) = &mut picker.import {
-                *field(form) = value;
-                cx.notify();
-            }
-        }))
-    }))
-}
-
-fn field_label(label: &'static str) -> Div {
-    picker_column().gap_2().child(div().child(label))
 }

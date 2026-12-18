@@ -30,6 +30,11 @@ pub fn format_status_bytes(bytes: u64) -> String {
     }
 }
 
+/// Fraction for a usage meter. Zero capacity means no reading.
+pub(super) fn usage_fraction(used: u64, total: u64) -> Option<f32> {
+    (total != 0).then(|| used.min(total) as f32 / total as f32)
+}
+
 /// Formats a used and total byte pair, such as `11.2 / 32.0 GiB`.
 pub fn format_status_usage(used: u64, total: u64) -> String {
     let (unit, divisor) = byte_unit(total);
@@ -122,6 +127,14 @@ pub fn format_status_date(at: OffsetDateTime, offset: UtcOffset) -> String {
 mod tests {
     use super::*;
     use time::macros::{datetime, offset};
+
+    #[test]
+    fn usage_meters_distinguish_missing_capacity_from_empty_and_clamp_overflow() {
+        assert_eq!(usage_fraction(0, 0), None);
+        assert_eq!(usage_fraction(0, 8), Some(0.));
+        assert_eq!(usage_fraction(3, 8), Some(0.375));
+        assert_eq!(usage_fraction(9, 8), Some(1.));
+    }
 
     #[test]
     fn formats_bytes_and_usage() {

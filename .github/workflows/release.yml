@@ -137,6 +137,10 @@ jobs:
       - name: Test release build
         run: cargo test --release --locked --target "${{ matrix.target }}"
 
+      - name: Test Linux camera timestamp handling
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --target "${{ matrix.target }}" -p nokhwa-bindings-linux --lib
+
       - name: Build release executable
         run: cargo build --release --locked --target "${{ matrix.target }}"
 
@@ -236,9 +240,15 @@ jobs:
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             channel=(--prerelease --latest=false)
           fi
+          # Hand-written notes, such as upgrade steps, go before the generated notes.
+          notes=()
+          if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$RELEASE_TAG.md")
+          fi
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Status Display $RELEASE_TAG" \
             --generate-notes \
+            "${notes[@]}" \
             "${channel[@]}"

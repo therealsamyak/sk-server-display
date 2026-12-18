@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use gpui::{ActivityGuard, App};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFString, CFType};
@@ -6,14 +6,14 @@ use objc2_core_graphics::{CGError, CGGetOnlineDisplayList};
 use objc2_foundation::NSActivityOptions;
 use objc2_io_kit::{
     IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
-    IOPSGetProvidingPowerSourceType, kIOPSCurrentCapacityKey, kIOPSCurrentKey,
-    kIOPSInternalBatteryType, kIOPSIsChargingKey, kIOPSIsPresentKey, kIOPSMaxCapacityKey,
-    kIOPSTimeToEmptyKey, kIOPSTypeKey, kIOPSVoltageKey,
+    kIOPSCurrentCapacityKey, kIOPSCurrentKey, kIOPSInternalBatteryType, kIOPSIsChargingKey,
+    kIOPSIsPresentKey, kIOPSMaxCapacityKey, kIOPSPowerSourceStateKey, kIOPSTimeToEmptyKey,
+    kIOPSTypeKey, kIOPSUPSType, kIOPSVoltageKey,
 };
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow,
-    DisplaySleepRefused, IdleRequest, format_battery_status, run_display_power_command,
+    BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused,
+    IdleRequest, mac_battery_label, mac_ups_discharging, run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -29,13 +29,12 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
     let sources = unsafe { IOPSCopyPowerSourcesList(Some(&snapshot)) }?;
     // SAFETY: IOKit guarantees that each source handle is a CFType.
     let sources = unsafe { sources.cast_unchecked::<CFType>() };
-    // Temporary unsafe to distinguish AC, battery, and UPS. Hammerspoon uses this API.
-    // https://github.com/Hammerspoon/hammerspoon/blob/f3928953b584a91ed74d0402ddd6dfb2f9b97629/extensions/battery/libbattery.m#L64-L72
-    // SAFETY: the live snapshot came from IOPSCopyPowerSourcesInfo.
-    let state = unsafe { IOPSGetProvidingPowerSourceType(Some(&snapshot)) }
-        .as_deref()
-        .and_then(mac_power_state);
     let battery_type = CFString::from_str(kIOPSInternalBatteryType.to_str().ok()?);
+    let ups_type = CFString::from_str(kIOPSUPSType.to_str().ok()?);
+    let mut ups_on_battery = false;
+    let mut internal = None;
+    let mut net_watts = None;
+    let mut remaining_seconds = None;
     for source in sources.iter() {
         // SAFETY: the source belongs to the same live snapshot.
         let description = unsafe { IOPSGetPowerSourceDescription(Some(&snapshot), Some(&source)) }?;
@@ -43,14 +42,22 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let description = unsafe { description.cast_unchecked::<CFString, CFType>() };
         let lookup =
             |key: &std::ffi::CStr| description.get(&CFString::from_str(key.to_str().ok()?));
-        let is_internal = lookup(kIOPSTypeKey)
-            .and_then(|kind| kind.downcast::<CFString>().ok())
-            .is_some_and(|kind| *kind == *battery_type);
-        if !is_internal {
-            continue;
-        }
         let flag = |key| lookup(key).and_then(|value| value.downcast::<CFBoolean>().ok());
         if flag(kIOPSIsPresentKey).is_some_and(|flag| !flag.as_bool()) {
+            continue;
+        }
+        let Some(kind) = lookup(kIOPSTypeKey).and_then(|v| v.downcast::<CFString>().ok()) else {
+            continue;
+        };
+        let source_state = lookup(kIOPSPowerSourceStateKey)
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|state| state.to_string());
+        if *kind == *ups_type {
+            // A laptop can see AC at its adapter while the UPS itself is draining.
+            ups_on_battery |= mac_ups_discharging(source_state.as_deref());
+            continue;
+        }
+        if *kind != *battery_type || internal.is_some() {
             continue;
         }
         let capacity = |key| lookup(key)?.downcast::<CFNumber>().ok()?.as_f64();
@@ -60,33 +67,29 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let state = if flag(kIOPSIsChargingKey).is_some_and(|flag| flag.as_bool()) {
             Some(BatteryPowerState::Charging)
         } else {
-            state
+            match source_state.as_deref() {
+                Some("AC Power") => Some(BatteryPowerState::PluggedIn),
+                Some("Battery Power") => Some(BatteryPowerState::OnBattery),
+                _ => None,
+            }
         };
-        let mut reading = BatteryReading::new(format_battery_status(percent, state)?);
-        reading.on_battery = matches!(state, Some(BatteryPowerState::OnBattery));
-        reading.net_watts = capacity(kIOPSCurrentKey)
+        net_watts = capacity(kIOPSCurrentKey)
             .zip(capacity(kIOPSVoltageKey).filter(|voltage| *voltage > 0.0))
             .map(|(current, voltage)| (current * voltage) / 1_000_000.0)
             .filter(|watts| watts.is_finite());
-        if reading.on_battery {
-            reading.remaining_seconds = lookup(kIOPSTimeToEmptyKey)
+        if matches!(state, Some(BatteryPowerState::OnBattery)) {
+            remaining_seconds = lookup(kIOPSTimeToEmptyKey)
                 .and_then(|minutes| minutes.downcast::<CFNumber>().ok()?.as_i64())
                 .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60));
         }
-        return Some(reading);
+        internal = Some((percent, state));
     }
-    matches!(state, Some(BatteryPowerState::PluggedIn))
-        .then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()))
-}
-
-fn mac_power_state(source: &CFString) -> Option<BatteryPowerState> {
-    if source == &*CFString::from_str("AC Power") {
-        Some(BatteryPowerState::PluggedIn)
-    } else if source == &*CFString::from_str("Battery Power") {
-        Some(BatteryPowerState::OnBattery)
-    } else {
-        None
-    }
+    Some(BatteryReading {
+        label: mac_battery_label(internal, ups_on_battery)?,
+        on_battery: matches!(internal, Some((_, Some(BatteryPowerState::OnBattery)))),
+        net_watts,
+        remaining_seconds,
+    })
 }
 
 /// Owns the macOS activity that blocks idle sleep.
@@ -124,6 +127,20 @@ pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result
         None => anyhow!("could not count the connected displays"),
     };
     Err(DisplaySleepRefused(refusal).into())
+}
+
+/// Starts the `caffeinate` wake without waiting for it, for a quit that
+/// cannot wait. `caffeinate -u -t 1` holds its assertion for one second
+/// before it exits, longer than GPUI waits at quit.
+pub(crate) fn start_display_wake() -> Result<()> {
+    std::process::Command::new("/usr/bin/caffeinate")
+        .args(["-u", "-t", "1"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not start caffeinate")?;
+    Ok(())
 }
 
 /// Number of connected displays, including hardware mirrors and sleeping displays.

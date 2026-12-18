@@ -21,7 +21,8 @@ use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
 use time::UtcOffset;
 
 use crate::dashboard::{
-    StatusDisplayApp, StatusWindowSettings, bind_status_keys, quit_status_display,
+    StatusDisplayApp, StatusPowerControls, StatusWindowSettings, bind_status_keys,
+    quit_status_display,
 };
 
 /// Command-line options for the server status display.
@@ -83,10 +84,21 @@ impl StatusDashboardProfile {
         })
     }
 
-    fn open_dashboard(self, cx: &mut App) -> Entity<StatusDisplayApp> {
+    fn open_dashboard(
+        self,
+        controls: Option<StatusPowerControls>,
+        cx: &mut App,
+    ) -> Entity<StatusDisplayApp> {
         let board = StatusBoard::new_status_board(self.feeds, cx);
         let carousel = cx.new(|_| self.carousel);
-        StatusDisplayApp::start_status_display(board, carousel, self.config, self.settings, cx)
+        StatusDisplayApp::start_status_display(
+            board,
+            carousel,
+            self.config,
+            self.settings,
+            controls,
+            cx,
+        )
     }
 }
 
@@ -100,7 +112,10 @@ pub(crate) fn replace_status_dashboard(
     // Keep the camera choice from memory. A failed save can leave an older
     // choice on disk, such as detection still on after the user turned it off.
     profile.carousel.state.presence = previous.read(cx).status_presence_settings(cx);
-    let replacement = profile.open_dashboard(cx);
+    // Keep camera sleep running with its display power queue and any wake
+    // that a sleeping display is owed.
+    let controls = previous.read(cx).status_power_controls();
+    let replacement = profile.open_dashboard(Some(controls), cx);
     anyhow::ensure!(
         replacement.read(cx).has_status_window(),
         "Could not open the replacement dashboard."
@@ -174,7 +189,7 @@ pub(super) fn run_status_display() {
     application.run(move |cx: &mut App| {
         crate::status_fonts::load_status_fonts(cx);
         bind_status_keys(cx);
-        let app = profile.open_dashboard(cx);
+        let app = profile.open_dashboard(None, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 if let Some(root) = cx.try_global::<StatusDisplayRoot>() {

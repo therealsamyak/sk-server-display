@@ -1,24 +1,15 @@
-//! Advanced page of the Settings menu.
-//!
-//! Sleep: a switch for camera detection and, while it is on, the camera and
-//! the time with no person before the display sleeps. App icon: a switch that
-//! hides the Dock icon or taskbar button, where the platform supports it.
+//! Camera detection and sleep settings for the Advanced page.
 
-use std::{num::NonZeroU32, sync::Arc};
+mod controls;
+mod page;
 
-use gpui::{
-    App, Context, Div, FontWeight, ObjectFit, RenderImage, Role, SharedString, Stateful,
-    StyledImage as _, Toggled, Window, div, img, prelude::*, px, rgb,
-};
+use std::num::NonZeroU32;
 
-use super::{
-    ButtonTone, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE,
-    PICKER_TEXT, StatusPicker, StatusPickerEvent, button, picker_column, read_numeric_input,
-    selected_tone, wrapping_picker_row, write_numeric_inputs,
-};
+use gpui::{App, Context, Window};
+
+use super::{StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs};
 use crate::platform::{
-    AppIconText, HIDE_APP_ICON_TEXT, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS,
-    PresenceCameraChoice, PresenceSettings,
+    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
 };
 
 const SECONDS_PER_MINUTE: u32 = 60;
@@ -28,20 +19,7 @@ pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
     ("Seconds", SECONDS_PER_MINUTE - 1),
 ];
 const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
-/// Upstream license of the bundled YOLOX-Nano model, pinned to the copied commit.
-const YOLOX_LICENSE_URL: &str = "https://github.com/Megvii-BaseDetection/YOLOX/blob/6ddff4824372906469a7fae2dc3206c7aa4bbaee/LICENSE";
-/// Width of the settings column, so the switch stays near its label.
-const SLEEP_SETTINGS_WIDTH: f32 = 640.;
-const SWITCH_WIDTH: f32 = 44.;
-const SWITCH_HEIGHT: f32 = 24.;
-/// Size of the camera preview box: 4:3, like most camera frames.
-const CAMERA_PREVIEW_WIDTH: f32 = 240.;
-const CAMERA_PREVIEW_HEIGHT: f32 = 180.;
-/// Height of the camera status line, so its text never moves the fields below.
-const CAMERA_STATUS_HEIGHT: f32 = 24.;
-const SWITCH_KNOB: f32 = 18.;
 
-/// Splits a sleep time into minutes and seconds for the fields.
 fn presence_timeout_parts(seconds: u32) -> [u32; 2] {
     [seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE]
 }
@@ -153,298 +131,19 @@ impl StatusPicker {
         self.show_presence_timeout(absence_timeout_seconds, window, cx);
     }
 
-    /// Advanced page: Sleep, and the app icon switch where the platform supports it.
-    pub(super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .child(self.advanced_page_content(cx))
-    }
-
-    fn advanced_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("advanced-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_5()
-            .child(
-                picker_column()
-                    .gap_6()
-                    .w_full()
-                    .max_w(px(SLEEP_SETTINGS_WIDTH))
-                    .child(self.sleep_section(cx))
-                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
-            )
-    }
-
-    /// Camera detection switch, description, camera, and sleep time.
-    fn sleep_section(&self, cx: &mut Context<Self>) -> Div {
-        let presence = self.presence.read(cx);
-        let settings = presence.presence_settings().clone();
-        let cameras = presence.presence_cameras().to_vec();
-        let notice = presence.presence_notice_text();
-        let status = presence.presence_status_text();
-        let preview = presence.presence_preview_image();
-        settings_section("Sleep")
-            .child(settings_switch_row(
-                "Use camera detection",
-                Some(
-                    "Use the camera to wake and sleep automatically if people are detected nearby.",
-                ),
-                settings_switch(
-                    "camera-detection-switch",
-                    "Use camera detection",
-                    settings.enabled,
-                )
-                .on_click(cx.listener(|picker, _, window, cx| {
-                    picker.toggle_camera_detection(window, cx);
-                })),
-            ))
-            .when(settings.enabled, |section| {
-                section
-                    .when(!cameras.is_empty(), |section| {
-                        section.child(self.camera_choices(&settings, &cameras, cx))
-                    })
-                    .child(camera_check(status, preview))
-                    .child(self.sleep_after_fields(cx))
-                    .children(notice.map(|notice| {
-                        div()
-                            .id("sleep-notice")
-                            .text_color(rgb(PICKER_ERROR))
-                            .child(notice)
-                    }))
-                    .child(model_license_line())
-            })
-    }
-
-    /// Hide Dock icon on macOS, or hide taskbar button on Windows.
-    fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
-        let AppIconText { title, label } = text;
-        let hidden = self.app_icon_hidden;
-        settings_section(title)
-            .border_t_1()
-            .border_color(rgb(PICKER_BORDER))
-            .pt_5()
-            .child(settings_switch_row(
-                label,
-                None,
-                settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
-                    move |picker, _, _, cx| {
-                        picker.app_icon_hidden = !hidden;
-                        cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
-                        cx.notify();
-                    },
-                )),
-            ))
-    }
-
     /// Shows the saved app icon choice after a failed save.
     pub fn show_app_icon_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         self.app_icon_hidden = hidden;
         cx.notify();
     }
-
-    fn camera_choices(
-        &self,
-        settings: &PresenceSettings,
-        cameras: &[PresenceCameraChoice],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        picker_column()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Camera"))
-            .child(
-                wrapping_picker_row().children(
-                    cameras
-                        .iter()
-                        .zip(presence_camera_labels(
-                            &cameras
-                                .iter()
-                                .map(|camera| camera.name.as_str())
-                                .collect::<Vec<_>>(),
-                        ))
-                        .enumerate()
-                        .map(|(index, (camera, label))| {
-                            let selected = presence_camera_selected(
-                                settings.camera.as_deref(),
-                                index,
-                                &camera.id,
-                            );
-                            let choice = PresenceSettings {
-                                camera: Some(camera.id.clone()),
-                                ..settings.clone()
-                            };
-                            button(
-                                SharedString::from(format!("sleep-camera-{index}")),
-                                label,
-                                selected_tone(selected),
-                            )
-                            .max_w(px(SLEEP_SETTINGS_WIDTH))
-                            .aria_selected(selected)
-                            .on_click(cx.listener(
-                                move |picker, _, _, cx| {
-                                    picker.save_presence(choice.clone(), cx);
-                                },
-                            ))
-                        }),
-                ),
-            )
-    }
-
-    fn sleep_after_fields(&self, cx: &mut Context<Self>) -> Div {
-        Self::duration_editor(
-            "Sleep after",
-            self.presence_timeout.iter().zip(PRESENCE_TIMEOUT_FIELDS),
-            (
-                button("save-sleep-time", "Save", ButtonTone::Normal).on_click(cx.listener(
-                    |picker, _, window, cx| {
-                        picker.save_presence_timeout(window, cx);
-                    },
-                )),
-                self.presence_validation,
-            ),
-            cx,
-        )
-    }
-}
-
-/// Titled group of settings on the Advanced page.
-fn settings_section(title: &'static str) -> Div {
-    picker_column().gap_4().child(
-        div()
-            .text_size(px(18.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
-    )
-}
-
-/// Setting label with its switch on the right and an optional one-line description below.
-fn settings_switch_row(
-    label: &'static str,
-    description: Option<&'static str>,
-    switch: Stateful<Div>,
-) -> Div {
-    picker_column()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                .child(switch),
-        )
-        .children(
-            description.map(|description| div().text_color(rgb(PICKER_MUTED)).child(description)),
-        )
-}
-
-/// On/off switch. Add the click handler at the call site.
-fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
-    let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2.;
-    div()
-        .id(id)
-        .role(Role::Switch)
-        .aria_label(label)
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .flex_none()
-        .relative()
-        .w(px(SWITCH_WIDTH))
-        .h(px(SWITCH_HEIGHT))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(if on { PICKER_FOCUS } else { PICKER_BORDER }))
-        .bg(rgb(if on { PICKER_FOCUS } else { PICKER_SURFACE }))
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .focus_visible(|style| style.border_color(rgb(PICKER_TEXT)))
-        .child(
-            div()
-                .absolute()
-                .top(px(inset - 1.))
-                .left(px(if on {
-                    SWITCH_WIDTH - SWITCH_KNOB - inset - 1.
-                } else {
-                    inset - 1.
-                }))
-                .size(px(SWITCH_KNOB))
-                .rounded_full()
-                .bg(rgb(PICKER_TEXT)),
-        )
-}
-
-/// Camera check: the newest camera frame and what the detector sees in it.
-/// It helps the user check the camera, its permission, and its view.
-fn camera_check(status: Option<String>, preview: Option<Arc<RenderImage>>) -> Div {
-    let frame = div()
-        .id("camera-preview")
-        .w(px(CAMERA_PREVIEW_WIDTH))
-        .h(px(CAMERA_PREVIEW_HEIGHT))
-        .flex_none()
-        .rounded_md()
-        .overflow_hidden()
-        .bg(rgb(PICKER_SURFACE))
-        .border_1()
-        .border_color(rgb(PICKER_BORDER));
-    let frame = match preview {
-        Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Contain)),
-        None => frame
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(rgb(PICKER_MUTED))
-            .child("No camera image"),
-    };
-    picker_column()
-        .gap_2()
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Camera check"),
-        )
-        .child(frame)
-        // The line keeps its height with no status, so the fields below stay in place.
-        .child(
-            div()
-                .id("camera-status")
-                .min_h(px(CAMERA_STATUS_HEIGHT))
-                .children(status),
-        )
-}
-
-/// Credit line for the bundled person detector, with a link to its license.
-fn model_license_line() -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_1()
-        .text_sm()
-        .text_color(rgb(PICKER_MUTED))
-        .child("Uses YOLOX-Nano by Megvii.")
-        .child(
-            div()
-                .id("yolox-license-link")
-                .role(Role::Link)
-                .aria_label("View license")
-                .text_color(rgb(PICKER_FOCUS))
-                .underline()
-                .cursor_pointer()
-                .focusable()
-                .tab_stop(true)
-                .focus_visible(|style| style.text_color(rgb(PICKER_TEXT)))
-                .child("View license")
-                .on_click(|_, _, cx| cx.open_url(YOLOX_LICENSE_URL)),
-        )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        NonZeroU32, PresenceSettings, parse_presence_timeout, presence_camera_labels,
+        presence_camera_selected, presence_timeout_parts,
+    };
 
     #[test]
     fn timeout_fields_round_trip_and_show_five_minutes_by_default() {

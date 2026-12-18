@@ -4,6 +4,8 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 
 [Screenshots](assets/screenshots/)
 
+For the self-contained mobile test builds, see [Android](android/README.md) and [iOS](ios/README.md).
+
 ## Quick start
 
 1. Download the build for your device from [GitHub Releases](https://github.com/therealsamyak/sk-server-display/releases) and open it. The dashboard starts with the clock and a local device card.
@@ -17,6 +19,16 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 | Linux | `~/.config/server-status-display/config.toml` |
 
 See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Settings** in the app to change the background. Select **Settings** > **Advanced** to let a camera [sleep the display](docs/configuration.md#sleep) when no one is around, or to [hide the app icon](docs/configuration.md#app-icon).
+
+## Coding agent usage
+
+Select **Usage** or press **U** on desktop to see today's Codex and Claude Code tokens, cached reads and seven daily totals. **Pin** or **P** keeps a compact chart on the dashboard for this session. **Esc** or **Close** stops polling.
+
+While open, the panel reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. The panel keeps aggregate usage in memory and sends nothing over the network. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
+
+For older Codex forks, the panel compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
+
+On mobile, open **Status board** for a sample fleet and usage summary. The five infrastructure widgets also use demo data. Only the device widget reads live local metrics.
 
 ## Build from source
 

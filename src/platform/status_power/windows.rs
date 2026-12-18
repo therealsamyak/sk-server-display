@@ -3,15 +3,16 @@ use std::{cell::RefCell, rc::Rc};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::{App, Subscription};
 use windows::{
+    System::Power::PowerManager,
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, WPARAM},
         System::{
             Power::{
                 BATTERY_UNKNOWN_RATE, BATTERY_UNKNOWN_TIME, CallNtPowerInformation,
-                GetSystemPowerStatus, POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest,
+                POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest,
                 PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
-                SYSTEM_BATTERY_STATE, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
-                SystemBatteryState, SystemPowerCapabilities,
+                SYSTEM_BATTERY_STATE, SYSTEM_POWER_CAPABILITIES, SystemBatteryState,
+                SystemPowerCapabilities,
             },
             SystemServices::POWER_REQUEST_CONTEXT_VERSION,
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
@@ -28,7 +29,7 @@ use windows::{
 
 use super::{
     BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused, IdleRequest,
-    ensure_one_active_display, format_windows_battery,
+    ensure_one_active_display, windows_battery_reading,
 };
 use crate::platform::display_windows::active_display_target_count;
 
@@ -77,47 +78,25 @@ impl DisplayPowerMonitor {
     }
 }
 
-#[expect(
-    unsafe_code,
-    reason = "GetSystemPowerStatus supplies AC and charge flags"
-)]
-fn read_system_power_status() -> windows::core::Result<SYSTEM_POWER_STATUS> {
-    let mut power = SYSTEM_POWER_STATUS::default();
-    // Temporary unsafe for AC and charge flags. Zed uses the same status API.
-    // https://github.com/zed-industries/zed/blob/6501df15765d66d6c2a2b66b1eb22434ccef3f86/crates/gpui_windows/src/platform.rs#L237-L244
-    // SAFETY: `power` is a writable, correctly typed status buffer.
-    unsafe { GetSystemPowerStatus(&mut power) }?;
-    Ok(power)
+fn battery_state() -> Option<SYSTEM_BATTERY_STATE> {
+    let mut state = SYSTEM_BATTERY_STATE::default();
+    query_power_information(PowerInformation::Battery(&mut state)).then_some(state)
 }
 
-/// Formats Windows battery percentage and power state for the dashboard.
+/// Windows reports charge against the current full capacity, even on worn batteries.
 pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<BatteryReading> {
-    let power = read_system_power_status()
-        .inspect_err(|error| log::debug!("could not read local battery status: {error}"))
-        .ok()?;
-    let label = format_windows_battery(
-        power.ACLineStatus,
-        power.BatteryFlag,
-        power.BatteryLifePercent,
+    let state = battery_state()?;
+    let mut reading = windows_battery_reading(
+        state.AcOnLine,
+        state.BatteryPresent,
+        state.Charging,
+        PowerManager::RemainingChargePercent().ok(),
     )?;
-    let mut reading = BatteryReading::new(label);
-    reading.on_battery = power.ACLineStatus == 0;
-    let mut battery = SYSTEM_BATTERY_STATE::default();
-    let battery = (query_power_information(PowerInformation::Battery(&mut battery))
-        && battery.BatteryPresent)
-        .then_some(battery);
-    reading.net_watts = battery
-        .filter(|battery| battery.Rate != BATTERY_UNKNOWN_RATE)
-        .map(|battery| f64::from(battery.Rate.cast_signed()) / 1000.0);
-    if reading.on_battery {
-        let estimate = if power.BatteryLifeTime != BATTERY_UNKNOWN_TIME {
-            Some(power.BatteryLifeTime)
-        } else {
-            battery
-                .filter(|battery| battery.EstimatedTime != BATTERY_UNKNOWN_TIME)
-                .map(|battery| battery.EstimatedTime)
-        };
-        reading.remaining_seconds = estimate.map(u64::from);
+    if state.BatteryPresent && state.Rate != BATTERY_UNKNOWN_RATE {
+        reading.net_watts = Some(f64::from(state.Rate.cast_signed()) / 1000.0);
+    }
+    if reading.on_battery && state.EstimatedTime != BATTERY_UNKNOWN_TIME {
+        reading.remaining_seconds = Some(u64::from(state.EstimatedTime));
     }
     Some(reading)
 }
@@ -243,7 +222,8 @@ fn send_wake_input() -> Result<()> {
 /// request a few minutes after the sleep timeout. The computer could then go
 /// to standby with the display off, and camera wake would stop.
 pub(crate) fn display_sleep_power_limit() -> Option<String> {
-    let on_battery = read_system_power_status().is_ok_and(|power| power.ACLineStatus == 0);
+    // If the snapshot fails, do not assume AC power on a Modern Standby device.
+    let on_battery = battery_state().is_none_or(|state| !state.AcOnLine);
     (on_battery && modern_standby_present()).then(|| {
         "Sleep needs AC power on this computer. On battery, Windows can go to standby.".into()
     })
