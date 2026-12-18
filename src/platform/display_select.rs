@@ -91,6 +91,7 @@ impl StatusDisplays {
         if selector == DisplaySelector::Auto
             && let Some((display, detail)) = super::display_windows::find_physical_windows_display(
                 displays.iter().map(|(display, _)| display),
+                cx.primary_display().map(|display| display.id()),
             )
         {
             return choice(display.id(), &detail);
