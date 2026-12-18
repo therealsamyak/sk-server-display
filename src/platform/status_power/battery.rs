@@ -124,15 +124,12 @@ pub(super) fn windows_battery_reading(
     ac: bool,
     present: bool,
     charging: bool,
-    remaining: u32,
-    full: u32,
+    charge_percent: Option<i32>,
 ) -> Option<BatteryReading> {
     if !present {
         return ac.then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()));
     }
-    // Windows uses ULONG_MAX for an unknown capacity. Never show it as a charge.
-    let percent = (full != 0 && full != u32::MAX && remaining <= full)
-        .then(|| 100.0 * f64::from(remaining) / f64::from(full));
+    let percent = charge_percent.map(f64::from);
     let state = if charging {
         BatteryPowerState::Charging
     } else if ac {
@@ -143,4 +140,19 @@ pub(super) fn windows_battery_reading(
     let mut reading = BatteryReading::new(format_battery_status(percent, Some(state))?);
     reading.on_battery = !ac;
     Some(reading)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn mac_battery_label(
+    internal: Option<(Option<f64>, Option<BatteryPowerState>)>,
+    ups_on_battery: bool,
+) -> Option<String> {
+    match internal {
+        Some((percent, Some(BatteryPowerState::PluggedIn))) if ups_on_battery => {
+            format_battery_status(percent, None)
+        }
+        Some((percent, state)) => format_battery_status(percent, state),
+        None if ups_on_battery => None,
+        None => Some(AC_ONLY_BATTERY_LABEL.into()),
+    }
 }
