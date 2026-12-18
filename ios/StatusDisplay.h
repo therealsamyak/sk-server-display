@@ -2,7 +2,7 @@
 
 #include <stdbool.h>
 
-void status_display_launch(const char *documents);
+bool status_display_launch(void);
 
 // GPUI iOS host functions at the revision pinned in Cargo.toml.
 void *gpui_ios_get_window(void);

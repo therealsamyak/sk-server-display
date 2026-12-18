@@ -1,12 +1,10 @@
 use crate::{Reading, dashboard};
 use gpui_mobile::{StatusBarContentStyle, ios};
-use std::{
-    ffi::{CStr, c_char},
-    os::unix::ffi::OsStrExt,
-    path::PathBuf,
+use objc2_foundation::{
+    NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains,
 };
+use std::path::PathBuf;
 
-#[derive(Default)]
 #[repr(C)]
 struct NativeReading {
     memory_available: i64,
@@ -18,15 +16,14 @@ struct NativeReading {
     charging: u8,
 }
 
+// SAFETY: StatusMetrics.h declares the same scalar fields in the same order.
 unsafe extern "C" {
-    fn status_display_read_metrics(reading: *mut NativeReading);
+    // The host checks the UIKit thread and returns an initialized value.
+    safe fn status_display_read_metrics() -> NativeReading;
 }
 
 pub(crate) fn reading() -> Reading {
-    let mut native = NativeReading::default();
-    // SAFETY: the call runs on the UIKit main thread during render. The host
-    // writes the matching C struct synchronously and does not retain the pointer.
-    unsafe { status_display_read_metrics(&mut native) };
+    let native = status_display_read_metrics();
     Reading {
         battery: native.battery,
         charging: native.charging != 0,
@@ -37,17 +34,27 @@ pub(crate) fn reading() -> Reading {
     }
 }
 
-/// # Safety
-/// Called once on the UIKit main thread with a valid NUL-terminated path.
+/// Called from the UIKit scene delegate when creating the first window.
+// SAFETY: the sole definition matches the scene delegate declaration in StatusDisplay.h.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn status_display_launch(documents: *const c_char) {
-    // SAFETY: the caller guarantees a readable C string for this call only.
-    let documents = unsafe { CStr::from_ptr(documents) };
-    let files = PathBuf::from(std::ffi::OsStr::from_bytes(documents.to_bytes()));
+extern "C" fn status_display_launch() -> bool {
+    let paths = NSSearchPathForDirectoriesInDomains(
+        NSSearchPathDirectory::DocumentDirectory,
+        NSSearchPathDomainMask::UserDomainMask,
+        true,
+    );
+    let Some(documents) = paths.firstObject() else {
+        return false;
+    };
+    let files = PathBuf::from(documents.to_string());
+    if std::fs::create_dir_all(files.join("portraits")).is_err() {
+        eprintln!("Could not create the portraits directory");
+    }
     ios::ffi::gpui_ios_set_embedded();
     ios::ffi::set_app_callback(Box::new(move |cx| {
         dashboard::launch(cx, files);
         ios::set_status_bar_style(StatusBarContentStyle::Light);
     }));
     ios::ffi::run_app();
+    true
 }
