@@ -13,7 +13,7 @@ use objc2_io_kit::{
 
 use super::{
     BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused,
-    IdleRequest, mac_battery_label, run_display_power_command,
+    IdleRequest, mac_battery_label, mac_ups_discharging, run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -51,11 +51,10 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         };
         let source_state = lookup(kIOPSPowerSourceStateKey)
             .and_then(|value| value.downcast::<CFString>().ok())
-            .as_deref()
-            .and_then(mac_power_state);
+            .map(|state| state.to_string());
         if *kind == *ups_type {
             // A laptop can see AC at its adapter while the UPS itself is draining.
-            ups_on_battery |= !matches!(source_state, Some(BatteryPowerState::PluggedIn));
+            ups_on_battery |= mac_ups_discharging(source_state.as_deref());
             continue;
         }
         if *kind != *battery_type || internal.is_some() {
@@ -68,7 +67,11 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let state = if flag(kIOPSIsChargingKey).is_some_and(|flag| flag.as_bool()) {
             Some(BatteryPowerState::Charging)
         } else {
-            source_state
+            match source_state.as_deref() {
+                Some("AC Power") => Some(BatteryPowerState::PluggedIn),
+                Some("Battery Power") => Some(BatteryPowerState::OnBattery),
+                _ => None,
+            }
         };
         net_watts = capacity(kIOPSCurrentKey)
             .zip(capacity(kIOPSVoltageKey).filter(|voltage| *voltage > 0.0))
@@ -87,16 +90,6 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         net_watts,
         remaining_seconds,
     })
-}
-
-fn mac_power_state(source: &CFString) -> Option<BatteryPowerState> {
-    if source == &*CFString::from_str("AC Power") {
-        Some(BatteryPowerState::PluggedIn)
-    } else if source == &*CFString::from_str("Battery Power") {
-        Some(BatteryPowerState::OnBattery)
-    } else {
-        None
-    }
 }
 
 /// Owns the macOS activity that blocks idle sleep.
