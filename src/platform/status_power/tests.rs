@@ -1,4 +1,6 @@
-use super::{DisplaySleepRefused, IdleRequest, PresenceHold, format_windows_battery, idle_request};
+use super::{
+    DisplaySleepRefused, IdleRequest, PresenceHold, idle_request, windows_battery_reading,
+};
 
 #[test]
 fn refused_display_sleep_stays_recognizable() {
@@ -39,18 +41,28 @@ fn presence_hold_selects_the_idle_request() {
 #[test]
 fn windows_battery_distinguishes_power_states() {
     let examples = [
-        ((0, 4, 12), Some("12% on battery")),
-        ((1, 8 | 2, 65), Some("65% charging")),
-        ((1, 0, 80), Some("80% plugged in")),
-        ((1, 128, 255), Some("100% plugged in")),
-        ((0, 128, 255), None),
-        ((1, 255, 255), Some("plugged in")),
-        ((255, 255, 65), Some("65%")),
-        ((255, 255, 255), None),
+        (
+            (false, true, false, 6000, 50000),
+            Some(("12% on battery", true)),
+        ),
+        (
+            (true, true, true, 32500, 50000),
+            Some(("65% charging", false)),
+        ),
+        ((true, true, false, 4, 5), Some(("80% plugged in", false))),
+        ((true, false, false, 0, 0), Some(("100% plugged in", false))),
+        ((false, false, false, 0, 0), None),
+        ((true, true, false, 0, 0), Some(("plugged in", false))),
+        (
+            (false, true, false, 1, u32::MAX),
+            Some(("on battery", true)),
+        ),
+        ((true, true, true, u32::MAX, 2), Some(("charging", false))),
     ];
-    for ((ac_line, flags, percent), expected) in examples {
+    for ((ac, present, charging, remaining, full), expected) in examples {
+        let reading = windows_battery_reading(ac, present, charging, remaining, full);
         assert_eq!(
-            format_windows_battery(ac_line, flags, percent).as_deref(),
+            reading.as_ref().map(|r| (r.label.as_str(), r.on_battery)),
             expected
         );
     }

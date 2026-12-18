@@ -120,19 +120,27 @@ pub(super) fn format_battery_status(
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(super) fn format_windows_battery(ac_line: u8, flags: u8, percent: u8) -> Option<String> {
-    const CHARGING: u8 = 8;
-    const NO_BATTERY: u8 = 128;
-    const UNKNOWN_FLAGS: u8 = 255;
-    let battery_known = flags != UNKNOWN_FLAGS;
-    if battery_known && flags & NO_BATTERY != 0 {
-        return (ac_line == 1).then(|| AC_ONLY_BATTERY_LABEL.into());
+pub(super) fn windows_battery_reading(
+    ac: bool,
+    present: bool,
+    charging: bool,
+    remaining: u32,
+    full: u32,
+) -> Option<BatteryReading> {
+    if !present {
+        return ac.then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()));
     }
-    let state = match ac_line {
-        _ if battery_known && flags & CHARGING != 0 => Some(BatteryPowerState::Charging),
-        1 => Some(BatteryPowerState::PluggedIn),
-        0 => Some(BatteryPowerState::OnBattery),
-        _ => None,
+    // Windows uses ULONG_MAX for an unknown capacity. Never show it as a charge.
+    let percent = (full != 0 && full != u32::MAX && remaining <= full)
+        .then(|| 100.0 * f64::from(remaining) / f64::from(full));
+    let state = if charging {
+        BatteryPowerState::Charging
+    } else if ac {
+        BatteryPowerState::PluggedIn
+    } else {
+        BatteryPowerState::OnBattery
     };
-    format_battery_status(Some(f64::from(percent)), state)
+    let mut reading = BatteryReading::new(format_battery_status(percent, Some(state))?);
+    reading.on_battery = !ac;
+    Some(reading)
 }

@@ -6,9 +6,10 @@ use objc2_core_graphics::{CGError, CGGetOnlineDisplayList};
 use objc2_foundation::NSActivityOptions;
 use objc2_io_kit::{
     IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
-    IOPSGetProvidingPowerSourceType, kIOPSCurrentCapacityKey, kIOPSCurrentKey,
+    IOPSGetTimeRemainingEstimate, kIOPSCurrentCapacityKey, kIOPSCurrentKey,
     kIOPSInternalBatteryType, kIOPSIsChargingKey, kIOPSIsPresentKey, kIOPSMaxCapacityKey,
-    kIOPSTimeToEmptyKey, kIOPSTypeKey, kIOPSVoltageKey,
+    kIOPSPowerSourceStateKey, kIOPSTimeRemainingUnlimited, kIOPSTimeToEmptyKey, kIOPSTypeKey,
+    kIOPSVoltageKey,
 };
 
 use super::{
@@ -29,12 +30,6 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
     let sources = unsafe { IOPSCopyPowerSourcesList(Some(&snapshot)) }?;
     // SAFETY: IOKit guarantees that each source handle is a CFType.
     let sources = unsafe { sources.cast_unchecked::<CFType>() };
-    // Temporary unsafe to distinguish AC, battery, and UPS. Hammerspoon uses this API.
-    // https://github.com/Hammerspoon/hammerspoon/blob/f3928953b584a91ed74d0402ddd6dfb2f9b97629/extensions/battery/libbattery.m#L64-L72
-    // SAFETY: the live snapshot came from IOPSCopyPowerSourcesInfo.
-    let state = unsafe { IOPSGetProvidingPowerSourceType(Some(&snapshot)) }
-        .as_deref()
-        .and_then(mac_power_state);
     let battery_type = CFString::from_str(kIOPSInternalBatteryType.to_str().ok()?);
     for source in sources.iter() {
         // SAFETY: the source belongs to the same live snapshot.
@@ -60,7 +55,10 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let state = if flag(kIOPSIsChargingKey).is_some_and(|flag| flag.as_bool()) {
             Some(BatteryPowerState::Charging)
         } else {
-            state
+            lookup(kIOPSPowerSourceStateKey)
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .as_deref()
+                .and_then(mac_power_state)
         };
         let mut reading = BatteryReading::new(format_battery_status(percent, state)?);
         reading.on_battery = matches!(state, Some(BatteryPowerState::OnBattery));
@@ -75,7 +73,8 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         }
         return Some(reading);
     }
-    matches!(state, Some(BatteryPowerState::PluggedIn))
+    // A desktop on a draining UPS must not be labelled as AC powered.
+    (IOPSGetTimeRemainingEstimate() == kIOPSTimeRemainingUnlimited)
         .then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()))
 }
 

@@ -21,7 +21,7 @@ mod tests;
 #[cfg(not(target_os = "linux"))]
 use battery::BatteryReader;
 #[cfg(any(target_os = "windows", test))]
-use battery::format_windows_battery;
+use battery::windows_battery_reading;
 #[cfg(not(target_os = "windows"))]
 use battery::{AC_ONLY_BATTERY_LABEL, BatteryPowerState, format_battery_status};
 pub(crate) use battery::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus};
