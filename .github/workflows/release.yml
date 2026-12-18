@@ -137,6 +137,10 @@ jobs:
       - name: Test release build
         run: cargo test --release --locked --target "${{ matrix.target }}"
 
+      - name: Test Linux camera timestamp handling
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --target "${{ matrix.target }}" -p nokhwa-bindings-linux --lib
+
       - name: Build release executable
         run: cargo build --release --locked --target "${{ matrix.target }}"
 

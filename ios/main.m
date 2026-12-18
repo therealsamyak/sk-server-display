@@ -28,7 +28,7 @@ static void wakeFrame(void *context) {
     self.gpuiWindow = gpui_ios_get_window();
     if (!self.gpuiWindow) {
         if (!status_display_launch()) {
-            NSLog(@"Could not locate the Server Status Display documents directory");
+            NSLog(@"Could not initialize Server Status Display");
             return;
         }
         self.gpuiWindow = gpui_ios_get_window();
