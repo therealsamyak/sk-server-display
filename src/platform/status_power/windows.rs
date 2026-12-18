@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use gpui::{App, Subscription};
 use windows::{
+    System::Power::PowerManager,
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, WPARAM},
         System::{
@@ -82,15 +83,14 @@ fn battery_state() -> Option<SYSTEM_BATTERY_STATE> {
     query_power_information(PowerInformation::Battery(&mut state)).then_some(state)
 }
 
-/// Use one OS snapshot for charge, AC status, power draw and the runtime estimate.
+/// Windows reports charge against the current full capacity, even on worn batteries.
 pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<BatteryReading> {
     let state = battery_state()?;
     let mut reading = windows_battery_reading(
         state.AcOnLine,
         state.BatteryPresent,
         state.Charging,
-        state.RemainingCapacity,
-        state.MaxCapacity,
+        PowerManager::RemainingChargePercent().ok(),
     )?;
     if state.BatteryPresent && state.Rate != BATTERY_UNKNOWN_RATE {
         reading.net_watts = Some(f64::from(state.Rate.cast_signed()) / 1000.0);

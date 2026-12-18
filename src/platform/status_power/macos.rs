@@ -6,15 +6,14 @@ use objc2_core_graphics::{CGError, CGGetOnlineDisplayList};
 use objc2_foundation::NSActivityOptions;
 use objc2_io_kit::{
     IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
-    IOPSGetTimeRemainingEstimate, kIOPSCurrentCapacityKey, kIOPSCurrentKey,
-    kIOPSInternalBatteryType, kIOPSIsChargingKey, kIOPSIsPresentKey, kIOPSMaxCapacityKey,
-    kIOPSPowerSourceStateKey, kIOPSTimeRemainingUnlimited, kIOPSTimeToEmptyKey, kIOPSTypeKey,
-    kIOPSVoltageKey,
+    kIOPSCurrentCapacityKey, kIOPSCurrentKey, kIOPSInternalBatteryType, kIOPSIsChargingKey,
+    kIOPSIsPresentKey, kIOPSMaxCapacityKey, kIOPSPowerSourceStateKey, kIOPSTimeToEmptyKey,
+    kIOPSTypeKey, kIOPSUPSType, kIOPSVoltageKey,
 };
 
 use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow,
-    DisplaySleepRefused, IdleRequest, format_battery_status, run_display_power_command,
+    BatteryPowerState, BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused,
+    IdleRequest, mac_battery_label, run_display_power_command,
 };
 
 /// Reads the built-in battery from a macOS power-source snapshot.
@@ -31,6 +30,11 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
     // SAFETY: IOKit guarantees that each source handle is a CFType.
     let sources = unsafe { sources.cast_unchecked::<CFType>() };
     let battery_type = CFString::from_str(kIOPSInternalBatteryType.to_str().ok()?);
+    let ups_type = CFString::from_str(kIOPSUPSType.to_str().ok()?);
+    let mut ups_on_battery = false;
+    let mut internal = None;
+    let mut net_watts = None;
+    let mut remaining_seconds = None;
     for source in sources.iter() {
         // SAFETY: the source belongs to the same live snapshot.
         let description = unsafe { IOPSGetPowerSourceDescription(Some(&snapshot), Some(&source)) }?;
@@ -38,14 +42,23 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let description = unsafe { description.cast_unchecked::<CFString, CFType>() };
         let lookup =
             |key: &std::ffi::CStr| description.get(&CFString::from_str(key.to_str().ok()?));
-        let is_internal = lookup(kIOPSTypeKey)
-            .and_then(|kind| kind.downcast::<CFString>().ok())
-            .is_some_and(|kind| *kind == *battery_type);
-        if !is_internal {
-            continue;
-        }
         let flag = |key| lookup(key).and_then(|value| value.downcast::<CFBoolean>().ok());
         if flag(kIOPSIsPresentKey).is_some_and(|flag| !flag.as_bool()) {
+            continue;
+        }
+        let Some(kind) = lookup(kIOPSTypeKey).and_then(|v| v.downcast::<CFString>().ok()) else {
+            continue;
+        };
+        let source_state = lookup(kIOPSPowerSourceStateKey)
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .as_deref()
+            .and_then(mac_power_state);
+        if *kind == *ups_type {
+            // A laptop can see AC at its adapter while the UPS itself is draining.
+            ups_on_battery |= !matches!(source_state, Some(BatteryPowerState::PluggedIn));
+            continue;
+        }
+        if *kind != *battery_type || internal.is_some() {
             continue;
         }
         let capacity = |key| lookup(key)?.downcast::<CFNumber>().ok()?.as_f64();
@@ -55,27 +68,25 @@ pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<Battery
         let state = if flag(kIOPSIsChargingKey).is_some_and(|flag| flag.as_bool()) {
             Some(BatteryPowerState::Charging)
         } else {
-            lookup(kIOPSPowerSourceStateKey)
-                .and_then(|value| value.downcast::<CFString>().ok())
-                .as_deref()
-                .and_then(mac_power_state)
+            source_state
         };
-        let mut reading = BatteryReading::new(format_battery_status(percent, state)?);
-        reading.on_battery = matches!(state, Some(BatteryPowerState::OnBattery));
-        reading.net_watts = capacity(kIOPSCurrentKey)
+        net_watts = capacity(kIOPSCurrentKey)
             .zip(capacity(kIOPSVoltageKey).filter(|voltage| *voltage > 0.0))
             .map(|(current, voltage)| (current * voltage) / 1_000_000.0)
             .filter(|watts| watts.is_finite());
-        if reading.on_battery {
-            reading.remaining_seconds = lookup(kIOPSTimeToEmptyKey)
+        if matches!(state, Some(BatteryPowerState::OnBattery)) {
+            remaining_seconds = lookup(kIOPSTimeToEmptyKey)
                 .and_then(|minutes| minutes.downcast::<CFNumber>().ok()?.as_i64())
                 .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60));
         }
-        return Some(reading);
+        internal = Some((percent, state));
     }
-    // A desktop on a draining UPS must not be labelled as AC powered.
-    (IOPSGetTimeRemainingEstimate() == kIOPSTimeRemainingUnlimited)
-        .then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()))
+    Some(BatteryReading {
+        label: mac_battery_label(internal, ups_on_battery)?,
+        on_battery: matches!(internal, Some((_, Some(BatteryPowerState::OnBattery)))),
+        net_watts,
+        remaining_seconds,
+    })
 }
 
 fn mac_power_state(source: &CFString) -> Option<BatteryPowerState> {

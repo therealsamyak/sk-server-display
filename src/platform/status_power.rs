@@ -18,12 +18,16 @@ mod platform;
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(target_os = "windows"))]
+use battery::BatteryPowerState;
 #[cfg(not(target_os = "linux"))]
 use battery::BatteryReader;
+#[cfg(target_os = "macos")]
+use battery::mac_battery_label;
 #[cfg(any(target_os = "windows", test))]
 use battery::windows_battery_reading;
-#[cfg(not(target_os = "windows"))]
-use battery::{AC_ONLY_BATTERY_LABEL, BatteryPowerState, format_battery_status};
+#[cfg(target_os = "linux")]
+use battery::{AC_ONLY_BATTERY_LABEL, format_battery_status};
 pub(crate) use battery::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use display_command::run_display_power_command;
