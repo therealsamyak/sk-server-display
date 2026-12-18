@@ -1,7 +1,7 @@
 use crate::{Reading, dashboard};
 use gpui_mobile::{StatusBarContentStyle, ios};
 use objc2_foundation::{
-    NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains,
+    NSSearchPathDirectory, NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSThread,
 };
 use std::path::PathBuf;
 
@@ -17,6 +17,7 @@ struct NativeReading {
 }
 
 // SAFETY: StatusMetrics.h declares the same scalar fields in the same order.
+#[expect(unsafe_code, reason = "Native metrics declaration")]
 unsafe extern "C" {
     // The host checks the UIKit thread and returns an initialized value.
     safe fn status_display_read_metrics() -> NativeReading;
@@ -36,8 +37,12 @@ pub(crate) fn reading() -> Reading {
 
 /// Called from the UIKit scene delegate when creating the first window.
 // SAFETY: the sole definition matches the scene delegate declaration in StatusDisplay.h.
+#[expect(unsafe_code, reason = "UIKit launch symbol")]
 #[unsafe(no_mangle)]
 extern "C" fn status_display_launch() -> bool {
+    if !NSThread::isMainThread_class() {
+        return false;
+    }
     let paths = NSSearchPathForDirectoriesInDomains(
         NSSearchPathDirectory::DocumentDirectory,
         NSSearchPathDomainMask::UserDomainMask,

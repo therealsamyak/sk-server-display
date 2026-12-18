@@ -46,7 +46,9 @@ mod internal {
         io::traits::CaptureStream, // Server Status Display patch: remove unused Stream import.
         prelude::MmapStream,
         video::{capture::Parameters, Capture},
-        Device, Format, FourCC,
+        Device,
+        Format,
+        FourCC,
     };
 
     /// Attempts to convert a [`KnownCameraControl`] into a V4L2 Control ID.
@@ -886,7 +888,7 @@ mod internal {
                 Some(sh) => match sh.next() {
                     Ok((data, meta)) => {
                         let data = filled_frame_bytes(data, meta)?;
-                        let wall_ts = monotonic_to_wallclock(meta.timestamp);
+                        let wall_ts = frame_wallclock(meta.timestamp, meta.flags);
                         Ok(Buffer::with_timestamp(
                             cam_fmt.resolution(),
                             data,
@@ -971,7 +973,15 @@ mod internal {
     }
 
     /// Convert a V4L2 CLOCK_MONOTONIC timestamp to a wallclock Duration since UNIX_EPOCH.
-    fn monotonic_to_wallclock(ts: v4l::Timestamp) -> Option<std::time::Duration> {
+    fn frame_wallclock(
+        ts: v4l::Timestamp,
+        flags: v4l::buffer::Flags,
+    ) -> Option<std::time::Duration> {
+        use v4l::buffer::Flags;
+        if flags & Flags::TIMESTAMP_MASK != Flags::TIMESTAMP_MONOTONIC {
+            return None;
+        }
+
         // Server Status Display patch: check the driver's timeval before conversion.
         use rustix::time::{clock_gettime, ClockId};
         use std::time::Duration;
@@ -995,12 +1005,21 @@ mod internal {
 
     #[test]
     fn camera_timestamps_reject_invalid_driver_values() {
+        use v4l::buffer::Flags;
         for (sec, usec) in [(0, 0), (-1, 0), (1, -1), (1, 1_000_000)] {
-            assert_eq!(monotonic_to_wallclock(v4l::Timestamp::new(sec, usec)), None);
+            let ts = v4l::Timestamp::new(sec, usec);
+            assert_eq!(frame_wallclock(ts, Flags::TIMESTAMP_MONOTONIC), None);
         }
         let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let frame = std::time::Duration::try_from(now).unwrap();
-        assert!(monotonic_to_wallclock(frame.into()).is_some());
+        for clock in [
+            Flags::TIMESTAMP_UNKNOWN,
+            Flags::TIMESTAMP_COPY,
+            Flags::TIMESTAMP_MASK,
+        ] {
+            assert_eq!(frame_wallclock(frame.into(), clock), None);
+        }
+        assert!(frame_wallclock(frame.into(), Flags::TIMESTAMP_MONOTONIC).is_some());
     }
 }
 

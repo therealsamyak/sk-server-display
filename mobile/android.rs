@@ -14,12 +14,14 @@ pub(crate) fn reading() -> Reading {
 
 // android-activity links this symbol through gpui-mobile. The Java host uses
 // the persistent host renderer instead of starting a NativeActivity thread.
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 fn android_main(_: android_activity::AndroidApp) {}
 
 pub(crate) static CAN_GO_BACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_start(
     mut env: EnvUnowned,
@@ -46,6 +48,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_surface(
     env: EnvUnowned,
@@ -68,6 +71,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
     }
 }
 
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_active(
     _: EnvUnowned,
@@ -81,6 +85,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
     }
 }
 
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_touch(
     _: EnvUnowned,
@@ -92,6 +97,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
     host::motion_event(action as u32, 0, &[host::Pointer { id: 0, x, y }]);
 }
 
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_back(
     _: EnvUnowned,
@@ -106,6 +112,7 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
 }
 
 // SAFETY: the only export with this name matches the static Java method in StatusActivity.
+#[expect(unsafe_code, reason = "Android native entry point")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusActivity_metrics(
     _: EnvUnowned,
