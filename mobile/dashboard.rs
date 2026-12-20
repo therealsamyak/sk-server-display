@@ -96,7 +96,7 @@ impl Render for Dashboard {
         if self.screen == Screen::StatusBoard {
             return root.child(screen.child(self.status_board(cx)));
         }
-        self.update_background(window, cx);
+        self.request_portraits(self.screen == Screen::Wallpapers, window, cx);
 
         let data = reading();
         let at = OffsetDateTime::now_utc();
@@ -134,7 +134,6 @@ impl Render for Dashboard {
             );
         let mut bottom = div().flex().flex_col().gap_3().w_full().max_w(px(520.));
         if self.screen == Screen::Wallpapers {
-            self.load_thumbnails(window, cx);
             bottom = bottom.child(self.gallery(cx));
         } else {
             bottom = bottom

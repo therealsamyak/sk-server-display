@@ -1,27 +1,44 @@
 //! Portrait images for the phone dashboard, decoded at the size they are drawn.
 //!
 //! `img(path)` keeps a full-resolution copy of every file it shows, so a
-//! gallery of 48 MP photos would hold over 1 GiB of pixels. Instead, decode
-//! one image at a time on a background thread and scale it down first.
+//! gallery of 48 MP photos would hold over 1 GiB of pixels. Instead, one
+//! background queue decodes a single image at a time, the background first,
+//! and crops and scales each image before GPUI uploads it.
 
 use super::Dashboard;
-use crate::wallpaper_decode::load_status_wallpaper;
+use crate::wallpaper_decode::load_wallpaper_within;
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+/// Largest decoded source image. It fits a 48 MP RGB photo with some room.
+const MOBILE_DECODE_BYTES: u64 = 160 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct PortraitImages {
     /// `None` marks a portrait that could not be decoded.
     thumbnails: HashMap<PathBuf, Option<Arc<RenderImage>>>,
-    loading_thumbnails: bool,
-    background: Option<Background>,
-    pending: Option<(PathBuf, Size<u32>, Task<()>)>,
+    background: Option<Decoded>,
+    /// The background the screen shows now, at its physical size.
+    wanted: Option<Request>,
+    /// The thumbnail size while the gallery is open.
+    thumbnail_target: Option<Size<u32>>,
+    loading: bool,
 }
 
-struct Background {
+#[derive(Clone, PartialEq)]
+struct Request {
     path: PathBuf,
     target: Size<u32>,
+}
+
+struct Decoded {
+    request: Request,
     image: Option<Arc<RenderImage>>,
+}
+
+enum Job {
+    Background(Request),
+    Thumbnail(Request),
 }
 
 impl PortraitImages {
@@ -33,87 +50,88 @@ impl PortraitImages {
     pub(super) fn background(&self) -> Option<Arc<RenderImage>> {
         self.background.as_ref()?.image.clone()
     }
+
+    fn next_job(&self, portraits: &[PathBuf]) -> Option<Job> {
+        if let Some(wanted) = &self.wanted
+            && self.background.as_ref().map(|done| &done.request) != Some(wanted)
+        {
+            return Some(Job::Background(wanted.clone()));
+        }
+        let target = self.thumbnail_target?;
+        let path = portraits
+            .iter()
+            .find(|path| !self.thumbnails.contains_key(*path))?;
+        Some(Job::Thumbnail(Request {
+            path: path.clone(),
+            target,
+        }))
+    }
+
+    fn store(&mut self, job: Job, image: Option<Arc<RenderImage>>, window: &mut Window) {
+        match job {
+            Job::Thumbnail(request) => {
+                self.thumbnails.insert(request.path, image);
+            }
+            // A selection made during the decode supersedes this result.
+            Job::Background(request) if self.wanted.as_ref() == Some(&request) => {
+                let old = self.background.replace(Decoded { request, image });
+                if let Some(old) = old.and_then(|old| old.image) {
+                    // Free the GPU texture of the image it replaces.
+                    _ = window.drop_image(old);
+                }
+            }
+            Job::Background(_) => {}
+        }
+    }
 }
 
 impl Dashboard {
-    /// Decodes gallery thumbnails one at a time until every portrait has one.
-    pub(super) fn load_thumbnails(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.images.loading_thumbnails {
+    /// Records which images this frame needs and starts the decode queue.
+    pub(super) fn request_portraits(
+        &mut self,
+        gallery: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = physical_size(window, window.viewport_size());
+        self.images.wanted = self
+            .wallpapers
+            .portraits
+            .get(self.wallpapers.current)
+            .map(|path| Request {
+                path: path.clone(),
+                target,
+            });
+        // The widest a gallery card gets, by its 112 px image height.
+        self.images.thumbnail_target =
+            gallery.then(|| physical_size(window, size(px(128.), px(112.))));
+        if self.images.loading || self.images.next_job(&self.wallpapers.portraits).is_none() {
             return;
         }
-        // The widest a gallery card gets, by its 112 px image height.
-        let target = physical_size(window, size(px(128.), px(112.)));
-        self.images.loading_thumbnails = true;
-        cx.spawn(async move |this, cx| {
-            while let Ok(Some(path)) = this.read_with(cx, |this, _| {
-                let images = &this.images.thumbnails;
-                let mut portraits = this.wallpapers.portraits.iter();
-                portraits.find(|path| !images.contains_key(*path)).cloned()
+        self.images.loading = true;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(job)) = this.read_with(cx, |this, _| {
+                this.images.next_job(&this.wallpapers.portraits)
             }) {
+                let Request { path, target } = match &job {
+                    Job::Background(request) | Job::Thumbnail(request) => request.clone(),
+                };
                 let image = cx
-                    .background_spawn({
-                        let path = path.clone();
-                        async move { load_status_wallpaper(&path, target).ok() }
+                    .background_spawn(async move {
+                        load_wallpaper_within(&path, target, MOBILE_DECODE_BYTES).ok()
                     })
                     .await;
-                let stored = this.update(cx, |this, cx| {
-                    this.images.thumbnails.insert(path, image);
+                let stored = this.update_in(cx, |this, window, cx| {
+                    this.images.store(job, image, window);
                     cx.notify();
                 });
                 if stored.is_err() {
                     return;
                 }
             }
-            _ = this.update(cx, |this, _| this.images.loading_thumbnails = false);
+            _ = this.update(cx, |this, _| this.images.loading = false);
         })
         .detach();
-    }
-
-    /// Starts decoding the current portrait when it or the window size changes.
-    pub(super) fn update_background(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(path) = self.wallpapers.portraits.get(self.wallpapers.current) else {
-            return;
-        };
-        let target = physical_size(window, window.viewport_size());
-        let images = &self.images;
-        let matches = |p: &PathBuf, t: Size<u32>| p == path && t == target;
-        if images
-            .background
-            .as_ref()
-            .is_some_and(|b| matches(&b.path, b.target))
-            || images
-                .pending
-                .as_ref()
-                .is_some_and(|(p, t, _)| matches(p, *t))
-        {
-            return;
-        }
-        let path = path.clone();
-        let load = cx.background_spawn({
-            let path = path.clone();
-            async move { load_status_wallpaper(&path, target).ok() }
-        });
-        let task = cx.spawn_in(window, {
-            let path = path.clone();
-            async move |this, cx| {
-                let image = load.await;
-                _ = this.update_in(cx, |this, window, cx| {
-                    this.images.pending = None;
-                    let next = Background {
-                        path,
-                        target,
-                        image,
-                    };
-                    let old = this.images.background.replace(next);
-                    if let Some(old) = old.and_then(|old| old.image) {
-                        // Free the GPU texture of the image it replaces.
-                        _ = window.drop_image(old);
-                    }
-                    cx.notify();
-                });
-            }
-        });
-        self.images.pending = Some((path, target, task));
     }
 }
 
