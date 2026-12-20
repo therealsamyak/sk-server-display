@@ -17,6 +17,11 @@ use image::{
 /// Largest decoded source image on desktop, before cropping and scaling.
 const DESKTOP_DECODE_BYTES: u64 = 384 * 1024 * 1024;
 
+/// Smallest target side. With the 16,384 px source limit, each output pixel
+/// then averages at most 65,536 source pixels, which keeps the sums in
+/// `imageops::thumbnail` within `u32`.
+const MIN_TARGET_SIDE: u32 = 64;
+
 /// Decodes a desktop wallpaper to cover `target`, in physical pixels. This
 /// call blocks; run it on a background thread.
 pub fn load_status_wallpaper(path: &Path, target: Size<u32>) -> anyhow::Result<Arc<RenderImage>> {
@@ -26,7 +31,9 @@ pub fn load_status_wallpaper(path: &Path, target: Size<u32>) -> anyhow::Result<A
 /// Decodes the image, crops its centre to the aspect ratio of `target`, and
 /// scales it down to `target`. `ObjectFit::Cover` shows only that region, and
 /// the result is never larger than `target`, so it fits in a GPU texture.
-/// `max_decode_bytes` limits the decoded source image. This call blocks.
+/// `max_decode_bytes` limits the decoded source image, and half of it limits
+/// the file. A progressive JPEG can briefly need about as much again for its
+/// coefficients, so pick the budget with that in mind. This call blocks.
 pub fn load_wallpaper_within(
     path: &Path,
     target: Size<u32>,
@@ -35,6 +42,10 @@ pub fn load_wallpaper_within(
     let metadata = std::fs::metadata(path)
         .with_context(|| format!("cannot access wallpaper {}", path.display()))?;
     ensure!(metadata.is_file(), "wallpaper must be a regular file");
+    ensure!(
+        metadata.len() <= max_decode_bytes / 2,
+        "wallpaper file exceeds the size limit"
+    );
     let mut reader = ImageReader::open(path)
         .with_context(|| format!("cannot open wallpaper {}", path.display()))?
         .with_guessed_format()
@@ -107,7 +118,7 @@ fn cover_crop(image: DynamicImage, target: Size<u32>) -> DynamicImage {
 
 /// The centred region of `image` with the aspect ratio of `target`, as
 /// `(x, y, size)`, and the size to scale it to. The scaled size is never
-/// larger than `target` or the region.
+/// larger than `target` or the region. Each target side is at least 64 px.
 fn wallpaper_cover_region(
     image: Size<u32>,
     target: Size<u32>,
@@ -116,10 +127,11 @@ fn wallpaper_cover_region(
         u64::from(image.width.max(1)),
         u64::from(image.height.max(1)),
     );
-    let (target_width, target_height) = (
-        u64::from(target.width.max(1)),
-        u64::from(target.height.max(1)),
+    let target = Size::new(
+        target.width.max(MIN_TARGET_SIDE),
+        target.height.max(MIN_TARGET_SIDE),
     );
+    let (target_width, target_height) = (u64::from(target.width), u64::from(target.height));
     // Compare width / height ratios without floating point.
     let crop = if width * target_height > height * target_width {
         let cropped = (height * target_width / target_height).clamp(1, width);
@@ -130,11 +142,8 @@ fn wallpaper_cover_region(
     };
     let x = (width as u32 - crop.width) / 2;
     let y = (height as u32 - crop.height) / 2;
-    let size = if crop.width > target.width && crop.height > target.height {
-        Size::new(target.width.max(1), target.height.max(1))
-    } else {
-        crop
-    };
+    // Bound each axis on its own, so rounding in the crop cannot exceed the target.
+    let size = Size::new(crop.width.min(target.width), crop.height.min(target.height));
     ((x, y, crop), size)
 }
 
@@ -177,13 +186,36 @@ mod tests {
     }
 
     #[test]
+    fn rounding_and_tiny_targets_stay_within_bounds() {
+        // The crop rounds to 1080 x 2401; the scaled size must still fit.
+        assert_eq!(
+            wallpaper_cover_region(Size::new(2000, 2401), Size::new(1080, 2400)).1,
+            Size::new(1080, 2400)
+        );
+        let ((_, _, crop), size) =
+            wallpaper_cover_region(Size::new(900, 16_000), Size::new(1, 8192));
+        assert!(
+            size.width <= 64 && size.height <= 8192,
+            "{crop:?} -> {size:?}"
+        );
+        // 5000 x 5000 white pixels into 64 x 64 keeps the u32 sums in range.
+        let white = image::RgbImage::from_pixel(5000, 5000, image::Rgb([255; 3]));
+        let small = cover_crop(DynamicImage::ImageRgb8(white), Size::new(1, 1));
+        assert_eq!((small.width(), small.height()), (64, 64));
+        assert_eq!(small.to_rgb8().get_pixel(0, 0).0, [255; 3]);
+    }
+
+    // The mobile crate shares this file but has no tempfile dependency.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
     fn decoded_wallpaper_matches_the_display_aspect() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tall.png");
         image::RgbImage::new(100, 1200).save(&path).unwrap();
-        let image = load_wallpaper_within(&path, Size::new(50, 100), 1024 * 1024).unwrap();
+        let image = load_wallpaper_within(&path, Size::new(64, 128), 1024 * 1024).unwrap();
         let size = image.size(0);
-        assert_eq!((size.width.0, size.height.0), (50, 100));
-        assert!(load_wallpaper_within(&path, Size::new(50, 100), 1024).is_err());
+        assert_eq!((size.width.0, size.height.0), (64, 128));
+        // 360 KB of pixels exceeds a 256 KB budget.
+        assert!(load_wallpaper_within(&path, Size::new(64, 128), 256 * 1024).is_err());
     }
 }
