@@ -481,9 +481,16 @@ fn archive_truncated_after_scan_reports_unexpected_eof() {
 #[test]
 fn truncated_archive_tail_is_partial_but_active_tail_is_provisional() {
     let today = date!(2026 - 01 - 07);
-    for (name, finalized) in [
-        ("archived_sessions/cut.jsonl", true),
-        ("sessions/writing.jsonl", false),
+    let usage = codex(today, 1, 2).to_string();
+    let after_marker = usage[..usage.len() / 2].to_string();
+    // A cut before the usage marker leaves a line the marker filter skips.
+    let before_marker = at(today, 1)[..5].to_string();
+    let before_marker = format!(r#"{{"timestamp":"{before_marker}"#);
+    for (name, cut, finalized) in [
+        ("archived_sessions/cut.jsonl", &after_marker, true),
+        ("archived_sessions/cut.jsonl", &before_marker, true),
+        ("sessions/writing.jsonl", &after_marker, false),
+        ("sessions/writing.jsonl", &before_marker, false),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -495,16 +502,15 @@ fn truncated_archive_tail_is_partial_but_active_tail_is_provisional() {
                 codex(today, 0, 1),
             ],
         );
-        let cut = codex(today, 1, 2).to_string();
         OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap()
-            .write_all(&cut.as_bytes()[..cut.len() / 2])
+            .write_all(cut.as_bytes())
             .unwrap();
         let summary =
             UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
-        assert_eq!(summary.today, 115, "{name}");
-        assert_eq!(summary.incomplete, finalized, "{name}");
+        assert_eq!(summary.today, 115, "{name}: {cut}");
+        assert_eq!(summary.incomplete, finalized, "{name}: {cut}");
     }
 }

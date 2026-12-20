@@ -389,8 +389,11 @@ impl Transcript {
             } else {
                 // Count a valid final JSON record; keep its state provisional until the newline arrives.
                 let tail = self.parser.clone().parse(provider, &line);
-                // A finalized archive gets no more writes, so an unparsable tail means truncation.
-                self.incomplete |= finalized && tail.is_err();
+                // A finalized archive gets no more writes, so a tail that is not
+                // complete JSON means truncation, even before any usage marker.
+                self.incomplete |= finalized
+                    && (tail.is_err()
+                        || serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_err());
                 self.tail = tail.ok().flatten();
                 break;
             }
