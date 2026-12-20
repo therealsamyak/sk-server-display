@@ -46,10 +46,14 @@ impl Dashboard {
                         .border_2()
                         .border_color(rgb(if i == current { ACCENT } else { 0x344256 }))
                         .child(
-                            img(path.clone())
+                            div()
                                 .w_full()
                                 .h(px(112.))
-                                .object_fit(ObjectFit::Cover),
+                                .rounded_md()
+                                .bg(rgb(0x1b2a40))
+                                .when_some(self.images.thumbnail(path), |frame, image| {
+                                    frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                                }),
                         )
                         .child(div().text_size(px(12.)).truncate().child(name))
                         .on_click(cx.listener(move |this, _, _, cx| {
