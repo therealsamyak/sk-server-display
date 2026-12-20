@@ -31,8 +31,7 @@ pub fn load_status_wallpaper(path: &Path, target: Size<u32>) -> anyhow::Result<A
 /// Decodes the image, crops its centre to the aspect ratio of `target`, and
 /// scales it down to `target`. `ObjectFit::Cover` shows only that region, and
 /// the result is never larger than `target`, so it fits in a GPU texture.
-/// `max_decode_bytes` limits the decoded source image, and half of it limits
-/// the file. A progressive JPEG can briefly need about as much again for its
+/// `max_decode_bytes` limits both the file and the decoded source image. A progressive JPEG can briefly need about as much again for its
 /// coefficients, so pick the budget with that in mind. This call blocks.
 pub fn load_wallpaper_within(
     path: &Path,
@@ -43,7 +42,7 @@ pub fn load_wallpaper_within(
         .with_context(|| format!("cannot access wallpaper {}", path.display()))?;
     ensure!(metadata.is_file(), "wallpaper must be a regular file");
     ensure!(
-        metadata.len() <= max_decode_bytes / 2,
+        metadata.len() <= max_decode_bytes,
         "wallpaper file exceeds the size limit"
     );
     let mut reader = ImageReader::open(path)
