@@ -16,7 +16,7 @@ use super::{
 };
 use crate::wallpaper::{
     status_import::WallpaperId, status_playlist::preset_slideshow_styles,
-    status_style::ALL_STATUS_STYLES, status_wallpaper::load_status_wallpaper,
+    status_style::ALL_STATUS_STYLES, wallpaper_decode::load_status_wallpaper,
 };
 
 fn gallery_columns(width: f32) -> u16 {

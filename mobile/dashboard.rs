@@ -1,4 +1,5 @@
 mod components;
+mod portrait_images;
 mod status_board;
 mod wallpapers;
 
@@ -8,6 +9,7 @@ use crate::{
 };
 use components::{action, metrics, row};
 use gpui::{prelude::*, *};
+use portrait_images::PortraitImages;
 use std::{path::PathBuf, time::Duration};
 use time::{OffsetDateTime, UtcOffset};
 use wallpapers::Wallpapers;
@@ -15,6 +17,7 @@ use wallpapers::Wallpapers;
 struct Dashboard {
     focus: FocusHandle,
     wallpapers: Wallpapers,
+    images: PortraitImages,
     screen: Screen,
 }
 
@@ -50,6 +53,7 @@ impl Dashboard {
         Self {
             focus: cx.focus_handle(),
             wallpapers,
+            images: PortraitImages::default(),
             screen: Screen::Home,
         }
     }
@@ -92,6 +96,7 @@ impl Render for Dashboard {
         if self.screen == Screen::StatusBoard {
             return root.child(screen.child(self.status_board(cx)));
         }
+        self.update_background(window, cx);
 
         let data = reading();
         let at = OffsetDateTime::now_utc();
@@ -129,6 +134,7 @@ impl Render for Dashboard {
             );
         let mut bottom = div().flex().flex_col().gap_3().w_full().max_w(px(520.));
         if self.screen == Screen::Wallpapers {
+            self.load_thumbnails(window, cx);
             bottom = bottom.child(self.gallery(cx));
         } else {
             bottom = bottom
@@ -157,10 +163,12 @@ impl Render for Dashboard {
         }
         content = content.child(bottom);
         root.when_some(
-            self.wallpapers.portraits.get(self.wallpapers.current),
-            |root, path| {
+            self.images
+                .background()
+                .filter(|_| !self.wallpapers.portraits.is_empty()),
+            |root, image| {
                 root.child(
-                    img(path.clone())
+                    img(image)
                         .absolute()
                         .size_full()
                         .object_fit(ObjectFit::Cover),
