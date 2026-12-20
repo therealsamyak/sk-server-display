@@ -449,7 +449,12 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
     fs::remove_file(&archive).unwrap();
     reader.files.remove(&(Provider::Codex, archive.clone()));
     reader.load_parents(
-        vec![(archive, metadata, modified)],
+        vec![OlderTranscript {
+            path: archive,
+            metadata,
+            modified,
+            finalized: true,
+        }],
         HashMap::new(),
         &mut summary,
     );
@@ -471,4 +476,35 @@ fn archive_truncated_after_scan_reports_unexpected_eof() {
         io::ErrorKind::UnexpectedEof
     );
     assert_eq!(codex_header(&path, 0).unwrap(), None);
+}
+
+#[test]
+fn truncated_archive_tail_is_partial_but_active_tail_is_provisional() {
+    let today = date!(2026 - 01 - 07);
+    for (name, finalized) in [
+        ("archived_sessions/cut.jsonl", true),
+        ("sessions/writing.jsonl", false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = transcript(
+            root,
+            name,
+            &[
+                json!({"type":"session_meta","payload":{"id":"cut"}}),
+                codex(today, 0, 1),
+            ],
+        );
+        let cut = codex(today, 1, 2).to_string();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&cut.as_bytes()[..cut.len() / 2])
+            .unwrap();
+        let summary =
+            UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+        assert_eq!(summary.today, 115, "{name}");
+        assert_eq!(summary.incomplete, finalized, "{name}");
+    }
 }

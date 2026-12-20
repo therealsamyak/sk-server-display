@@ -74,10 +74,11 @@ impl UsageReader {
         let mut old_files = std::mem::take(&mut self.files);
         let active = codex.map(|home| home.join("sessions"));
         let archived = codex.map(|home| home.join("archived_sessions"));
-        for (provider, root) in [
-            (Provider::Codex, active.as_deref()),
-            (Provider::Codex, archived.as_deref()),
-            (Provider::Claude, claude),
+        // Archived Codex sessions are finalized; active logs may end mid-write.
+        for (provider, root, finalized) in [
+            (Provider::Codex, active.as_deref(), false),
+            (Provider::Codex, archived.as_deref(), true),
+            (Provider::Claude, claude, false),
         ] {
             let Some(root) = root else {
                 summary.incomplete = true;
@@ -87,14 +88,19 @@ impl UsageReader {
                 let modified = metadata.modified().ok();
                 if let Some(time) = modified.filter(|time| *time < modified_since) {
                     if provider == Provider::Codex {
-                        older.push((path, metadata, time));
+                        older.push(OlderTranscript {
+                            path,
+                            metadata,
+                            modified: time,
+                            finalized,
+                        });
                     }
                     return;
                 }
                 let key = (provider, path);
                 let mut transcript = old_files.remove(&key).unwrap_or_default();
                 if transcript
-                    .refresh(&key.1, provider, &metadata, modified, start)
+                    .refresh(&key.1, provider, &metadata, modified, start, finalized)
                     .is_err()
                 {
                     summary.incomplete = true;
@@ -115,7 +121,7 @@ impl UsageReader {
 
     fn load_parents(
         &mut self,
-        older: Vec<(PathBuf, Metadata, SystemTime)>,
+        older: Vec<OlderTranscript>,
         mut old_files: HashMap<(Provider, PathBuf), Transcript>,
         summary: &mut UsageSummary,
     ) {
@@ -129,7 +135,13 @@ impl UsageReader {
             .filter_map(|file| file.parser.parent)
             .collect();
         let old_headers = std::mem::take(&mut self.headers);
-        for (path, metadata, time) in older {
+        for OlderTranscript {
+            path,
+            metadata,
+            modified: time,
+            finalized,
+        } in older
+        {
             if needed.is_empty() {
                 break;
             }
@@ -148,7 +160,7 @@ impl UsageReader {
             let key = (Provider::Codex, path);
             let mut file = old_files.remove(&key).unwrap_or_default();
             if file
-                .refresh(&key.1, key.0, &metadata, Some(time), start)
+                .refresh(&key.1, key.0, &metadata, Some(time), start, finalized)
                 .is_ok()
             {
                 summary.incomplete |= file.incomplete;
@@ -301,6 +313,14 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
     complete
 }
 
+/// A Codex transcript last modified before the chart window, read only if a fork needs it.
+struct OlderTranscript {
+    path: PathBuf,
+    metadata: Metadata,
+    modified: SystemTime,
+    finalized: bool,
+}
+
 #[derive(Default)]
 struct Transcript {
     modified: Option<SystemTime>,
@@ -331,6 +351,7 @@ impl Transcript {
         metadata: &Metadata,
         modified: Option<SystemTime>,
         start: Date,
+        finalized: bool,
     ) -> io::Result<()> {
         if self.modified.is_some() && self.modified == modified && self.size == metadata.len() {
             return Ok(());
@@ -367,7 +388,10 @@ impl Transcript {
                 self.offset += count + skipped;
             } else {
                 // Count a valid final JSON record; keep its state provisional until the newline arrives.
-                self.tail = self.parser.clone().parse(provider, &line).ok().flatten();
+                let tail = self.parser.clone().parse(provider, &line);
+                // A finalized archive gets no more writes, so an unparsable tail means truncation.
+                self.incomplete |= finalized && tail.is_err();
+                self.tail = tail.ok().flatten();
                 break;
             }
         }
