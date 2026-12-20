@@ -19,6 +19,16 @@ fn lines(records: &[Value]) -> String {
     records.iter().map(|record| format!("{record}\n")).collect()
 }
 
+/// Windows needs write access to change a file's modification time.
+fn set_modified(path: &Path, day: Date) {
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(day.midnight().assume_utc().into())
+        .unwrap();
+}
+
 fn append(path: &Path, records: &[Value]) {
     OpenOptions::new()
         .append(true)
@@ -354,10 +364,7 @@ fn old_archived_history_is_used_only_for_fork_matching() {
             codex(old, 0, 1),
         ],
     );
-    File::open(parent)
-        .unwrap()
-        .set_modified(old.midnight().assume_utc().into())
-        .unwrap();
+    set_modified(&parent, old);
     transcript(
         root,
         "sessions/child.jsonl",
@@ -420,10 +427,7 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
         "archived_sessions/complete.jsonl",
         &[meta, codex(old, 0, 1), codex(old, 1, 2)],
     );
-    File::open(archived)
-        .unwrap()
-        .set_modified(old.midnight().assume_utc().into())
-        .unwrap();
+    set_modified(&archived, old);
     let mut distinct = codex(today, 0, 3);
     distinct["payload"]["info"]["last_token_usage"]["output_tokens"] = json!(70);
     transcript(

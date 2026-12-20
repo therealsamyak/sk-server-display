@@ -303,7 +303,9 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-                match entry.metadata() {
+                // Windows fills DirEntry metadata from the directory listing, which
+                // can keep an old size while Codex appends to its open log.
+                match fs::symlink_metadata(&path) {
                     Ok(metadata) => visit(path, metadata),
                     Err(_) => complete = false,
                 }
