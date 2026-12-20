@@ -106,7 +106,7 @@ impl UsageReader {
                     summary.incomplete = true;
                     return;
                 }
-                summary.incomplete |= transcript.incomplete;
+                summary.incomplete |= transcript.incomplete || transcript.truncated_tail;
                 transcript.events.retain(|event| event.day >= start);
                 self.files.insert(key, transcript);
             });
@@ -163,7 +163,7 @@ impl UsageReader {
                 .refresh(&key.1, key.0, &metadata, Some(time), start, finalized)
                 .is_ok()
             {
-                summary.incomplete |= file.incomplete;
+                summary.incomplete |= file.incomplete || file.truncated_tail;
                 file.events.retain(|event| event.day >= start);
                 self.files.insert(key, file);
             } else {
@@ -332,7 +332,10 @@ struct Transcript {
     parser: Parser,
     events: Vec<Event>,
     tail: Option<Event>,
+    /// A committed line could not be read.
     incomplete: bool,
+    /// The finalized file ends in a cut-off record. A later complete copy clears it.
+    truncated_tail: bool,
 }
 
 impl Transcript {
@@ -368,6 +371,7 @@ impl Transcript {
         let mut reader = BufReader::new(&mut file);
         let mut line = Vec::new();
         self.tail = None;
+        self.truncated_tail = false;
         loop {
             line.clear();
             let count = reader
@@ -393,7 +397,7 @@ impl Transcript {
                 let tail = self.parser.clone().parse(provider, &line);
                 // A finalized archive gets no more writes, so a tail that is not
                 // complete JSON means truncation, even before any usage marker.
-                self.incomplete |= finalized
+                self.truncated_tail = finalized
                     && (tail.is_err()
                         || serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_err());
                 self.tail = tail.ok().flatten();
