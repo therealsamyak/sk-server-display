@@ -518,3 +518,29 @@ fn truncated_archive_tail_is_partial_but_active_tail_is_provisional() {
         assert_eq!(summary.incomplete, finalized, "{name}: {cut}");
     }
 }
+
+#[test]
+fn completed_archive_tail_clears_partial_data() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = transcript(
+        root,
+        "archived_sessions/copying.jsonl",
+        &[json!({"type":"session_meta","payload":{"id":"copying"}})],
+    );
+    let record = format!("{}\n", codex(today, 0, 1));
+    let (first, rest) = record.split_at(record.len() / 2);
+    let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+    writer.write_all(first.as_bytes()).unwrap();
+    let mut reader = UsageReader::default();
+    let missing = root.join("missing");
+    assert!(
+        reader
+            .read_roots(Some(root), Some(&missing), today)
+            .incomplete
+    );
+    writer.write_all(rest.as_bytes()).unwrap();
+    let summary = reader.read_roots(Some(root), Some(&missing), today);
+    assert_eq!((summary.today, summary.incomplete), (115, false));
+}
