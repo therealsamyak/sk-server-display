@@ -17,7 +17,7 @@ These [Kani](https://github.com/model-checking/kani) proofs check some of the ap
 cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
 cd proofs
-cargo kani -j
+cargo kani -j --output-format terse
 ```
 
 The release workflow runs the same proofs. A run takes a few minutes; the camera sleep proof takes the longest.

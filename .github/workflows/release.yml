@@ -92,7 +92,7 @@ jobs:
 
       - name: Check the proofs
         working-directory: proofs
-        run: cargo kani -j
+        run: cargo kani -j --output-format terse
 
   build:
     name: Build ${{ matrix.name }}
