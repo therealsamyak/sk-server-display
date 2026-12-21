@@ -9,6 +9,7 @@ use crate::{
     metrics::status_model::{FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess},
 };
 
+use super::glances_uptime::parse_glances_uptime;
 use super::request_metrics;
 
 /// Glances collector for one host.
@@ -196,21 +197,6 @@ pub(crate) fn cpu_temperature(sensors: &[GlancesSensor]) -> Option<f32> {
         })
 }
 
-/// Parses a Glances uptime, such as `2:35:25` or `3 days, 2:35:25`.
-pub(crate) fn parse_glances_uptime(text: &str) -> Option<u64> {
-    let (days, clock) = match text.split_once(", ") {
-        Some((days, clock)) => (days.split_whitespace().next()?.parse::<u64>().ok()?, clock),
-        None => (0, text),
-    };
-    let mut parts = clock.split(':');
-    let mut next = || parts.next()?.trim().parse::<u64>().ok();
-    let (hours, minutes, seconds) = (next()?, next()?, next()?);
-    parts
-        .next()
-        .is_none()
-        .then(|| days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,14 +279,6 @@ mod tests {
         // `/`, `/System/Volumes/Data`, and `/System/Volumes/Update/mnt1`.
         let filesystems = [fs(460, 15), fs(460, 197), fs(460, 15), fs(4, 2)];
         assert_eq!(main_filesystem(&filesystems).unwrap().used, 197);
-    }
-
-    #[test]
-    fn parses_glances_uptime_formats() {
-        assert_eq!(parse_glances_uptime("2:35:25"), Some(9_325));
-        assert_eq!(parse_glances_uptime("3 days, 2:35:25"), Some(268_525));
-        assert_eq!(parse_glances_uptime("1 day, 0:00:01"), Some(86_401));
-        assert_eq!(parse_glances_uptime(""), None);
     }
 
     #[test]
