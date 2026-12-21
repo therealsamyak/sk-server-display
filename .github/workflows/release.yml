@@ -74,6 +74,26 @@ jobs:
       - name: Verify the bundled model
         run: sha256sum --check assets/models/SHA256SUMS
 
+  proofs:
+    name: Kani proofs
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Check out selected commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_COMMIT }}
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+
+      - name: Check the proofs
+        working-directory: proofs
+        run: cargo kani -j
+
   build:
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -176,6 +196,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - validate
+      - proofs
       - build
     permissions:
       contents: write

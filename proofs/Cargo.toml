@@ -1,0 +1,11 @@
+[package]
+name = "server-status-display-proofs"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Kani model-checking proofs for the status display's pure rules."
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
