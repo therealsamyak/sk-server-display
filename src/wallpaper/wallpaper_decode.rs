@@ -14,13 +14,14 @@ use image::{
     Limits, imageops, metadata::Orientation,
 };
 
+// The proof crate and the mobile crate include this file by path, so name the
+// sibling file explicitly.
+#[path = "wallpaper_cover.rs"]
+mod wallpaper_cover;
+use wallpaper_cover::{CoverRegion, wallpaper_cover_region};
+
 /// Largest decoded source image on desktop, before cropping and scaling.
 const DESKTOP_DECODE_BYTES: u64 = 384 * 1024 * 1024;
-
-/// Smallest target side. With the 16,384 px source limit, each output pixel
-/// then averages at most 65,536 source pixels, which keeps the sums in
-/// `imageops::thumbnail` within `u32`.
-const MIN_TARGET_SIDE: u32 = 64;
 
 /// Decodes a desktop wallpaper to cover `target`, in physical pixels. This
 /// call blocks; run it on a background thread.
@@ -91,59 +92,33 @@ pub fn load_wallpaper_within(
 /// Crops and scales `image` as described by `wallpaper_cover_region`, reading
 /// the source in place instead of copying the cropped region first.
 fn cover_crop(image: DynamicImage, target: Size<u32>) -> DynamicImage {
-    let source = Size::new(image.width(), image.height());
-    let ((x, y, crop), size) = wallpaper_cover_region(source, target);
-    if crop == source && size == source {
+    let source = (image.width(), image.height());
+    let CoverRegion {
+        x,
+        y,
+        crop: (crop_width, crop_height),
+        size: (width, height),
+    } = wallpaper_cover_region(source, (target.width, target.height));
+    if (crop_width, crop_height) == source && (width, height) == source {
         return image;
     }
     match &image {
         DynamicImage::ImageRgb8(pixels) => DynamicImage::ImageRgb8(imageops::thumbnail(
-            &*pixels.view(x, y, crop.width, crop.height),
-            size.width,
-            size.height,
+            &*pixels.view(x, y, crop_width, crop_height),
+            width,
+            height,
         )),
         DynamicImage::ImageRgba8(pixels) => DynamicImage::ImageRgba8(imageops::thumbnail(
-            &*pixels.view(x, y, crop.width, crop.height),
-            size.width,
-            size.height,
+            &*pixels.view(x, y, crop_width, crop_height),
+            width,
+            height,
         )),
         other => DynamicImage::ImageRgba8(imageops::thumbnail(
-            &*other.view(x, y, crop.width, crop.height),
-            size.width,
-            size.height,
+            &*other.view(x, y, crop_width, crop_height),
+            width,
+            height,
         )),
     }
-}
-
-/// The centred region of `image` with the aspect ratio of `target`, as
-/// `(x, y, size)`, and the size to scale it to. The scaled size is never
-/// larger than `target` or the region. Each target side is at least 64 px.
-fn wallpaper_cover_region(
-    image: Size<u32>,
-    target: Size<u32>,
-) -> ((u32, u32, Size<u32>), Size<u32>) {
-    let (width, height) = (
-        u64::from(image.width.max(1)),
-        u64::from(image.height.max(1)),
-    );
-    let target = Size::new(
-        target.width.max(MIN_TARGET_SIDE),
-        target.height.max(MIN_TARGET_SIDE),
-    );
-    let (target_width, target_height) = (u64::from(target.width), u64::from(target.height));
-    // Compare width / height ratios without floating point.
-    let crop = if width * target_height > height * target_width {
-        let cropped = (height * target_width / target_height).clamp(1, width);
-        Size::new(cropped as u32, height as u32)
-    } else {
-        let cropped = (width * target_height / target_width).clamp(1, height);
-        Size::new(width as u32, cropped as u32)
-    };
-    let x = (width as u32 - crop.width) / 2;
-    let y = (height as u32 - crop.height) / 2;
-    // Bound each axis on its own, so rounding in the crop cannot exceed the target.
-    let size = Size::new(crop.width.min(target.width), crop.height.min(target.height));
-    ((x, y, crop), size)
 }
 
 #[cfg(test)]
@@ -151,52 +126,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wallpaper_crops_to_the_display_without_growing() {
-        let image = Size::new(3840, 2160);
-        let target = Size::new(1920, 1080);
-        assert_eq!(
-            wallpaper_cover_region(image, target),
-            ((0, 0, image), target)
-        );
-        // A taller display crops the sides.
-        assert_eq!(
-            wallpaper_cover_region(image, Size::new(1920, 1200)),
-            ((192, 0, Size::new(3456, 2160)), Size::new(1920, 1200))
-        );
-        // A smaller image keeps its pixels.
-        assert_eq!(
-            wallpaper_cover_region(image, Size::new(5120, 2880)),
-            ((0, 0, image), image)
-        );
-    }
-
-    #[test]
-    fn extreme_aspect_ratios_never_exceed_the_display() {
-        let phone = Size::new(1440, 3000);
-        assert_eq!(
-            wallpaper_cover_region(Size::new(1800, 12_000), phone),
-            ((0, 4125, Size::new(1800, 3750)), phone)
-        );
-        // Without scaling, cropping alone keeps a narrow image within GPU limits.
-        assert_eq!(
-            wallpaper_cover_region(Size::new(1000, 12_000), phone),
-            ((0, 4958, Size::new(1000, 2083)), Size::new(1000, 2083))
-        );
-    }
-
-    #[test]
-    fn rounding_and_tiny_targets_stay_within_bounds() {
-        // The crop rounds to 1080 x 2401; the scaled size must still fit.
-        assert_eq!(
-            wallpaper_cover_region(Size::new(2000, 2401), Size::new(1080, 2400)).1,
-            Size::new(1080, 2400)
-        );
-        let ((_, _, crop), size) =
-            wallpaper_cover_region(Size::new(900, 16_000), Size::new(1, 8192));
-        assert!(
-            size.width <= 64 && size.height <= 8192,
-            "{crop:?} -> {size:?}"
-        );
+    fn tiny_targets_keep_thumbnail_sums_in_range() {
         // 5000 x 5000 white pixels into 64 x 64 keeps the u32 sums in range.
         let white = image::RgbImage::from_pixel(5000, 5000, image::Rgb([255; 3]));
         let small = cover_crop(DynamicImage::ImageRgb8(white), Size::new(1, 1));
