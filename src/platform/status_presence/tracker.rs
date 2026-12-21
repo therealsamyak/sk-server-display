@@ -1,5 +1,18 @@
 use std::time::{Duration, Instant};
 
+/// A point in time for the absence timer. The app uses [`Instant`]. The Kani
+/// proofs in `proofs/` use a counter, because Kani cannot read the clock.
+pub(super) trait PresenceTime: Copy {
+    /// Time from `earlier` to `self`, or zero if `earlier` is later.
+    fn saturating_duration_since(self, earlier: Self) -> Duration;
+}
+
+impl PresenceTime for Instant {
+    fn saturating_duration_since(self, earlier: Self) -> Duration {
+        Instant::saturating_duration_since(&self, earlier)
+    }
+}
+
 /// Display command from the absence timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PresenceDisplayCommand {
@@ -9,15 +22,15 @@ pub(super) enum PresenceDisplayCommand {
 
 /// Absence timer: decides when the display sleeps and wakes.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct PresenceTracker {
+pub(super) struct PresenceTracker<T = Instant> {
     pub(super) timeout: Duration,
-    last_seen: Instant,
+    last_seen: T,
     pub(super) asleep: bool,
 }
 
-impl PresenceTracker {
+impl<T: PresenceTime> PresenceTracker<T> {
     /// Starts the timer as if a person was seen now.
-    pub(super) fn new_presence_tracker(timeout: Duration, now: Instant) -> Self {
+    pub(super) fn new_presence_tracker(timeout: Duration, now: T) -> Self {
         Self {
             timeout,
             last_seen: now,
@@ -26,11 +39,7 @@ impl PresenceTracker {
     }
 
     /// Records one checked frame.
-    pub(super) fn observe_frame(
-        &mut self,
-        person: bool,
-        now: Instant,
-    ) -> Option<PresenceDisplayCommand> {
+    pub(super) fn observe_frame(&mut self, person: bool, now: T) -> Option<PresenceDisplayCommand> {
         if person {
             self.last_seen = now;
             return std::mem::take(&mut self.asleep).then_some(PresenceDisplayCommand::Wake);
@@ -39,13 +48,13 @@ impl PresenceTracker {
     }
 
     /// Time left before the display sleeps with no person.
-    pub(super) fn time_until_sleep(&self, now: Instant) -> Duration {
+    pub(super) fn time_until_sleep(&self, now: T) -> Duration {
         self.timeout
             .saturating_sub(now.saturating_duration_since(self.last_seen))
     }
 
     /// Sleeps the display after the timeout with no person.
-    fn check_absence(&mut self, now: Instant) -> Option<PresenceDisplayCommand> {
+    fn check_absence(&mut self, now: T) -> Option<PresenceDisplayCommand> {
         if !self.asleep && now.saturating_duration_since(self.last_seen) >= self.timeout {
             self.asleep = true;
             return Some(PresenceDisplayCommand::Sleep);
@@ -54,7 +63,7 @@ impl PresenceTracker {
     }
 
     /// Keeps the display on and starts a new absence period.
-    pub(super) fn cancel_sleep(&mut self, now: Instant) {
+    pub(super) fn cancel_sleep(&mut self, now: T) {
         self.asleep = false;
         self.last_seen = now;
     }

@@ -4,7 +4,6 @@ use futures_lite::future::race;
 use gpui::Context;
 
 use super::super::status_power::PresenceHold;
-use super::display_power::display_may_be_dark;
 use super::presence_camera::{PresenceFailure, PresenceSignal, run_presence_camera};
 use super::{PresenceCheck, PresencePhase, PresenceTracker, StatusPresence};
 
@@ -189,9 +188,8 @@ impl StatusPresence {
 
     /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
     pub(super) fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
-        let asleep = display_may_be_dark(self.wake_owed, self.sleep_pending);
+        let asleep = self.display_sleep.stop_display_sleep();
         self.tracker = None;
-        self.sleep_pending = false;
         self.last_frame_at = None;
         self.last_check = None;
         self.clear_presence_preview(cx);

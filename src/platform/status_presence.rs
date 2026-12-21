@@ -6,6 +6,7 @@
 
 mod display_hold;
 mod display_power;
+mod display_sleep;
 mod presence_camera;
 mod presence_detector;
 mod preview;
@@ -23,7 +24,7 @@ use gpui::{Context, Entity, RenderImage, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use super::status_power::StatusPower;
-use display_power::DisplayPowerQueue;
+use display_sleep::DisplaySleep;
 pub(crate) use presence_camera::PresenceCameraChoice;
 use presence_camera::{PresenceFailure, PresencePreview, list_presence_cameras};
 use tracker::{PresenceTracker, presence_countdown_text};
@@ -92,13 +93,9 @@ pub(crate) struct StatusPresence {
     phase: PresencePhase,
     tracker: Option<PresenceTracker>,
     display_error: Option<String>,
-    display_power: DisplayPowerQueue,
-    /// The display sleeps once the system hold keeps the computer awake.
-    sleep_pending: bool,
+    display_sleep: DisplaySleep,
     /// When the worker last reported a frame, or the camera opened.
     last_frame_at: Option<Instant>,
-    /// A sleep reached the display, and no wake succeeded after it.
-    wake_owed: bool,
     wake_retry: Option<Task<()>>,
     /// The camera thread. A camera read can block in the system. A new
     /// thread starts only after the old one ends, so two never hold the camera.
@@ -140,10 +137,8 @@ impl StatusPresence {
             phase: PresencePhase::Off,
             tracker: None,
             display_error: None,
-            display_power: DisplayPowerQueue::default(),
-            sleep_pending: false,
+            display_sleep: DisplaySleep::default(),
             last_frame_at: None,
-            wake_owed: false,
             wake_retry: None,
             camera_worker: None,
             session: None,
