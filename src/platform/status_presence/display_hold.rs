@@ -4,39 +4,12 @@ use gpui::{App, Context};
 
 use super::super::status_power::{PresenceHold, display_sleep_power_limit};
 use super::StatusPresence;
+use super::display_sleep::DisplayHoldStep;
 use super::tracker::PresenceDisplayCommand;
 
 /// Shown when the computer cannot be kept awake while the display sleeps.
 const DISPLAY_HOLD_FAILED_TEXT: &str =
     "Sleep needs the computer to stay awake, and the system did not allow it.";
-
-/// What a display sleep does after the system hold changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DisplayHoldStep {
-    /// Nothing to do, or the hold is still starting.
-    Wait,
-    /// The hold is active. Send the waiting sleep.
-    SendSleep,
-    /// The hold failed before the sleep was sent. Keep the display on.
-    CancelSleep,
-    /// The hold failed while the display sleeps. Wake it.
-    WakeDisplay,
-}
-
-/// Selects the display step for a waiting sleep, a sleeping display, and the
-/// system hold: `Some(true)` active, `Some(false)` failed, `None` starting.
-fn display_hold_step(
-    sleep_pending: bool,
-    asleep: bool,
-    hold_ready: Option<bool>,
-) -> DisplayHoldStep {
-    match (hold_ready, sleep_pending, asleep) {
-        (Some(true), true, _) => DisplayHoldStep::SendSleep,
-        (Some(false), true, _) => DisplayHoldStep::CancelSleep,
-        (Some(false), false, true) => DisplayHoldStep::WakeDisplay,
-        _ => DisplayHoldStep::Wait,
-    }
-}
 
 /// Whether the app can sleep its display with a session-wide power command.
 ///
@@ -59,8 +32,7 @@ impl StatusPresence {
         match command {
             PresenceDisplayCommand::Sleep => self.sleep_display(cx),
             PresenceDisplayCommand::Wake => {
-                // A sleep that waits for the system hold never reached the display.
-                if !std::mem::take(&mut self.sleep_pending) {
+                if self.display_sleep.person_returned() {
                     self.send_display_power(true, cx);
                 }
                 self.set_power_hold(PresenceHold::Awake, cx);
@@ -77,7 +49,7 @@ impl StatusPresence {
         // only after the system hold is active, so the computer stays awake
         // and detection continues while the display sleeps.
         self.set_power_hold(PresenceHold::Asleep, cx);
-        self.sleep_pending = true;
+        self.display_sleep.wait_for_system_hold();
         self.check_power_hold(cx);
     }
 
@@ -86,19 +58,12 @@ impl StatusPresence {
     /// stop detection.
     pub(super) fn check_power_hold(&mut self, cx: &mut Context<Self>) {
         let asleep = self.tracker.is_some_and(|tracker| tracker.asleep);
-        let step = display_hold_step(
-            self.sleep_pending,
-            asleep,
-            self.power.read(cx).system_hold_ready(),
-        );
+        let hold_ready = self.power.read(cx).system_hold_ready();
+        let step = self.display_sleep.check_system_hold(asleep, hold_ready);
         match step {
             DisplayHoldStep::Wait => {}
-            DisplayHoldStep::SendSleep => {
-                self.sleep_pending = false;
-                self.send_display_power(false, cx);
-            }
+            DisplayHoldStep::SendSleep => self.send_display_power(false, cx),
             DisplayHoldStep::CancelSleep | DisplayHoldStep::WakeDisplay => {
-                self.sleep_pending = false;
                 self.cancel_display_sleep(DISPLAY_HOLD_FAILED_TEXT.into(), cx);
                 if step == DisplayHoldStep::WakeDisplay {
                     self.send_display_power(true, cx);
@@ -110,7 +75,7 @@ impl StatusPresence {
     /// Wakes a sleeping display when the power state stops allowing sleep,
     /// such as a Windows Modern Standby laptop that goes on battery.
     pub(super) fn check_power_limit_while_asleep(&mut self, cx: &mut Context<Self>) {
-        if !self.sleep_pending
+        if !self.display_sleep.sleep_pending()
             && self.tracker.is_some_and(|tracker| tracker.asleep)
             && let Some(limitation) = display_sleep_power_limit()
         {
@@ -151,22 +116,7 @@ impl StatusPresence {
 
 #[cfg(test)]
 mod tests {
-    use super::{DisplayHoldStep, check_display_sleep_scope, display_hold_step};
-
-    #[test]
-    fn display_sleeps_only_after_the_system_hold_is_active() {
-        use DisplayHoldStep::{CancelSleep, SendSleep, Wait, WakeDisplay};
-        for (pending, asleep, supported, expected) in [
-            (true, true, None, Wait),
-            (true, true, Some(true), SendSleep),
-            (true, true, Some(false), CancelSleep),
-            (false, true, Some(false), WakeDisplay),
-            (false, false, Some(false), Wait),
-            (false, true, Some(true), Wait),
-        ] {
-            assert_eq!(display_hold_step(pending, asleep, supported), expected);
-        }
-    }
+    use super::check_display_sleep_scope;
 
     #[test]
     fn display_sleep_needs_a_single_display() {
