@@ -113,6 +113,10 @@ pub(super) fn alert_row(
         )
 }
 
+pub(super) const CONTROL_HORIZONTAL_PADDING: f32 = 12.;
+pub(super) const CONTROL_TEXT_SIZE: f32 = 13.;
+pub(super) const CONTROL_VERTICAL_PADDING: f32 = 4.;
+
 /// Scale and theme used by the top controls and modal actions.
 #[derive(Clone, Copy)]
 pub(super) struct StatusControls<'a> {
@@ -158,7 +162,7 @@ impl StatusControls<'_> {
         content: impl IntoElement,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        self.toolbar_button(id, label, 12.)
+        self.toolbar_button(id, label, CONTROL_HORIZONTAL_PADDING)
             .min_h(px(44.))
             .flex()
             .items_center()
@@ -190,10 +194,10 @@ impl StatusControls<'_> {
             .role(Role::Button)
             .aria_label(label)
             .px(s(padding))
-            .py(s(4.))
+            .py(s(CONTROL_VERTICAL_PADDING))
             .rounded(s(6.))
+            .text_size(s(CONTROL_TEXT_SIZE))
             .bg(theme.panel())
-            .text_size(s(13.))
             .text_color(theme.muted())
             .cursor_pointer()
             .hover(move |style| style.text_color(theme.text()))

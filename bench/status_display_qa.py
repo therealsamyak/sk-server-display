@@ -72,7 +72,15 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        words = wait_for_qa_frame(session, frames / "idle-control.png", "stay awake")
+        toolbar_labels = ("display", "windowed", "stay awake", "usage", "refresh", "quit", "settings")
+        words = wait_for_qa_frame(
+            session, frames / "idle-control.png", *toolbar_labels,
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+        )
+        control_words = {"stay" if label == "stay awake" else label for label in toolbar_labels}
+        tops = [int(word["top"]) for word in words if word["text"].lower() in control_words]
+        if max(tops) - min(tops) > 4:
+            raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
         label = next(word for word in words if word["text"].lower() == "stay")
         x = int(label["left"]) + int(label["width"]) // 2
         y = int(label["top"]) + int(label["height"]) // 2
