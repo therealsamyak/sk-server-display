@@ -3,21 +3,38 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, Window, deferred, div, prelude::*,
-    relative,
+    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
+    font, prelude::*, px, relative,
 };
 
 use super::{
     IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
     ToggleFullscreen,
-    status_view_layout::{SCREEN_PADDING, StatusControls},
+    status_view_layout::{
+        CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, CONTROL_VERTICAL_PADDING, SCREEN_PADDING,
+        StatusControls,
+    },
 };
-use crate::dashboard::status_elements::centered_row;
-use crate::dashboard::status_theme::{Scale, StatusTheme};
+use crate::{
+    dashboard::{
+        status_elements::centered_row,
+        status_theme::{Scale, StatusTheme},
+    },
+    status_fonts::STATUS_MONO_FONT_FAMILY,
+};
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
 const TOOLBAR_CONTROL_GAP: f32 = 8.;
-const DISPLAY_SELECTOR_CLEARANCE: f32 = 110.;
+const DISPLAY_SELECTOR_PADDING: f32 = 8.;
+const FULLSCREEN_LABEL: &str = "Fullscreen";
+const WINDOWED_LABEL: &str = "Windowed";
+const USAGE_LABEL: &str = "Usage";
+const REFRESH_LABEL: &str = "Refresh";
+const RELOAD_LABEL: &str = "Reload App";
+const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
+const QUIT_LABEL: &str = "Quit";
+const SETTINGS_LABEL: &str = "Settings";
 
 /// Every label of the stay awake button. The button keeps the width of the
 /// widest one, so a state change never shifts the toolbar.
@@ -40,6 +57,49 @@ fn keep_awake_label(state: IdlePowerState) -> &'static str {
     }
 }
 
+/// The centered display selector uses half its width on each side of the window.
+fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> f32 {
+    let text_width = |label: &str| {
+        let run = TextRun {
+            len: label.len(),
+            font: font(STATUS_MONO_FONT_FAMILY),
+            color: theme.muted(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(label.to_owned().into(), s(CONTROL_TEXT_SIZE), &[run], None)
+            .width()
+            .ceil()
+    };
+    let labels: &[&[&str]] = &[
+        &[FULLSCREEN_LABEL, WINDOWED_LABEL],
+        KEEP_AWAKE_LABELS,
+        &[USAGE_LABEL],
+        &[REFRESH_LABEL, RELOAD_LABEL],
+        &[VERSION_LABEL, UPDATE_LABEL],
+        &[QUIT_LABEL],
+        &[SETTINGS_LABEL],
+    ];
+    let button_count = labels.len();
+    let buttons = labels.iter().fold(px(0.), |sum, choices| {
+        let text = choices
+            .iter()
+            .map(|label| text_width(label))
+            .max()
+            .unwrap_or_default();
+        sum + text + s(2. * CONTROL_HORIZONTAL_PADDING)
+    });
+    let selector = text_width(display_label) + s(2. * DISPLAY_SELECTOR_PADDING);
+    let gap = s(TOOLBAR_CONTROL_GAP);
+    let desired = buttons + gap * button_count + selector * 0.5;
+    // The one-pixel borders and a pixel per button for layout rounding do not scale.
+    let available = window.viewport_size().width * 0.5 - s(SCREEN_PADDING) - px(3.) * button_count;
+    (available / desired).clamp(0., 1.)
+}
+
 impl StatusView {
     pub(super) fn status_toolbar(
         &self,
@@ -56,10 +116,21 @@ impl StatusView {
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
         let visible = self.toolbar_hovered || self.refresh_controls_hovered;
-        let controls = StatusControls { s, theme };
+        let fit = if show_window_controls {
+            toolbar_scale(s, &self.settings.display_label, window, theme)
+        } else {
+            1.
+        };
+        let control_scale = |value| s(value) * fit;
+        let controls = StatusControls {
+            s: &control_scale,
+            theme,
+        };
+        let button_height = px(44.)
+            .max(control_scale(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.));
         let right = centered_row()
-            .min_w_0()
-            .gap(s(TOOLBAR_CONTROL_GAP))
+            .flex_none()
+            .gap(control_scale(TOOLBAR_CONTROL_GAP))
             .when(show_window_controls, |row| {
                 row.child(
                     self.window_controls(controls, window, cx)
@@ -70,7 +141,7 @@ impl StatusView {
                 controls
                     .control_button(
                         "open-settings",
-                        "Settings",
+                        SETTINGS_LABEL,
                         cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
                     )
                     .flex_none(),
@@ -124,7 +195,15 @@ impl StatusView {
                         })
                         .child(
                             controls
-                                .toolbar_button("control-display", "Cycle displays", 8.)
+                                .toolbar_button(
+                                    "control-display",
+                                    "Cycle displays",
+                                    DISPLAY_SELECTOR_PADDING,
+                                )
+                                .min_h(button_height)
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     cx.stop_propagation();
                                     view.next_display(&NextStatusDisplay, window, cx)
@@ -138,8 +217,6 @@ impl StatusView {
                 div()
                     .absolute()
                     .top(s(SCREEN_PADDING))
-                    .left(relative(0.5))
-                    .ml(s(DISPLAY_SELECTOR_CLEARANCE))
                     .right(s(SCREEN_PADDING))
                     .flex()
                     .justify_end()
@@ -165,16 +242,16 @@ impl StatusView {
         let s = controls.s;
         div()
             .flex()
-            .flex_wrap()
-            .justify_end()
+            .flex_none()
+            .whitespace_nowrap()
             .items_center()
             .gap(s(TOOLBAR_CONTROL_GAP))
             .child(controls.control_button(
                 "control-fullscreen",
                 if self.status_is_fullscreen(window) {
-                    "Windowed"
+                    WINDOWED_LABEL
                 } else {
-                    "Fullscreen"
+                    FULLSCREEN_LABEL
                 },
                 cx.listener(|view, _, window, cx| {
                     view.toggle_fullscreen(&ToggleFullscreen, window, cx)
@@ -188,7 +265,7 @@ impl StatusView {
             ))
             .child(controls.control_button(
                 "control-agent-usage",
-                "Usage",
+                USAGE_LABEL,
                 cx.listener(|view, _, window, cx| {
                     view.toggle_agent_usage(&super::ToggleAgentUsage, window, cx)
                 }),
@@ -197,14 +274,12 @@ impl StatusView {
             .child(self.version_control(controls, cx))
             .child(controls.control_button(
                 "control-quit",
-                "Quit",
+                QUIT_LABEL,
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
     }
 
     fn version_control(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {
-        const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-        const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
         let version = self.settings.release_check.read(cx).known_release_version();
         let (label, accessible_label) = match version {
             Some(version) => (
@@ -234,8 +309,6 @@ impl StatusView {
 
     /// Show a matching button below Refresh and keep it visible across the gap.
     fn refresh_controls(&self, buttons: StatusControls, cx: &Context<Self>) -> Div {
-        const REFRESH_LABEL: &str = "Refresh";
-        const RELOAD_LABEL: &str = "Reload App";
         let gap = (buttons.s)(TOOLBAR_CONTROL_GAP);
         div()
             .relative()

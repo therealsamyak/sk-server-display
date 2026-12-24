@@ -110,7 +110,7 @@ def qa_word_left(words: list[dict[str, str]], text: str) -> int:
 def click_qa_word(
     helper: Path, session: NestedSession, words: list[dict[str, str]], text: str,
 ) -> None:
-    word = next(word for word in words if word["text"].strip(".") == text)
+    word = next(word for word in words if word["text"].strip(".").casefold() == text.casefold())
     x = int(word["left"]) + int(word["width"]) // 2
     y = int(word["top"]) + int(word["height"]) // 2
     send_qa_input(helper, session, "click", str(x), str(y))
