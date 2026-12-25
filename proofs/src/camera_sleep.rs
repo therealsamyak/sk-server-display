@@ -120,7 +120,11 @@ mod proofs {
             match command {
                 PresenceDisplayCommand::Sleep => {
                     let displays_block: bool = kani::any();
-                    if self.exiting || displays_block {
+                    if self.exiting {
+                        return;
+                    }
+                    if displays_block {
+                        self.cancel_display_sleep();
                         return;
                     }
                     self.sleep.wait_for_system_hold();
@@ -214,7 +218,10 @@ mod proofs {
                 _ => self.quit(),
             }
             // The app never forgets a dark display.
-            assert!(!self.dark || self.sleep.wake_owed(), "dark display with no wake owed");
+            assert!(
+                !self.dark || self.sleep.wake_owed(),
+                "dark display with no wake owed"
+            );
             assert_eq!(self.running.is_some(), self.sleep.command_running());
         }
     }
@@ -236,75 +243,14 @@ mod proofs {
             }
             world.finish_display_command();
         }
-        if world.running.is_none() && !world.wake_failed_at_exit {
+        assert!(
+            world.running.is_none(),
+            "display command queue did not drain"
+        );
+        if !world.wake_failed_at_exit {
             assert!(!world.dark, "the app quit with the display dark");
         }
     }
-
-/// Test generated for harness `camera_sleep::proofs::camera_sleep_never_leaves_the_display_dark` 
-///
-/// Check for `assertion`: ""the app quit with the display dark""
-
-#[test]
-fn kani_concrete_playback_camera_sleep_never_leaves_the_display_dark_9502726225080347099() {
-    let concrete_vals: Vec<Vec<u8>> = vec![
-        // 1
-        vec![1],
-        // 1
-        vec![1],
-        // 135
-        vec![135],
-        // 23949
-        vec![141, 93],
-        // 0
-        vec![0],
-        // 0
-        vec![0],
-        // 1
-        vec![1],
-        // 1
-        vec![1],
-        // 0
-        vec![0],
-        // 125
-        vec![125],
-        // 13476
-        vec![164, 52],
-        // 0
-        vec![0],
-        // 127
-        vec![127],
-        // 177
-        vec![177],
-        // 107
-        vec![107],
-        // 126
-        vec![126],
-        // 1
-        vec![1],
-        // 0
-        vec![0],
-        // 1
-        vec![1],
-        // 123
-        vec![123],
-        // 125
-        vec![125],
-        // 64767
-        vec![255, 252],
-        // 0
-        vec![0],
-        // 0
-        vec![0],
-        // 0
-        vec![0],
-        // 107
-        vec![107],
-        // 179
-        vec![179],
-    ];
-    kani::concrete_playback_run(concrete_vals, camera_sleep_never_leaves_the_display_dark);
-}
 }
 
 #[cfg(kani)]
@@ -338,7 +284,10 @@ mod tracker_proofs {
             let at = Millis(now);
             let left = tracker.time_until_sleep(at);
             assert!(left <= timeout);
-            assert_eq!(left.is_zero(), now - last_reset >= timeout.as_millis() as u64);
+            assert_eq!(
+                left.is_zero(),
+                now - last_reset >= timeout.as_millis() as u64
+            );
             match kani::any::<u8>() % 3 {
                 0 => {
                     let command = tracker.observe_frame(true, at);

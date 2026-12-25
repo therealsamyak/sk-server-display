@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use gpui::{App, Subscription};
+use gpui::{Context, Subscription};
 use windows::{
     System::Power::PowerManager,
     Win32::{
@@ -42,7 +42,11 @@ pub(super) struct DisplayPowerMonitor {
 
 impl DisplayPowerMonitor {
     /// Blocks idle system sleep, and idle display sleep when requested.
-    pub(super) fn start(request: IdleRequest, reason: &'static str, cx: &App) -> Result<Self> {
+    pub(super) fn start(
+        request: IdleRequest,
+        reason: &'static str,
+        cx: &Context<super::StatusPower>,
+    ) -> Result<Self> {
         let kinds = match request {
             IdleRequest::DisplayAndSystem => DISPLAY_AND_SYSTEM_REQUESTS,
             IdleRequest::SystemOnly => SYSTEM_ONLY_REQUESTS,
@@ -57,18 +61,27 @@ impl DisplayPowerMonitor {
                 requests.replace(None);
             }
         });
-        let wake = cx.on_system_wake(move |_| {
+        let power = cx.weak_entity();
+        let wake = cx.on_system_wake(move |cx| {
             let Some(requests) = wake_requests.upgrade() else {
                 return;
             };
             // Windows cancels active requests on user-initiated sleep.
             requests.replace(None);
-            match IdlePowerRequests::acquire(kinds, reason) {
+            let state = match IdlePowerRequests::acquire(kinds, reason) {
                 Ok(active) => {
                     requests.replace(Some(active));
+                    super::IdlePowerState::Active
                 }
-                Err(error) => log::warn!("could not renew idle inhibition: {error:#}"),
-            }
+                Err(error) => {
+                    log::warn!("could not renew idle inhibition: {error:#}");
+                    super::IdlePowerState::Failed
+                }
+            };
+            let _ = power.update(cx, |power, cx| {
+                power.state = state;
+                cx.notify();
+            });
         });
         Ok(Self {
             _sleep: sleep,

@@ -139,7 +139,10 @@ impl StatusPower {
                 self.monitor = None;
                 self.state = IdlePowerState::Off;
             }
-            Some(request) if current_request != Some(request) => {
+            Some(request)
+                if current_request != Some(request)
+                    || matches!(self.state, IdlePowerState::Failed) =>
+            {
                 self.monitor = None;
                 self.start_idle_inhibition(request, cx);
             }

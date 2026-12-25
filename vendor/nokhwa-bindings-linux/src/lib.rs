@@ -205,6 +205,44 @@ mod internal {
         Ok(device)
     }
 
+    // V4L2 reports seconds per frame. Nokhwa accepts whole frames per second.
+    fn frame_rates(interval: v4l::frameinterval::FrameInterval) -> Vec<u32> {
+        use v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS;
+        let step = match interval.interval {
+            FrameIntervalEnum::Discrete(d) => {
+                return d
+                    .denominator
+                    .checked_div(d.numerator)
+                    .filter(|&fps| fps > 0 && fps * d.numerator == d.denominator)
+                    .into_iter()
+                    .collect();
+            }
+            FrameIntervalEnum::Stepwise(step) => step,
+        };
+        let (min, max) = (step.min, step.max);
+        if min.numerator == 0 || min.denominator == 0 || max.numerator == 0 || max.denominator == 0
+        {
+            return Vec::new();
+        }
+        let low = max.denominator.div_ceil(max.numerator);
+        let high = min.denominator / min.numerator;
+        // Bound enumeration even for malformed driver metadata.
+        (low..=high.min(10_000))
+            .filter(|&fps| {
+                if interval.typ == v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS {
+                    return true;
+                }
+                // (1/fps - min) / step must be a whole number.
+                let delta = u128::from(min.denominator - fps * min.numerator);
+                let divisor =
+                    u128::from(fps) * u128::from(min.denominator) * u128::from(step.step.numerator);
+                divisor != 0
+                    && step.step.denominator != 0
+                    && delta * u128::from(step.step.denominator) % divisor == 0
+            })
+            .collect()
+    }
+
     fn get_device_format(device: &Device) -> Result<CameraFormat, NokhwaError> {
         match device.format() {
             Ok(format) => {
@@ -216,7 +254,8 @@ mod internal {
 
                 let fps = match device.params() {
                     Ok(params) => {
-                        if params.interval.numerator != 1
+                        if params.interval.numerator == 0
+                            || params.interval.denominator == 0
                             || params.interval.denominator % params.interval.numerator != 0
                         {
                             return Err(NokhwaError::GetPropertyError {
@@ -332,33 +371,11 @@ mod internal {
                             .enum_frameintervals(ff, res.x(), res.y())
                             .unwrap_or_default()
                             .into_iter()
-                            .flat_map(|x| match x.interval {
-                                FrameIntervalEnum::Discrete(dis) => {
-                                    if dis.numerator == 1 {
-                                        vec![CameraFormat::new(
-                                            Resolution::new(x.width, x.height),
-                                            framefmt,
-                                            dis.denominator,
-                                        )]
-                                    } else {
-                                        vec![]
-                                    }
-                                }
-                                FrameIntervalEnum::Stepwise(step) => {
-                                    let mut intvec = vec![];
-                                    for fstep in (step.min.numerator..=step.max.numerator)
-                                        .step_by(step.step.numerator as usize)
-                                    {
-                                        if step.max.denominator != 1 || step.min.denominator != 1 {
-                                            intvec.push(CameraFormat::new(
-                                                Resolution::new(x.width, x.height),
-                                                framefmt,
-                                                fstep,
-                                            ));
-                                        }
-                                    }
-                                    intvec
-                                }
+                            .flat_map(|x| {
+                                let resolution = Resolution::new(x.width, x.height);
+                                frame_rates(x)
+                                    .into_iter()
+                                    .map(move |fps| CameraFormat::new(resolution, framefmt, fps))
                             })
                     })
                     .collect::<Vec<CameraFormat>>();
@@ -620,20 +637,7 @@ mod internal {
                 {
                     Ok(intervals) => {
                         for interval in intervals {
-                            match interval.interval {
-                                FrameIntervalEnum::Discrete(dis) => {
-                                    compatible_fps.push(dis.denominator);
-                                }
-                                FrameIntervalEnum::Stepwise(step) => {
-                                    for fstep in (step.min.numerator..step.max.numerator)
-                                        .step_by(step.step.numerator as usize)
-                                    {
-                                        if step.max.denominator != 1 || step.min.denominator != 1 {
-                                            compatible_fps.push(fstep);
-                                        }
-                                    }
-                                }
-                            }
+                            compatible_fps.extend(frame_rates(interval));
                         }
                     }
                     Err(why) => {
@@ -1001,6 +1005,27 @@ mod internal {
         // frame_age = how long ago the frame was captured (monotonic delta)
         let frame_age = mono_now.checked_sub(frame_mono)?;
         wall_now.checked_sub(frame_age)
+    }
+
+    #[test]
+    fn stepwise_intervals_are_seconds_per_frame() {
+        use v4l::{
+            fraction::Fraction,
+            frameinterval::{FrameInterval, Stepwise},
+        };
+        let interval = FrameInterval {
+            index: 0,
+            fourcc: FourCC::new(b"MJPG"),
+            width: 640,
+            height: 480,
+            typ: v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_STEPWISE,
+            interval: FrameIntervalEnum::Stepwise(Stepwise {
+                min: Fraction::new(1, 60),
+                max: Fraction::new(1, 15),
+                step: Fraction::new(1, 60),
+            }),
+        };
+        assert_eq!(frame_rates(interval), [15, 20, 30, 60]);
     }
 
     #[test]
