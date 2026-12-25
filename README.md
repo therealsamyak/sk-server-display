@@ -4,8 +4,6 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 
 [Screenshots](assets/screenshots/)
 
-For the self-contained iOS test build, see [iOS](ios/README.md).
-
 ## Quick start
 
 1. Download the build for your device from [GitHub Releases](https://github.com/therealsamyak/sk-server-display/releases) and open it. The dashboard starts with the clock and a local device card.
@@ -27,8 +25,6 @@ Select **Usage** or press **U** on desktop to see today's Codex and Claude Code 
 While open, the panel reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. The panel keeps aggregate usage in memory and sends nothing over the network. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
 
 For older Codex forks, the panel compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
-
-On iOS, open **Status board** for a sample fleet and usage summary. The five infrastructure widgets also use demo data. Only the device widget reads live local metrics.
 
 ## Build from source
 

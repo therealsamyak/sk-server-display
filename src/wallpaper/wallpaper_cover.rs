@@ -74,14 +74,14 @@ mod tests {
 
     #[test]
     fn extreme_aspect_ratios_never_exceed_the_display() {
-        let phone = (1440, 3000);
+        let portrait = (1440, 3000);
         assert_eq!(
-            wallpaper_cover_region((1800, 12_000), phone),
-            region(0, 4125, (1800, 3750), phone)
+            wallpaper_cover_region((1800, 12_000), portrait),
+            region(0, 4125, (1800, 3750), portrait)
         );
         // Without scaling, cropping alone keeps a narrow image within GPU limits.
         assert_eq!(
-            wallpaper_cover_region((1000, 12_000), phone),
+            wallpaper_cover_region((1000, 12_000), portrait),
             region(0, 4958, (1000, 2083), (1000, 2083))
         );
     }

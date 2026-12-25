@@ -1,4 +1,4 @@
-//! Ordered navigation shared by desktop playlists and mobile portraits.
+//! Ordered navigation for wallpaper playlists.
 
 pub(crate) fn adjacent_slide(
     len: usize,

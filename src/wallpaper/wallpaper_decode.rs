@@ -3,7 +3,7 @@
 //! `img(path)` in GPUI keeps the image at its file size. A 3840 x 2160
 //! wallpaper on a 1920 x 1080 display then uses four times the memory that
 //! the display can show. This module crops and scales the image down before
-//! GPUI uploads it to the GPU. The desktop and mobile apps share this file.
+//! GPUI uploads it to the GPU.
 
 use std::{path::Path, sync::Arc};
 
@@ -14,8 +14,7 @@ use image::{
     Limits, imageops, metadata::Orientation,
 };
 
-// Name the sibling file for desktop's ordinary module declaration and
-// mobile's path include.
+// The crop math is a sibling file without GPUI types, so the proofs crate can include it.
 #[path = "wallpaper_cover.rs"]
 mod wallpaper_cover;
 use wallpaper_cover::{CoverRegion, MAX_SOURCE_SIDE, wallpaper_cover_region};
@@ -134,8 +133,6 @@ mod tests {
         assert_eq!(small.to_rgb8().get_pixel(0, 0).0, [255; 3]);
     }
 
-    // The mobile crate shares this file but has no tempfile dependency.
-    #[cfg(not(target_os = "ios"))]
     #[test]
     fn decoded_wallpaper_matches_the_display_aspect() {
         let dir = tempfile::tempdir().unwrap();
