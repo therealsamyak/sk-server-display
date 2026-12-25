@@ -61,6 +61,26 @@ def check_profile_refresh(
         running.stop()
 
 
+def check_controls_with_expanded_card(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        # The card changes height when its first reading arrives.
+        words = wait_for_qa_frame(session, frames / "card-startup.png", "updated display", "cpu")
+        # KWin drops a click that arrives together with the pointer in a new window.
+        send_qa_input(helper, session, "move", str(WIDTH // 2), str(HEIGHT // 2))
+        click_qa_word(helper, session, words, "Updated")
+        wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done")
+        send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
+        wait_for_qa_frame(
+            session, frames / "card-expanded-controls.png", "windowed", "refresh", "quit",
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+        )
+    finally:
+        running.stop()
+
+
 def check_unavailable_idle_inhibition(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
@@ -270,6 +290,8 @@ def main() -> None:
             home = scratch / "config"
             check_profile_refresh(binary, session, helper, home, frames)
             print("PASS: Reload a new, missing, and restored default profile.")
+            check_controls_with_expanded_card(binary, session, helper, home, frames)
+            print("PASS: Show the controls while a card is expanded.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
             check_sleep_without_camera(binary, session, helper, home, frames)

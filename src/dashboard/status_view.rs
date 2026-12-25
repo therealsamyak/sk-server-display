@@ -579,8 +579,8 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
-        let show_window_controls = self.preview.is_some()
-            || !modal && self.details.is_empty() && !self.automatic_slide_in_motion();
+        let show_window_controls =
+            self.preview.is_some() || !modal && !self.automatic_slide_in_motion();
         if !show_window_controls {
             self.refresh_controls_hovered = false;
         }

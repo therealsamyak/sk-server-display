@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
-    font, prelude::*, px, relative,
+    font, point, prelude::*, px, relative,
 };
 
 use super::{
@@ -99,6 +99,20 @@ fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTh
     (available / desired).clamp(0., 1.)
 }
 
+/// The area around the controls, extended to the top and right window edges so that
+/// a tap in the corner shows them.
+fn toolbar_reveal_bounds(
+    controls: Bounds<Pixels>,
+    margin: Pixels,
+    window_width: Pixels,
+) -> Bounds<Pixels> {
+    let area = controls.dilate(margin);
+    Bounds::from_corners(
+        point(area.left(), px(0.)),
+        point(window_width, area.bottom()),
+    )
+}
+
 impl StatusView {
     pub(super) fn status_toolbar(
         &self,
@@ -151,7 +165,9 @@ impl StatusView {
             .left_0()
             .size_full()
             .on_children_prepainted(move |_, window, cx| {
-                let bounds = hover_bounds.get().map(|area| area.dilate(margin));
+                let bounds = hover_bounds
+                    .get()
+                    .map(|area| toolbar_reveal_bounds(area, margin, window.viewport_size().width));
                 if bounds != old_bounds {
                     let view = view.clone();
                     window.defer(cx, move |_, cx| {
@@ -176,6 +192,25 @@ impl StatusView {
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if this.toolbar_hovered != *hovered {
                             this.toolbar_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    // On a touch screen, the tap that shows the controls must not also
+                    // change the slide below. The buttons handle their own presses. A
+                    // tall expanded card can reach this area and still needs its presses.
+                    .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        if !this.toolbar_hovered || this.details.is_empty() {
+                            cx.stop_propagation();
+                        }
+                        if !this.toolbar_hovered {
+                            this.toolbar_hovered = true;
+                            cx.notify();
+                        }
+                    }))
+                    // The redraw also updates the hover state of the Refresh controls.
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        if this.toolbar_hovered || this.refresh_controls_hovered {
+                            this.toolbar_hovered = false;
                             cx.notify();
                         }
                     }))
@@ -364,5 +399,20 @@ impl StatusView {
                         .justify_center(),
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_area_reaches_the_top_right_corner() {
+        let controls = Bounds::from_corners(point(px(600.), px(24.)), point(px(1256.), px(68.)));
+        let area = toolbar_reveal_bounds(controls, px(12.), px(1280.));
+        assert!(area.contains(&point(px(1279.), px(0.))));
+        assert!(area.contains(&point(px(588.), px(79.))));
+        assert!(!area.contains(&point(px(587.), px(40.))));
+        assert!(!area.contains(&point(px(1279.), px(81.))));
     }
 }
