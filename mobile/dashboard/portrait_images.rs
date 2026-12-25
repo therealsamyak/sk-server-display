@@ -133,7 +133,14 @@ impl Dashboard {
                 };
                 let image = cx
                     .background_spawn(async move {
-                        load_wallpaper_within(&path, target, MOBILE_DECODE_BYTES).ok()
+                        load_wallpaper_within(&path, target, MOBILE_DECODE_BYTES)
+                            .inspect_err(|error| {
+                                super::report_error(format!(
+                                    "Cannot decode wallpaper {}: {error:#}",
+                                    path.display()
+                                ))
+                            })
+                            .ok()
                     })
                     .await;
                 let stored = this.update_in(cx, |this, window, cx| {

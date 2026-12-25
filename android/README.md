@@ -56,7 +56,7 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w "$pkg/$pkg.Offscreen"
 The test uses an app-owned 810×1755 virtual display and dispatches touch events to
 the test Activity. It never targets the primary display. Look for INSTRUMENTATION_CODE: -1.
 The dashboard, status-board, status-board-scrolled, gallery, selection,
-rotation, back, next, widget and relaunch PNGs are private test artifacts in the
+rotation, back, next, reopened, reopened-gallery, dismissed and widget PNGs are private test artifacts in the
 app cache. Widget files are named widget-phone, widget-overview,
 widget-containers, widget-agents, widget-services and widget-fleet. Retrieve
 them with, for example,
