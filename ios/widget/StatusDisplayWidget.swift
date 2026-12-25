@@ -3,16 +3,23 @@ import WidgetKit
 
 private struct StatusEntry: TimelineEntry {
     let date: Date
-    let reading: StatusReading?
+    let reading: StatusReading
 
     static func sample() -> StatusEntry {
         StatusEntry(date: .now, reading: status_display_read_metrics())
+    }
+
+    // No live probe. Battery -1 and zero totals draw as dashes.
+    static func unavailable() -> StatusEntry {
+        StatusEntry(date: .now, reading: StatusReading(
+            memory_available: 0, memory_total: 0, disk_available: 0, disk_total: 0,
+            offset: 0, battery: -1, charging: 0))
     }
 }
 
 private struct StatusProvider: TimelineProvider {
     func placeholder(in context: Context) -> StatusEntry {
-        StatusEntry(date: .now, reading: nil)
+        .unavailable()
     }
 
     func getSnapshot(in context: Context, completion: @escaping (StatusEntry) -> Void) {
@@ -51,15 +58,10 @@ private struct StatusWidgetView: View {
                 .font(.headline)
                 .lineLimit(1)
 
-            if let reading = entry.reading {
-                metric("Battery", reading.battery >= 0 ? "\(reading.battery)%" : "–")
-                metric("Memory", usedPercent(available: reading.memory_available, total: reading.memory_total))
-                metric("Storage", usedPercent(available: reading.disk_available, total: reading.disk_total))
-            } else {
-                metric("Battery", "–")
-                metric("Memory", "–")
-                metric("Storage", "–")
-            }
+            let reading = entry.reading
+            metric("Battery", reading.battery >= 0 ? "\(reading.battery)%" : "–")
+            metric("Memory", usedPercent(available: reading.memory_available, total: reading.memory_total))
+            metric("Storage", usedPercent(available: reading.disk_available, total: reading.disk_total))
 
             Spacer(minLength: 0)
             HStack(spacing: 3) {

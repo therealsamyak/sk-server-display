@@ -52,8 +52,8 @@ extern "C" fn status_display_launch() -> bool {
         return false;
     };
     let files = PathBuf::from(documents.to_string());
-    if std::fs::create_dir_all(files.join("portraits")).is_err() {
-        eprintln!("Could not create the portraits directory");
+    if let Err(error) = std::fs::create_dir_all(files.join("portraits")) {
+        eprintln!("Could not create the portraits directory: {error}");
     }
     ios::ffi::gpui_ios_set_embedded();
     ios::ffi::set_app_callback(Box::new(move |cx| {

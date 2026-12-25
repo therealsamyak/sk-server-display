@@ -6,7 +6,10 @@
 //! and crops and scales each image before GPUI uploads it.
 
 use super::Dashboard;
-use crate::wallpaper_decode::load_wallpaper_within;
+use crate::{
+    report_error,
+    wallpaper_decode::{load_wallpaper_within, wallpaper_decode_target},
+};
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
@@ -94,7 +97,7 @@ impl Dashboard {
         let path = self.wallpapers.portraits.get(self.wallpapers.current)?;
         Some(Request {
             path: path.clone(),
-            target: physical_size(window, window.viewport_size()),
+            target: wallpaper_decode_target(window.viewport_size(), window.scale_factor()),
         })
     }
 
@@ -107,8 +110,8 @@ impl Dashboard {
     ) {
         self.images.wanted = self.wanted_background(window);
         // The widest a gallery card gets, by its 112 px image height.
-        self.images.thumbnail_target =
-            gallery.then(|| physical_size(window, size(px(128.), px(112.))));
+        self.images.thumbnail_target = gallery
+            .then(|| wallpaper_decode_target(size(px(128.), px(112.)), window.scale_factor()));
         if !gallery {
             // Free the thumbnails and their GPU textures when the gallery closes.
             for image in self
@@ -135,7 +138,7 @@ impl Dashboard {
                     .background_spawn(async move {
                         load_wallpaper_within(&path, target, MOBILE_DECODE_BYTES)
                             .inspect_err(|error| {
-                                super::report_error(format!(
+                                report_error(format_args!(
                                     "Cannot decode wallpaper {}: {error:#}",
                                     path.display()
                                 ))
@@ -157,12 +160,4 @@ impl Dashboard {
         })
         .detach();
     }
-}
-
-fn physical_size(window: &Window, logical: Size<Pixels>) -> Size<u32> {
-    let scale = window.scale_factor();
-    Size::new(
-        (f32::from(logical.width) * scale).ceil() as u32,
-        (f32::from(logical.height) * scale).ceil() as u32,
-    )
 }

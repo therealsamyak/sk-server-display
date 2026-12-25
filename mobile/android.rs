@@ -35,7 +35,8 @@ pub extern "system" fn Java_io_github_therealsamyak_serverstatusdisplay_StatusAc
                 .with_tag("StatusDisplay"),
         );
         platform::install_panic_hook();
-        if platform::set_host_activity(env, &activity).is_err() {
+        if let Err(error) = platform::set_host_activity(env, &activity) {
+            log::error!("Could not set GPUI host activity: {error}");
             return env.throw_new(
                 jni::jni_str!("java/lang/IllegalStateException"),
                 jni::jni_str!("GPUI activity unavailable"),

@@ -4,7 +4,7 @@ mod status_board;
 mod wallpapers;
 
 use crate::{
-    reading,
+    reading, report_error,
     status_format::{format_status_clock, format_status_date},
 };
 use components::{action, metrics, row};
@@ -30,8 +30,6 @@ enum Screen {
 
 impl Dashboard {
     fn new(files: PathBuf, cx: &mut Context<Self>) -> Self {
-        #[cfg(target_os = "android")]
-        crate::android::CAN_GO_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
         let wallpapers = Wallpapers::load(files);
         cx.spawn(async move |this, cx| {
             loop {
@@ -161,19 +159,14 @@ impl Render for Dashboard {
             bottom = bottom.child("Could not save wallpaper preferences.");
         }
         content = content.child(bottom);
-        root.when_some(
-            self.images
-                .background()
-                .filter(|_| !self.wallpapers.portraits.is_empty()),
-            |root, image| {
-                root.child(
-                    img(image)
-                        .absolute()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            },
-        )
+        root.when_some(self.images.background(), |root, image| {
+            root.child(
+                img(image)
+                    .absolute()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
         .child(div().absolute().inset_0().bg(rgba(0x04091842)))
         .child(
             div()
@@ -199,13 +192,6 @@ pub fn launch(cx: &mut App, files: PathBuf) {
             dashboard
         })
     }) {
-        report_error(format!("Could not open GPUI window: {error}"));
+        report_error(format_args!("Could not open GPUI window: {error}"));
     }
-}
-
-fn report_error(message: String) {
-    #[cfg(target_os = "android")]
-    log::error!("{message}");
-    #[cfg(not(target_os = "android"))]
-    eprintln!("{message}");
 }

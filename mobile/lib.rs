@@ -14,7 +14,6 @@ mod shared;
 #[forbid(unsafe_code)]
 mod dashboard;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-#[allow(dead_code)] // The desktop wrapper is unused here.
 #[path = "../src/wallpaper/wallpaper_decode.rs"]
 #[forbid(unsafe_code)]
 mod wallpaper_decode;
@@ -36,3 +35,11 @@ use ios::reading;
 #[path = "dashboard/wallpapers.rs"]
 #[forbid(unsafe_code)]
 mod wallpapers;
+
+#[cfg(any(test, target_os = "android", target_os = "ios"))]
+fn report_error(message: std::fmt::Arguments<'_>) {
+    #[cfg(target_os = "android")]
+    log::error!("{message}");
+    #[cfg(not(target_os = "android"))]
+    eprintln!("{message}");
+}
