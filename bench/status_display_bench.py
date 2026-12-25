@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -81,14 +83,19 @@ def count_dependencies() -> int:
         capture_output=True,
         text=True,
     ).stdout
-    crates = {line.split(" (")[0].removesuffix(" (*)") for line in output.splitlines() if line.strip()}
+    crates = {line.split(" (", 1)[0] for line in output.splitlines() if line.strip()}
     return len(crates) - 1
 
 
 def run_build_bench(out: Path) -> dict:
     """Clean and incremental release builds, binary size, and dependency count."""
     target_dir = out / "target"
-    shutil.rmtree(target_dir, ignore_errors=True)
+    try:
+        shutil.rmtree(target_dir)
+    except FileNotFoundError as error:
+        # rmtree reports the root as a Path and may report entries as strings.
+        if os.fspath(error.filename) != os.fspath(target_dir):
+            raise
     print("clean release build", flush=True)
     clean_seconds = timed_cargo_build(target_dir)
     os.utime(REPO_ROOT / VIEW_FILE)
@@ -116,6 +123,7 @@ class AppProcess:
     process: subprocess.Popen
     started: float
     lines: list[tuple[float, str]] = field(default_factory=list)
+    stderr_reader: threading.Thread | None = field(default=None, init=False)
 
     def read_stderr(self) -> None:
         assert self.process.stderr is not None
@@ -131,13 +139,19 @@ class AppProcess:
         return found
 
     def stop(self) -> None:
-        if self.process.poll() is None:
-            self.process.send_signal(signal.SIGTERM)
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+        stop_process(self.process, timeout=5)
+        if self.stderr_reader is not None:
+            self.stderr_reader.join(timeout=1)
+
+
+def stop_process(process: subprocess.Popen, *, timeout: float) -> None:
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def start_app(
@@ -163,7 +177,8 @@ def start_app(
         text=True,
     )
     app = AppProcess(process, time.monotonic())
-    threading.Thread(target=app.read_stderr, daemon=True).start()
+    app.stderr_reader = threading.Thread(target=app.read_stderr, daemon=True)
+    app.stderr_reader.start()
     return app
 
 
@@ -184,26 +199,32 @@ class NestedSession:
         return env
 
     def stop(self) -> None:
-        self.kwin.terminate()
         try:
-            self.kwin.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            self.kwin.kill()
+            stop_process(self.kwin, timeout=10)
+            self.stop_bus_helpers()
+        finally:
+            stop_process(self.dbus, timeout=10)
+
+    def stop_bus_helpers(self) -> None:
+        if not self.bus_address:
+            return
         # KWin starts helper services on this bus. Stop them with the bus.
+        bus_variable = f"DBUS_SESSION_BUS_ADDRESS={self.bus_address}".encode()
         for proc in Path("/proc").iterdir():
-            if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            if not proc.name.isdigit():
+                continue
+            pid = int(proc.name)
+            if pid in (os.getpid(), self.dbus.pid, self.kwin.pid):
                 continue
             try:
                 environ = (proc / "environ").read_bytes()
             except OSError:
                 continue
-            if f"DBUS_SESSION_BUS_ADDRESS={self.bus_address}".encode() in environ:
+            if bus_variable in environ.split(b"\0"):
                 try:
-                    os.kill(int(proc.name), signal.SIGTERM)
+                    os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-        self.dbus.terminate()
-        self.dbus.wait(timeout=10)
 
 
 def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
@@ -214,26 +235,37 @@ def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
         stdout=subprocess.PIPE,
         text=True,
     )
-    assert dbus.stdout is not None
-    bus_address = dbus.stdout.readline().strip()
-    env = dict(os.environ)
-    env.pop("DISPLAY", None)
-    env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
-    kwin = subprocess.Popen(
-        ["kwin_wayland", "--virtual", "--no-lockscreen", "--socket", socket,
-         "--width", str(width), "--height", str(height)],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        assert dbus.stdout is not None
+        bus_address = dbus.stdout.readline().strip()
+        if not bus_address:
+            raise RuntimeError("private D-Bus did not report an address")
+        env = dict(os.environ)
+        env.pop("DISPLAY", None)
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
+        kwin = subprocess.Popen(
+            ["kwin_wayland", "--virtual", "--no-lockscreen", "--socket", socket,
+             "--width", str(width), "--height", str(height)],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except BaseException:
+        stop_process(dbus, timeout=10)
+        raise
     session = NestedSession(socket, bus_address, dbus, kwin)
-    for _ in range(100):
-        if (runtime_dir / socket).exists():
-            time.sleep(1.0)
-            return session
-        time.sleep(0.1)
-    session.stop()
-    raise RuntimeError("nested KWin did not start")
+    try:
+        for _ in range(100):
+            if (runtime_dir / socket).exists():
+                time.sleep(1.0)
+                return session
+            if kwin.poll() is not None:
+                break
+            time.sleep(0.1)
+        raise RuntimeError("nested KWin did not start")
+    except BaseException:
+        session.stop()
+        raise
 
 
 def cpu_seconds(pid: int) -> tuple[float, float]:
@@ -272,36 +304,67 @@ def memory_kib(pid: int) -> dict[str, int]:
     }
 
 
-def measure_startup(binary: Path, config: Path, session: NestedSession, timeout: float) -> dict:
+def measure_startup(
+    binary: Path, config: Path, session: NestedSession, timeout: float,
+) -> tuple[dict[str, dict[str, float]], dict[str, str | int]]:
     running = start_app(binary, config, session)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and "all feeds polled" not in running.milestones():
-        if running.process.poll() is not None:
-            break
-        time.sleep(0.02)
-    running.stop()
-    return running.milestones()
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and "all feeds polled" not in running.milestones():
+            if running.process.poll() is not None:
+                break
+            time.sleep(0.02)
+        exit_code = running.process.poll()
+    finally:
+        running.stop()
+    milestones = running.milestones()
+    if exit_code is not None:
+        outcome = {"status": "exited", "exit_code": exit_code}
+    elif "all feeds polled" in milestones:
+        outcome = {"status": "completed"}
+    else:
+        outcome = {"status": "timed_out"}
+    return milestones, outcome
+
+
+def capture_benchmark_screenshot(session: NestedSession, screenshot: Path) -> None:
+    try:
+        screenshot.unlink(missing_ok=True)
+        subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(screenshot)],
+                       env=session.session_env(), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30, check=True)
+        if not screenshot.is_file():
+            raise FileNotFoundError("spectacle did not create an image")
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"Could not capture benchmark screenshot {screenshot}: {error}", file=sys.stderr)
 
 
 def measure_steady(binary: Path, config: Path, session: NestedSession, warmup: float,
                    window: float, screenshot: Path | None) -> dict:
     running = start_app(binary, config, session)
-    pid = running.process.pid
-    time.sleep(warmup)
-    cpu_start, gpu_start, wall_start = cpu_seconds(pid), gpu_busy_ns(pid), time.monotonic()
-    samples = []
-    while time.monotonic() - wall_start < window:
-        time.sleep(5.0)
-        samples.append(memory_kib(pid))
-    wall = time.monotonic() - wall_start
-    cpu_end = cpu_seconds(pid)
-    cpu_percent = (cpu_end[0] - cpu_start[0]) / wall * 100.0
-    child_cpu_percent = (cpu_end[1] - cpu_start[1]) / wall * 100.0
-    gpu_percent = (gpu_busy_ns(pid) - gpu_start) / 1e9 / wall * 100.0
-    if screenshot is not None:
-        subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(screenshot)], env=session.session_env(),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-    running.stop()
+    try:
+        pid = running.process.pid
+        time.sleep(warmup)
+        cpu_start, gpu_start, wall_start = cpu_seconds(pid), gpu_busy_ns(pid), time.monotonic()
+        deadline = wall_start + window
+        samples = []
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(5.0, remaining))
+            samples.append(memory_kib(pid))
+            elapsed = time.monotonic() - wall_start
+            if elapsed >= deadline - wall_start:
+                break
+        wall = max(elapsed, time.get_clock_info("monotonic").resolution)
+        cpu_end = cpu_seconds(pid)
+        cpu_percent = (cpu_end[0] - cpu_start[0]) / wall * 100.0
+        child_cpu_percent = (cpu_end[1] - cpu_start[1]) / wall * 100.0
+        gpu_percent = (gpu_busy_ns(pid) - gpu_start) / 1e9 / wall * 100.0
+        if screenshot is not None:
+            capture_benchmark_screenshot(session, screenshot)
+    finally:
+        running.stop()
     return {
         "cpu_percent": round(cpu_percent, 2),
         "child_cpu_percent": round(child_cpu_percent, 2),
@@ -327,14 +390,18 @@ def run_runtime_bench(args: argparse.Namespace) -> dict:
     """Startup times and steady-state resource use in a nested KWin session."""
     session = start_nested_session("status-bench", args.width, args.height)
     apps = args.apps
-    results: dict = {app.key: {"startup_runs": [], "steady_runs": []} for app in apps}
+    results: dict = {
+        app.key: {"startup_runs": [], "startup_outcomes": [], "steady_runs": []}
+        for app in apps
+    }
     try:
         for run in range(args.startup_runs):
             # Alternate the order, so no app always starts second.
             order = apps if run % 2 == 0 else list(reversed(apps))
             for app in order:
-                milestones = measure_startup(app.binary, args.config, session, 30.0)
+                milestones, outcome = measure_startup(app.binary, args.config, session, 30.0)
                 results[app.key]["startup_runs"].append(milestones)
+                results[app.key]["startup_outcomes"].append(outcome)
                 print(f"startup {app.key} run {run + 1}: {json.dumps(milestones)}", flush=True)
                 time.sleep(1.0)
         for run in range(args.steady_runs):
@@ -359,6 +426,13 @@ def run_runtime_bench(args: argparse.Namespace) -> dict:
         for key in steady[0]:
             summary[f"steady {key}"] = summarize([run[key] for run in steady])
         results[app.key]["summary"] = summary
+        outcomes = results[app.key]["startup_outcomes"]
+        counts = {
+            status: sum(outcome["status"] == status for outcome in outcomes)
+            for status in ("completed", "exited", "timed_out")
+        }
+        results[app.key]["startup_counts"] = counts
+        print(f"startup outcomes {app.key}: {json.dumps(counts)}", file=sys.stderr)
     return results
 
 
@@ -386,8 +460,14 @@ def main() -> None:
     run.add_argument("--warmup", type=float, default=20.0)
     run.add_argument("--window", type=float, default=60.0)
     args = parser.parse_args()
-    if args.command == "run" and (args.startup_runs < 1 or args.steady_runs < 1):
-        parser.error("--startup-runs and --steady-runs must both be positive")
+    if args.command == "run":
+        if args.startup_runs < 1 or args.steady_runs < 1:
+            parser.error("--startup-runs and --steady-runs must both be positive")
+        if not math.isfinite(args.warmup) or args.warmup < 0:
+            parser.error("--warmup must be finite and nonnegative")
+        if not math.isfinite(args.window) or args.window <= 0:
+            parser.error("--window must be finite and positive")
+    args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.command == "build":
         results = run_build_bench(args.out)
@@ -395,8 +475,7 @@ def main() -> None:
     else:
         results = run_runtime_bench(args)
         (args.out / "run-results.json").write_text(json.dumps(results, indent=2))
-    summary = results if args.command == "build" else {key: value["summary"] for key, value in results.items()}
-    print(json.dumps(summary, indent=2))
+        print(json.dumps({key: value["summary"] for key, value in results.items()}, indent=2))
 
 
 if __name__ == "__main__":
