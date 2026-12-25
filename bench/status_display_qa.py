@@ -9,6 +9,7 @@ import argparse
 import os
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -44,15 +45,15 @@ def check_profile_refresh(
     try:
         wait_for_qa_frame(session, frames / "startup.png", "this machine")
         write_qa_profile(config, "Configured display")
-        send_qa_input(helper, session, "refresh")
+        send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(session, frames / "first-refresh.png", "configured display")
         config.unlink()
-        send_qa_input(helper, session, "refresh")
+        send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
             session, frames / "missing-config.png", "configured display", RELOAD_ERROR,
         )
         write_qa_profile(config, "Updated display")
-        send_qa_input(helper, session, "refresh")
+        send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
             session, frames / "recovered-config.png", "updated display", absent=RELOAD_ERROR,
         )
@@ -82,10 +83,7 @@ def check_unavailable_idle_inhibition(
         tops = [int(word["top"]) for word in words if word["text"].lower() in control_words]
         if max(tops) - min(tops) > 4:
             raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
-        label = next(word for word in words if word["text"].lower() == "stay")
-        x = int(label["left"]) + int(label["width"]) // 2
-        y = int(label["top"]) + int(label["height"]) // 2
-        send_qa_input(helper, session, "click", str(x), str(y))
+        click_qa_word(helper, session, words, "stay")
         failed = wait_for_qa_frame(
             session, frames / "idle-request-failed.png", "retry stay awake", absent="allow sleep",
         )
@@ -118,8 +116,8 @@ def check_gallery_search(
         time.sleep(0.35)  # GPUI installs the text input handler on the next frame.
         send_qa_input(helper, session, "type", "kokomi")
         wait_for_qa_frame(
-            session, frames / "gallery-match.png", "yolanda kokomi", "clear", "1 wallpaper",
-            absent="nilou", region=GALLERY_REGION,
+            session, frames / "gallery-match.png", "yolanda kokomi", "clear",
+            exact="1 wallpaper", absent="nilou", region=GALLERY_REGION,
         )
         send_qa_input(helper, session, "type", "z")
         words = wait_for_qa_frame(
@@ -139,26 +137,39 @@ def open_advanced_tab(
     name: str, env: dict[str, str],
 ) -> tuple[AppProcess, list[dict[str, str]]]:
     running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
-    wait_for_qa_frame(session, frames / f"{name}-startup.png", "updated display")
-    send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-    words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "settings")
-    click_qa_word(helper, session, words, "Settings")
-    words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "advanced")
-    click_qa_word(helper, session, words, "Advanced")
-    words = wait_for_qa_frame(
-        session, frames / f"{name}-off.png",
-        "use camera detection", "detected nearby", absent="sleep after", region=PICKER_REGION,
-    )
-    # Linux cannot hide its taskbar entry, so the page offers no switch for it.
-    text = " ".join(word["text"].lower() for word in words)
-    if "dock" in text or "taskbar" in text:
-        raise DashboardCheckFailed("The Advanced page offers to hide the app icon on Linux")
+    # The caller owns the app only after setup succeeds.
+    try:
+        wait_for_qa_frame(session, frames / f"{name}-startup.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "settings")
+        click_qa_word(helper, session, words, "Settings")
+        words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "advanced")
+        click_qa_word(helper, session, words, "Advanced")
+        words = wait_for_qa_frame(
+            session, frames / f"{name}-off.png",
+            "use camera detection", "detected nearby", absent="sleep after", region=PICKER_REGION,
+        )
+        # Linux cannot hide its taskbar entry, so the page offers no switch for it.
+        text = " ".join(word["text"].lower() for word in words)
+        if "dock" in text or "taskbar" in text:
+            raise DashboardCheckFailed("The Advanced page offers to hide the app icon on Linux")
+    except BaseException:
+        running.stop()
+        raise
     return running, words
 
 
-def wait_for_qa_state(state: Path, text: str, failure: str) -> None:
+def read_qa_presence(state: Path) -> dict[str, object]:
+    try:
+        with state.open("rb") as file:
+            return tomllib.load(file).get("presence", {})
+    except FileNotFoundError:
+        return {}
+
+
+def wait_for_qa_state(state: Path, key: str, expected: object, failure: str) -> None:
     deadline = time.monotonic() + 5
-    while text not in state.read_text(encoding="utf-8"):
+    while read_qa_presence(state).get(key) != expected:
         if time.monotonic() > deadline:
             raise DashboardCheckFailed(failure)
         time.sleep(0.1)
@@ -173,13 +184,13 @@ def check_sleep_without_camera(
         binary, session, helper, home, frames, "sleep", {"STATUS_DISPLAY_CAMERA_FIXTURE": ""},
     )
     try:
-        if state.exists() and "enabled = true" in state.read_text(encoding="utf-8"):
+        if read_qa_presence(state).get("enabled"):
             raise DashboardCheckFailed("Sleep was on before the user turned it on")
         click_camera_detection_switch(helper, session, words)
         wait_for_qa_frame(
             session, frames / "sleep-no-camera.png", "sleep after", "minutes", "no camera found",
         )
-        wait_for_qa_state(state, "enabled = true", "The camera detection choice was not saved")
+        wait_for_qa_state(state, "enabled", True, "The camera detection choice was not saved")
         if running.process.poll() is not None:
             raise DashboardCheckFailed("The app stopped without a camera")
         click_camera_detection_switch(helper, session, words)
@@ -187,18 +198,15 @@ def check_sleep_without_camera(
             session, frames / "sleep-turned-off.png", "use camera detection",
             absent="sleep after",
         )
-        wait_for_qa_state(state, "enabled = false", "Turning off camera detection was not saved")
+        wait_for_qa_state(state, "enabled", False, "Turning off camera detection was not saved")
     finally:
         running.stop()
 
 
-def click_sleep_time(
-    helper: Path, session: NestedSession, minutes: dict[str, str], increments: int = 1,
-) -> None:
+def click_sleep_time(helper: Path, session: NestedSession, minutes: dict[str, str]) -> None:
     left = int(minutes["left"])
     row = int(minutes["top"]) + int(minutes["height"]) // 2 + 84
-    for _ in range(increments):
-        send_qa_input(helper, session, "click", str(left + 96 - 23), str(row))
+    send_qa_input(helper, session, "click", str(left + 96 - 23), str(row))
     send_qa_input(helper, session, "click", str(left + 2 * (96 + 8) + 26), str(row))
 
 
@@ -217,13 +225,13 @@ def check_sleep_camera_choice(
             "no camera image", "sleep after", "view license", region=PICKER_REGION,
         )
         click_qa_word(helper, session, words, "USB")
-        wait_for_qa_state(state, 'camera = "fixture-camera-2"', "The camera choice was not saved")
+        wait_for_qa_state(state, "camera", "fixture-camera-2", "The camera choice was not saved")
         # The stepper and Save share the row below the two 44px text inputs.
         # Tesseract skips the filled Save button on some desktop themes.
         minutes = next(word for word in words if word["text"] == "Minutes")
         click_sleep_time(helper, session, minutes)
         wait_for_qa_state(
-            state, "absence_timeout_seconds = 360", "The typed sleep time was not saved",
+            state, "absence_timeout_seconds", 360, "The incremented sleep time was not saved",
         )
         words = wait_for_qa_frame(
             session, frames / "camera-chosen.png", "usb webcam", region=PICKER_REGION,
@@ -267,7 +275,7 @@ def main() -> None:
             check_sleep_without_camera(binary, session, helper, home, frames)
             print("PASS: Save camera detection and report a missing camera.")
             check_sleep_camera_choice(binary, session, helper, home, frames)
-            print("PASS: Save the chosen camera and a typed sleep time.")
+            print("PASS: Save the chosen camera and an incremented sleep time.")
         finally:
             session.stop()
 

@@ -91,16 +91,20 @@ def wait_for_qa_frame(
     screenshot: Path,
     *expected: str,
     absent: str = "",
+    exact: str = "",
     region: tuple[int, int, int, int] | None = None,
 ) -> list[dict[str, str]]:
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         words = read_qa_frame(session, screenshot, region)
         text = " ".join(word["text"].lower() for word in words)
-        if all(phrase in text for phrase in expected) and (not absent or absent not in text):
+        # `exact` must match whole words, so "1 wallpaper" rejects "11 wallpapers".
+        if (all(phrase in text for phrase in expected) and (not absent or absent not in text)
+                and (not exact or f" {exact} " in f" {text} ")):
             return words
         time.sleep(0.15)
-    raise DashboardCheckFailed(f"Expected {expected!r} in {screenshot.name}")
+    wanted = (*expected, exact) if exact else expected
+    raise DashboardCheckFailed(f"Expected {wanted!r} in {screenshot.name}")
 
 
 def qa_word_left(words: list[dict[str, str]], text: str) -> int:

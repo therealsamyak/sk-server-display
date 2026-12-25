@@ -38,10 +38,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<KWayland::Client::FakeInput> input(
         registry.createFakeInput(interface.name, interface.version));
     input->authenticate(QStringLiteral("Status Display QA"), QStringLiteral("Drive an isolated test window"));
-    if (action == "refresh" && argc == 2) {
-        input->requestKeyboardKeyPress(KEY_R);
-        input->requestKeyboardKeyRelease(KEY_R);
-    } else if (action == "find" && argc == 2) {
+    if (action == "find" && argc == 2) {
         input->requestKeyboardKeyPress(KEY_LEFTCTRL);
         input->requestKeyboardKeyPress(KEY_F);
         input->requestKeyboardKeyRelease(KEY_F);

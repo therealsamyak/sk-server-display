@@ -1,5 +1,5 @@
 """Exercise both agent views using isolated, synthetic provider transcripts."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -14,13 +14,16 @@ def check_agent_usage(
     projects = home / "claude" / "projects"
     sessions.mkdir(parents=True)
     projects.mkdir(parents=True)
+    # The app runs in UTC too, so a daylight saving change cannot move a record to another day.
     now = datetime.now(timezone.utc)
     with (sessions / "example.jsonl").open("w") as log:
         for index, total in enumerate([850, 1360, 470, 1820, 960, 1420, 1220]):
             usage = {"input_tokens": total * 900, "output_tokens": total * 100,
                      "cached_input_tokens": total * 700}
+            day = now.date() - timedelta(days=6 - index)
+            timestamp = now if day == now.date() else datetime.combine(day, time(12), timezone.utc)
             print(json.dumps({
-                "timestamp": (now - timedelta(days=6 - index)).isoformat(),
+                "timestamp": timestamp.isoformat(),
                 "type": "token_usage_record",
                 "payload": {"response_id": str(index), "usage": usage},
             }), file=log)
@@ -34,7 +37,7 @@ def check_agent_usage(
     config.write_text('[[host]]\nname = "Studio"\nsource = "local"\n')
     running = start_app(binary, config, session, env_overrides={
         "XDG_CONFIG_HOME": str(home), "CODEX_HOME": str(sessions.parent),
-        "CLAUDE_CONFIG_DIR": str(projects.parent),
+        "CLAUDE_CONFIG_DIR": str(projects.parent), "TZ": "UTC",
     })
     try:
         wait_for_qa_frame(session, frames / "studio.png", "studio")
