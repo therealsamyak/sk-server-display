@@ -40,6 +40,7 @@ impl Dashboard {
                         .aria_label(name.clone())
                         .aria_selected(i == current)
                         .min_w(px(58.))
+                        .max_w(px(140.))
                         .flex_1()
                         .p_1()
                         .rounded_lg()

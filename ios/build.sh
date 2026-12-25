@@ -78,7 +78,7 @@ cp widget/Info.plist PrivacyInfo.xcprivacy "$widget/"
     -c "Add :MinimumOSVersion string $minimum" \
     "$widget/Info.plist"
 xcrun --sdk "$sdk" swiftc -target "$clang_target" -sdk "$sdk_root" -parse-as-library \
-    -application-extension -module-name StatusDisplayWidget -O \
+    -application-extension -Xlinker -e -Xlinker _NSExtensionMain -module-name StatusDisplayWidget -O \
     -import-objc-header StatusMetrics.h widget/StatusDisplayWidget.swift \
     widget/InfrastructureWidgets.swift "$work/StatusMetrics.o" \
     -framework UIKit -framework Foundation -o "$widget/StatusDisplayWidget"

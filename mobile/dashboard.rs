@@ -199,6 +199,13 @@ pub fn launch(cx: &mut App, files: PathBuf) {
             dashboard
         })
     }) {
-        eprintln!("Could not open GPUI window: {error}");
+        report_error(format!("Could not open GPUI window: {error}"));
     }
+}
+
+fn report_error(message: String) {
+    #[cfg(target_os = "android")]
+    log::error!("{message}");
+    #[cfg(not(target_os = "android"))]
+    eprintln!("{message}");
 }
