@@ -76,6 +76,7 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
         .count();
     let rows = disks.iter().map(|disk: &DiskHealth| {
         let (color, state) = match disk.state {
+            DiskState::Unknown => (theme.muted(), "unknown"),
             DiskState::Passed => (theme.ok(), ""),
             DiskState::FailedSmart => (theme.bad(), "SMART failed"),
             DiskState::FailedScrutiny => (theme.warn(), "threshold"),

@@ -15,5 +15,5 @@ pub(crate) use status_style::{
     PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, StylePalette,
     plain_status_style,
 };
-pub(crate) use status_wallpaper::find_style_wallpapers;
+pub(crate) use status_wallpaper::{find_style_wallpapers, read_style_wallpapers};
 pub(crate) use wallpaper_decode::load_status_wallpaper;

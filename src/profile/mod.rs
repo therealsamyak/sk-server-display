@@ -12,7 +12,7 @@ use image::{ImageFormat, ImageReader};
 
 use crate::{
     metrics::{StatusConfig, load_status_config, status_state_path},
-    wallpaper::{StatusPlayback, find_style_wallpapers},
+    wallpaper::{StatusPlayback, read_style_wallpapers},
 };
 
 /// Filename of the configuration in a portable profile.
@@ -32,7 +32,8 @@ pub fn import_profile(source: &Path, destination: &Path) -> anyhow::Result<()> {
     let config = source.join(PROFILE_CONFIG_NAME);
     let state = status_state_path(Some(&config)).context("profile has no state path")?;
     for file in [&config, &state] {
-        portable_asset(file, Some(&source))?;
+        portable_asset(file, Some(&source))
+            .with_context(|| format!("cannot read portable profile file {}", file.display()))?;
         ensure!(
             file.is_file(),
             "portable profile is missing {}",
@@ -146,7 +147,10 @@ fn copy_presets(
     let preset_folder = PathBuf::from("presets");
     let destination = staging.join(&preset_folder);
     fs::create_dir(&destination).context("cannot create profile presets directory")?;
-    for image in find_style_wallpapers(&source).into_values() {
+    for image in read_style_wallpapers(&source)
+        .with_context(|| format!("cannot read preset folder {}", source.display()))?
+        .into_values()
+    {
         let name = image
             .file_name()
             .context("preset is missing its filename")?;
@@ -216,6 +220,19 @@ mod tests {
             appearance: Default::default(),
         });
         state
+    }
+
+    #[test]
+    fn invalid_profile_paths_are_reported_before_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("output");
+        let error = import_profile(temp.path(), &dest).unwrap_err();
+        assert!(error.to_string().contains(PROFILE_CONFIG_NAME));
+        let config =
+            write_profile_config(&temp.path().join("source"), "preset_wallpapers = 'missing'");
+        let error = export_profile(Some(&config), &dest).unwrap_err();
+        assert!(error.to_string().contains("missing"));
+        assert!(!dest.exists());
     }
 
     #[test]

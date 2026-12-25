@@ -5,7 +5,8 @@
 
 use std::{
     collections::HashMap,
-    process::Command,
+    io::{Read as _, Seek as _},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -98,7 +99,7 @@ pub(crate) struct TailscaleStatus {
     #[serde(rename = "Self")]
     pub this_machine: TailscalePeer,
     #[serde(rename = "Peer", default)]
-    pub peers: HashMap<String, TailscalePeer>,
+    pub peers: Option<HashMap<String, TailscalePeer>>,
 }
 
 #[derive(Deserialize)]
@@ -150,16 +151,43 @@ fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> 
         // CREATE_NO_WINDOW: do not flash a console window on each poll.
         command.creation_flags(0x0800_0000);
     }
-    let output = command
-        .output()
+    run_status_command(&mut command, Duration::from_secs(5))
+}
+
+fn run_status_command(command: &mut Command, timeout: Duration) -> anyhow::Result<TailscaleStatus> {
+    let command_name = command.get_program().to_string_lossy().into_owned();
+    // Anonymous files keep large tailnets from filling a pipe while we wait.
+    let mut stdout = tempfile::tempfile()?;
+    let mut stderr = tempfile::tempfile()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        .spawn()
         .with_context(|| format!("cannot run `{command_name} status --json`"))?;
-    if !output.status.success() {
-        bail!(
-            "`{command_name} status --json` failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                result?;
+                bail!("Tailscale status timed out after {timeout:?}");
+            }
+        }
+    };
+    if !status.success() {
+        stderr.rewind()?;
+        let mut message = String::new();
+        stderr.take(4096).read_to_string(&mut message)?;
+        bail!("`{command_name} status --json` failed: {}", message.trim());
     }
-    serde_json::from_slice(&output.stdout).context(
+    stdout.rewind()?;
+    serde_json::from_reader(std::io::BufReader::new(stdout)).context(
         "Tailscale status is not valid JSON. Check that `tailscale.command` runs the Tailscale CLI",
     )
 }
@@ -195,6 +223,7 @@ pub(crate) fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
     };
     let mut devices: Vec<TailnetDevice> = status
         .peers
+        .unwrap_or_default()
         .into_values()
         .map(|peer| device(peer, false))
         .collect();
@@ -206,6 +235,21 @@ pub(crate) fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_status_command_is_terminated() {
+        let error = run_status_command(Command::new("sleep").arg("30"), Duration::from_millis(50))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn accepts_empty_tailnet() {
+        let status = serde_json::from_str(r#"{"Self":{"HostName":"only"},"Peer":null}"#).unwrap();
+        assert_eq!(tailnet_devices(status).len(), 1);
+    }
 
     #[test]
     fn orders_devices_and_formats_operating_systems() {

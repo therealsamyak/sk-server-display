@@ -18,7 +18,6 @@ use crate::{
 };
 use clap::Parser;
 use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
-use time::UtcOffset;
 
 use crate::dashboard::{
     StatusDisplayApp, StatusPowerControls, StatusWindowSettings, bind_status_keys,
@@ -135,9 +134,6 @@ pub(super) fn run_status_display() {
         return;
     }
     crate::status_startup::record_process_start();
-    // Read the local offset before GPUI starts threads. The `time` crate
-    // refuses this lookup in a multithreaded process on Unix.
-    let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
     #[cfg(not(target_os = "linux"))]
     let (reloading, args) = status_startup_args();
     #[cfg(target_os = "linux")]
@@ -163,7 +159,6 @@ pub(super) fn run_status_display() {
                 .ok()
                 .and_then(|fd| fd.parse::<u32>().ok())
                 .is_some_and(|fd| PathBuf::from(format!("/proc/self/fd/{fd}")).exists()),
-        local_offset,
         config_file: StatusConfigFile::new(args.config),
     };
     let profile = match StatusDashboardProfile::load_dashboard_profile(settings, state_path) {

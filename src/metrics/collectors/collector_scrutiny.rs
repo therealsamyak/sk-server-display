@@ -40,8 +40,7 @@ pub(crate) struct ScrutinyDevice {
     pub model_name: String,
     #[serde(default)]
     pub capacity: u64,
-    #[serde(default)]
-    pub device_status: u8,
+    pub device_status: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -76,10 +75,11 @@ pub(crate) fn scrutiny_disks(response: ScrutinySummaryResponse) -> Vec<DiskHealt
             model: summary.device.model_name,
             capacity_bytes: summary.device.capacity,
             state: match summary.device.device_status {
-                0 => DiskState::Passed,
-                1 => DiskState::FailedSmart,
-                2 => DiskState::FailedScrutiny,
-                _ => DiskState::FailedBoth,
+                Some(0) => DiskState::Passed,
+                Some(1) => DiskState::FailedSmart,
+                Some(2) => DiskState::FailedScrutiny,
+                Some(3) => DiskState::FailedBoth,
+                _ => DiskState::Unknown,
             },
             temperature_celsius: summary.smart.as_ref().and_then(|s| s.temp),
             power_on_hours: summary.smart.as_ref().and_then(|s| s.power_on_hours),
@@ -98,6 +98,7 @@ mod tests {
     fn converts_summary_and_status_codes() {
         let response: ScrutinySummaryResponse = serde_json::from_str(
             r#"{"success": true, "data": {"summary": {
+                "wwn-c": {"device": {"device_name": "sdc"}},
                 "wwn-b": {"device": {"device_name": "sdb", "model_name": "HDD B", "capacity": 1000, "device_status": 2},
                           "smart": {"temp": 38, "power_on_hours": 25407, "collector_date": "2026-11-23T19:00:22Z"}},
                 "wwn-a": {"device": {"device_name": "sda", "model_name": "HDD A", "capacity": 2000, "device_status": 0}}
@@ -105,6 +106,7 @@ mod tests {
         )
         .unwrap();
         let disks = scrutiny_disks(response);
+        assert_eq!(disks[2].state, DiskState::Unknown);
         assert_eq!(disks[0].device, "sda");
         assert_eq!(disks[0].state, DiskState::Passed);
         assert_eq!(disks[0].temperature_celsius, None);

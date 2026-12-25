@@ -7,7 +7,7 @@ use time::{OffsetDateTime, UtcOffset, macros::format_description};
 const KIB: f64 = 1024.0;
 
 fn byte_unit(bytes: u64) -> (&'static str, f64) {
-    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     let mut divisor = 1.;
     let mut unit = 0;
     while bytes as f64 / divisor >= KIB && unit < units.len() - 1 {
@@ -19,7 +19,10 @@ fn byte_unit(bytes: u64) -> (&'static str, f64) {
 
 /// Formats a byte count with binary units, such as `11.2 GiB`.
 pub fn format_status_bytes(bytes: u64) -> String {
-    let (unit, divisor) = byte_unit(bytes);
+    let (mut unit, mut divisor) = byte_unit(bytes);
+    if (bytes as f64 / divisor).round() == KIB {
+        (unit, divisor) = byte_unit((divisor * KIB) as u64);
+    }
     let value = bytes as f64 / divisor;
     if divisor == 1. {
         format!("{bytes} B")
@@ -138,6 +141,7 @@ mod tests {
 
     #[test]
     fn formats_bytes_and_usage() {
+        assert_eq!(format_status_bytes(1_048_575), "1.0 MiB");
         assert_eq!(format_status_bytes(512), "512 B");
         assert_eq!(format_status_bytes(12_025_908_428), "11.2 GiB");
         assert_eq!(

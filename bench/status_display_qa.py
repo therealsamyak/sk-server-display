@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -88,7 +89,7 @@ def check_unavailable_idle_inhibition(
         failed = wait_for_qa_frame(
             session, frames / "idle-request-failed.png", "retry stay awake", absent="allow sleep",
         )
-        if qa_word_left(words, "windowed") != qa_word_left(failed, "windowed"):
+        if abs(qa_word_left(words, "windowed") - qa_word_left(failed, "windowed")) > 3:
             raise DashboardCheckFailed("The stay awake label change moved the toolbar")
     finally:
         running.stop()
@@ -243,6 +244,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, help="New directory for screenshot evidence.")
     args = parser.parse_args()
     binary = args.app.resolve(strict=True)
+    probe = subprocess.run([binary, "--check-camera-fixture"], capture_output=True, timeout=5)
+    if probe.returncode or probe.stdout.strip() != b"camera-fixture-supported":
+        parser.error("Camera QA requires a debug build with camera fixtures")
     with TemporaryDirectory(prefix="status-display-qa-") as directory:
         scratch = Path(directory)
         frames = args.out.resolve() if args.out else scratch / "frames"

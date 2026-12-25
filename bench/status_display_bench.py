@@ -386,6 +386,8 @@ def main() -> None:
     run.add_argument("--warmup", type=float, default=20.0)
     run.add_argument("--window", type=float, default=60.0)
     args = parser.parse_args()
+    if args.command == "run" and (args.startup_runs < 1 or args.steady_runs < 1):
+        parser.error("--startup-runs and --steady-runs must both be positive")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.command == "build":
         results = run_build_bench(args.out)

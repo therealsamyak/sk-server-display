@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
     Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 use crate::{
     metrics::{StatusBoard, StatusCollector},
@@ -86,7 +86,6 @@ pub struct StatusViewSettings {
     pub(super) release_check: Entity<StatusReleaseCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
-    pub local_offset: UtcOffset,
     /// The window is a Wayland layer-shell surface that covers its display.
     /// It is fullscreen, though the platform window does not say so.
     pub layer_fullscreen: bool,
