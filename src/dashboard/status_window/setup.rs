@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Size, TitlebarOptions,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, size,
+    AppContext as _, Bounds, Context, Entity, FocusHandle, TitlebarOptions, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, size,
 };
 #[cfg(target_os = "linux")]
 use gpui::{
@@ -10,7 +10,7 @@ use gpui::{
 
 use super::StatusDisplayApp;
 use crate::dashboard::status_view::{StatusView, StatusViewSettings};
-use crate::platform::{DisplayChoice, set_app_icon_hidden};
+use crate::platform::{DisplayChoice, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
 
 impl StatusDisplayApp {
     /// Opens a fullscreen or windowed status window on the current display
@@ -31,14 +31,13 @@ impl StatusDisplayApp {
         if fullscreen && !choice.layer_shell {
             return false;
         }
-        let layer_size = fullscreen.then_some(choice.bounds.size);
-        match self.open_status_window_kind(&choice, fullscreen, layer_size, Some((view, focus)), cx)
+        match self.open_status_window_kind(&choice, fullscreen, fullscreen, Some((view, focus)), cx)
         {
             Ok(window) => {
                 self.window = Some(window);
                 self.display = Some(choice);
                 self.fullscreen = fullscreen;
-                self.layer_fullscreen = layer_size.is_some();
+                self.layer_fullscreen = fullscreen;
                 true
             }
             Err(error) => {
@@ -59,7 +58,7 @@ impl StatusDisplayApp {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.fullscreen && choice.layer_shell {
-            match self.open_status_window_kind(choice, true, Some(choice.bounds.size), None, cx) {
+            match self.open_status_window_kind(choice, true, true, None, cx) {
                 Ok(window) => {
                     self.window = Some(window);
                     self.layer_fullscreen = true;
@@ -70,7 +69,7 @@ impl StatusDisplayApp {
                 ),
             }
         }
-        match self.open_status_window_kind(choice, self.fullscreen, None, None, cx) {
+        match self.open_status_window_kind(choice, self.fullscreen, false, None, cx) {
             Ok(window) => {
                 self.window = Some(window);
                 self.layer_fullscreen = false;
@@ -87,7 +86,7 @@ impl StatusDisplayApp {
         &mut self,
         choice: &DisplayChoice,
         fullscreen: bool,
-        layer_size: Option<Size<Pixels>>,
+        layer_fullscreen: bool,
         existing_view: Option<(Entity<StatusView>, Option<FocusHandle>)>,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<WindowHandle<StatusView>> {
@@ -99,9 +98,8 @@ impl StatusDisplayApp {
             ),
             cx,
         );
-        let layer_fullscreen = layer_size.is_some();
-        let window_bounds = if let Some(size) = layer_size {
-            WindowBounds::Windowed(Bounds::new(Default::default(), size))
+        let window_bounds = if layer_fullscreen {
+            WindowBounds::Windowed(Bounds::new(Default::default(), choice.bounds.size))
         } else if fullscreen {
             WindowBounds::Fullscreen(windowed)
         } else {
@@ -146,7 +144,7 @@ impl StatusDisplayApp {
         let release_check = self.release_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        let hide_app_icon = carousel.read(cx).state.hide_app_icon;
+        let hide_app_icon = HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).state.hide_app_icon;
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.

@@ -29,7 +29,7 @@ use windows::{
 
 use super::{
     BatteryReader, BatteryReading, DisplayPowerWindow, DisplaySleepRefused, IdleRequest,
-    ensure_one_active_display, windows_battery_reading,
+    ensure_one_active_display, system_battery_reading,
 };
 use crate::platform::display_windows::active_display_target_count;
 
@@ -99,11 +99,11 @@ fn battery_state() -> Option<SYSTEM_BATTERY_STATE> {
 /// Windows reports charge against the current full capacity, even on worn batteries.
 pub(super) async fn read_battery_status(_: &mut BatteryReader) -> Option<BatteryReading> {
     let state = battery_state()?;
-    let mut reading = windows_battery_reading(
+    let mut reading = system_battery_reading(
         state.AcOnLine,
         state.BatteryPresent,
         state.Charging,
-        PowerManager::RemainingChargePercent().ok(),
+        PowerManager::RemainingChargePercent().ok().map(f64::from),
     )?;
     if state.BatteryPresent && state.Rate != BATTERY_UNKNOWN_RATE {
         reading.net_watts = Some(f64::from(state.Rate.cast_signed()) / 1000.0);
@@ -222,9 +222,13 @@ fn send_wake_input() -> Result<()> {
             },
         },
     };
-    let size = i32::try_from(std::mem::size_of::<INPUT>()).context("invalid input size")?;
+    const INPUT_SIZE: i32 = {
+        let size = size_of::<INPUT>();
+        assert!(size <= i32::MAX as usize);
+        size as i32
+    };
     // SAFETY: one initialized input record with its exact size.
-    let sent = unsafe { SendInput(&[input], size) };
+    let sent = unsafe { SendInput(&[input], INPUT_SIZE) };
     ensure!(sent == 1, "could not send the wake input");
     Ok(())
 }
@@ -261,16 +265,21 @@ fn query_power_information(information: PowerInformation<'_>) -> bool {
         PowerInformation::Battery(buffer) => (
             SystemBatteryState,
             std::ptr::from_mut(buffer).cast(),
-            size_of::<SYSTEM_BATTERY_STATE>(),
+            const {
+                let size = size_of::<SYSTEM_BATTERY_STATE>();
+                assert!(size <= u32::MAX as usize);
+                size as u32
+            },
         ),
         PowerInformation::Capabilities(buffer) => (
             SystemPowerCapabilities,
             std::ptr::from_mut(buffer).cast(),
-            size_of::<SYSTEM_POWER_CAPABILITIES>(),
+            const {
+                let size = size_of::<SYSTEM_POWER_CAPABILITIES>();
+                assert!(size <= u32::MAX as usize);
+                size as u32
+            },
         ),
-    };
-    let Ok(size) = u32::try_from(size) else {
-        return false;
     };
     // SAFETY: these levels take no input. The match pairs each level with a writable buffer of its required type and size.
     unsafe { CallNtPowerInformation(level, None, 0, Some(output), size) }.is_ok()

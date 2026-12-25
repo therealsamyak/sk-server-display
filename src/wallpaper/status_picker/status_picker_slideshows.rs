@@ -114,7 +114,6 @@ impl StatusPicker {
             return false;
         };
         playlist.interval_minutes = interval;
-        cx.notify();
         true
     }
 
@@ -201,19 +200,6 @@ impl StatusPicker {
         self.select_playlist(PlaylistChoice::Custom(name), window, cx);
         self.focus_status_picker(window, cx);
         self.save(rename, cx);
-    }
-
-    /// Moves a slideshow entry to another position in the play order (drag to reorder).
-    fn move_style(&mut self, index: usize, destination: usize, cx: &mut Context<Self>) {
-        if let Some(playlist) = self.selected_playlist_mut()
-            && index != destination
-            && index < playlist.styles.len()
-            && destination < playlist.styles.len()
-        {
-            let style = playlist.styles.remove(index);
-            playlist.styles.insert(destination, style);
-            self.save(None, cx);
-        }
     }
 
     fn remove_style(&mut self, index: usize, cx: &mut Context<Self>) {

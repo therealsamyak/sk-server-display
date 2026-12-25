@@ -44,12 +44,9 @@ impl Event {
         }
     }
 
-    pub(super) fn merge(&mut self, copy: Self) {
+    pub(super) fn merge(&mut self, copy: Self, key: Key) {
         self.day = self.day.min(copy.day);
-        self.tokens.input = self.tokens.input.max(copy.tokens.input);
-        self.tokens.output = self.tokens.output.max(copy.tokens.output);
-        self.tokens.cached = self.tokens.cached.max(copy.tokens.cached);
-        self.tokens.written = self.tokens.written.max(copy.tokens.written);
+        self.tokens = self.tokens.merge(copy.tokens, key);
     }
 }
 
@@ -72,14 +69,48 @@ impl Tokens {
     fn codex(usage: &Value) -> Option<Self> {
         let input = usage.get("input_tokens")?.as_u64()?;
         let output = usage.get("output_tokens")?.as_u64()?;
-        let cached = count(usage, "cached_input_tokens").min(input);
-        let written = count(usage, "cache_write_input_tokens").min(input - cached);
-        Some(Self {
+        Some(Self::split_codex_input(
+            input,
+            output,
+            count(usage, "cached_input_tokens"),
+            count(usage, "cache_write_input_tokens"),
+        ))
+    }
+
+    fn split_codex_input(input: u64, output: u64, cached: u64, written: u64) -> Self {
+        let cached = cached.min(input);
+        let written = written.min(input - cached);
+        Self {
             input: input - cached - written,
             output,
             cached,
             written,
-        })
+        }
+    }
+
+    fn codex_input(self) -> u64 {
+        self.input + self.cached + self.written
+    }
+
+    fn merge(self, copy: Self, key: Key) -> Self {
+        let output = self.output.max(copy.output);
+        let cached = self.cached.max(copy.cached);
+        let written = self.written.max(copy.written);
+        if matches!(key, Key::CodexRequest(..)) {
+            // Copies can report different cache breakdowns of the same input budget.
+            return Self::split_codex_input(
+                self.codex_input().max(copy.codex_input()),
+                output,
+                cached,
+                written,
+            );
+        }
+        Self {
+            input: self.input.max(copy.input),
+            output,
+            cached,
+            written,
+        }
     }
 
     fn claude(usage: &Value) -> Self {
@@ -158,8 +189,6 @@ impl Parser {
                 else {
                     return Ok(None);
                 };
-                let timestamp = timestamp(record).ok_or(())?;
-                let tokens = Tokens::codex(&payload["usage"]).ok_or(())?;
                 let thread = payload["thread_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -167,6 +196,8 @@ impl Parser {
                 if matches!((self.session, thread), (Some(session), Some(id)) if session != id) {
                     return Ok(None);
                 }
+                let timestamp = timestamp(record).ok_or(())?;
+                let tokens = Tokens::codex(&payload["usage"]).ok_or(())?;
                 self.ledger_active = true;
                 Ok(Some(Event::new(
                     timestamp,
@@ -238,6 +269,6 @@ fn count(record: &Value, name: &str) -> u64 {
     record[name].as_u64().unwrap_or(0)
 }
 
-fn hash(value: impl Hash) -> u64 {
+pub(super) fn hash(value: impl Hash) -> u64 {
     BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
 }

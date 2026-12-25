@@ -5,11 +5,11 @@ use gpui::{
     Role, Stateful, StyleRefinement, Window, div, linear_color_stop, linear_gradient, prelude::*,
     px, relative, rgb,
 };
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 use super::{
     FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
-    status_slideshow_swipe::SWIPE_SLOP,
+    status_slideshow_swipe::mouse_click_exceeded_slop,
 };
 use crate::dashboard::status_elements::{centered_row, status_column, status_text};
 use crate::{
@@ -72,7 +72,7 @@ fn feed_alert(
             format!("{} is offline.", name()),
             format!(
                 "Retrying every {}.",
-                format_status_age(feed.policy.poll_interval)
+                format_status_age(feed.spec.poll_interval)
             ),
         ),
         FeedFreshness::Waiting | FeedFreshness::Live => return None,
@@ -80,7 +80,6 @@ fn feed_alert(
     Some(alert_row(s, theme, color, title, detail))
 }
 
-/// Alert with a title and detail in the dashboard's current theme.
 pub(super) fn alert_row(
     s: Scale,
     theme: StatusTheme,
@@ -120,9 +119,7 @@ pub(super) const CONTROL_VERTICAL_PADDING: f32 = 4.;
 /// Scale and theme used by the top controls and modal actions.
 #[derive(Clone, Copy)]
 pub(super) struct StatusControls<'a> {
-    /// Dashboard control scale.
     pub(super) s: Scale<'a>,
-    /// Dashboard control colors.
     pub(super) theme: StatusTheme,
 }
 
@@ -170,11 +167,8 @@ impl StatusControls<'_> {
             .border_color(self.theme.panel_border())
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
-                if let ClickEvent::Mouse(event) = event {
-                    let movement = event.up.position - event.down.position;
-                    if movement.x.abs().max(movement.y.abs()) >= SWIPE_SLOP {
-                        return;
-                    }
+                if mouse_click_exceeded_slop(event) {
+                    return;
                 }
                 on_click(event, window, cx);
             })
@@ -216,7 +210,7 @@ impl StatusView {
         layout: StatusLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let expandable = feed.spec.collector.has_expandable_panel();
+        let expandable = feed.spec.collector.feed_expansion_group().is_some();
         let panel = &panels.regular[index];
         if band && !expandable {
             let style = StyleRefinement::default().min_w_0();
@@ -264,7 +258,7 @@ impl StatusView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let controls = StatusControls { s, theme };
-        let ready = self.preview_ready(preview);
+        let ready = preview.loaded;
         let message = self.preview_error.clone().unwrap_or_else(|| {
             if ready {
                 preview.title.clone()
@@ -348,23 +342,16 @@ impl StatusView {
         .collect();
         let board = self.board.read(cx);
         for feed in board.status_feeds() {
-            if let Some(change) = board.next_freshness_change(feed) {
+            let (freshness, next_change) = board.feed_freshness(feed);
+            if let Some(change) = next_change {
                 self.redraw.redraw_after(change);
             }
-            if let Some(alert) =
-                feed_alert(s, theme, feed, board.feed_freshness(feed), &self.redraw)
-            {
+            if let Some(alert) = feed_alert(s, theme, feed, freshness, &self.redraw) {
                 alerts.push(alert.into_any_element());
             }
         }
 
-        let clock = status_clock(
-            s,
-            style,
-            now,
-            UtcOffset::from_whole_seconds(chrono::Local::now().offset().local_minus_utc())
-                .unwrap_or(UtcOffset::UTC),
-        );
+        let clock = status_clock(s, style, now);
         let notices = status_column().w_full().gap(s(8.)).children(alerts);
         match style.arrangement {
             StyleArrangement::Band => {
@@ -431,15 +418,13 @@ impl StatusView {
                 }
             }
         }
-        let host_count = host_panels.len();
         let column = |panels: Vec<AnyElement>, grow: f32| {
             (!panels.is_empty()).then(|| panel_column(grow).gap(s(PANEL_GAP)).children(panels))
         };
-        let host_columns = if host_count <= 2 {
-            let grow = if host_count == 1 { 1.3 } else { 1. };
+        let host_columns = if host_panels.len() == 2 {
             host_panels
                 .into_iter()
-                .filter_map(|panel| column(vec![panel], grow))
+                .filter_map(|panel| column(vec![panel], 1.))
                 .collect()
         } else {
             column(host_panels, 1.3).into_iter().collect::<Vec<_>>()
@@ -542,8 +527,6 @@ impl StatusView {
     }
 }
 
-/// One column of a side area: the clock block with its anchor, if any, and
-/// the panels.
 type SideColumn = (Option<(StyleAnchor, Div)>, Vec<AnyElement>, f32);
 
 /// Width share of the services, disks, and tailnet column next to a host
@@ -590,14 +573,10 @@ fn side_column(
         (Some((clock_anchor, clock)), Some(stack)) => {
             let clock = clock.flex_none();
             // A free space between the two blocks puts each at its own edge.
-            let spacer = (clock_anchor != anchor).then(|| div().flex_1());
-            let column = column.when(
-                clock_anchor == StyleAnchor::Bottom && anchor == StyleAnchor::Bottom,
-                |column| column.justify_end(),
-            );
+            let spacer = div().flex_1();
             match clock_anchor {
-                StyleAnchor::Top => column.child(clock).children(spacer).child(stack),
-                StyleAnchor::Bottom => column.child(stack).children(spacer).child(clock),
+                StyleAnchor::Top => column.child(clock).child(spacer).child(stack),
+                StyleAnchor::Bottom => column.child(stack).child(spacer).child(clock),
             }
         }
         (Some((clock_anchor, clock)), None) => column
@@ -636,8 +615,8 @@ fn area_shade(
     }
 }
 
-/// Clock and date for the selected wallpaper.
-fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime, offset: UtcOffset) -> Div {
+fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime) -> Div {
+    let offset = now.offset();
     let kind = style.kind;
     let theme = StatusTheme(style.palette);
     status_column().min_w_0().gap(s(16.)).child(

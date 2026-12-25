@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
-use gpui::{Context, EntityId, WeakEntity};
+use gpui::{Context, EntityId, WeakEntity, Window};
 
 use super::StatusDisplayApp;
+use crate::dashboard::status_view::StatusView;
 use crate::wallpaper::StatusPicker;
 
 const WALLPAPER_CHOOSER_FOCUS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -75,19 +76,48 @@ impl StatusDisplayApp {
         if self.reopen_status_window(true, view, focus, cx) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         } else {
-            let display = self.status_displays(cx).choose(self.selector, cx);
-            if window
-                .update(cx, |view, window, cx| {
-                    if let Some(display) = &display {
-                        view.update_display_label(&display.label, cx);
-                    }
-                    window.toggle_fullscreen();
-                })
-                .is_ok()
-            {
-                self.display = display;
+            let app = cx.weak_entity();
+            let updated = window.update(cx, |view, window, cx| {
+                self.record_window_display(view, window, cx);
+                // Native Wayland fullscreen leaves the output to the compositor,
+                // which reports it after this call.
+                let view_entity = cx.entity().downgrade();
+                window
+                    .observe_window_display(move |window, cx| {
+                        // A windowed dashboard can move without changing its display.
+                        if !window.is_fullscreen() {
+                            return;
+                        }
+                        let _ = app.update(cx, |app, cx| {
+                            view_entity.update(cx, |view, cx| {
+                                app.record_window_display(view, window, cx);
+                            })
+                        });
+                    })
+                    .detach();
+                window.toggle_fullscreen();
+            });
+            if updated.is_ok() {
                 self.fullscreen = true;
             }
         }
+    }
+
+    /// Record and label the output that holds the status window.
+    fn record_window_display(
+        &mut self,
+        view: &mut StatusView,
+        window: &Window,
+        cx: &mut Context<StatusView>,
+    ) {
+        self.display = window.display(cx).and_then(|display| {
+            self.status_displays(cx)
+                .describe_display(display.id(), "current")
+        });
+        let label = self
+            .display
+            .as_ref()
+            .map_or("Current display", |choice| choice.label.as_str());
+        view.update_display_label(label, cx);
     }
 }

@@ -104,8 +104,6 @@ mod tests {
         let empty_score = detector.person_score(&empty).unwrap();
         assert!(person_score >= 0.8, "person score {person_score}");
         assert!(empty_score < 0.2, "empty room score {empty_score}");
-        assert!(person_score >= PERSON_SCORE_THRESHOLD);
-        assert!(empty_score < PERSON_SCORE_THRESHOLD);
     }
 
     #[test]

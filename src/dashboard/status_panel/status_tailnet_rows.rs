@@ -21,7 +21,6 @@ impl CardedTailnetDevices {
         }
     }
 
-    /// Lists the devices shown in the Tailnet panel.
     pub(super) fn visible_devices<'a>(
         &'a self,
         devices: &'a [TailnetDevice],

@@ -122,8 +122,8 @@ pub(super) fn open_presence_camera(
         RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut camera = Camera::with_backend(choice.index.clone(), any_format, backend)
         .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
-    // The camera opens by index. If the chosen camera disconnected after the
-    // list, another camera can have its index. Never watch another camera.
+    // The camera opens by index, which another camera may have taken since
+    // discovery. Recheck the camera's ID and name before streaming.
     if !opened_presence_camera_matches(camera.info(), &choice) {
         return Err(PresenceFailure::CameraMissing.into());
     }

@@ -87,8 +87,8 @@ pub(super) fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCamera
 /// `/dev/v4l/by-id` link, which stays the same when device numbers change.
 /// Without that link, or for a camera with no serial number, the ID is the
 /// camera's sysfs device path and name.
-/// The device path names the bus port, so another camera that later gets the
-/// same `/dev/videoN` node has another ID, even when it is the same model.
+/// The device path names the bus port. Identical serial-less cameras on the
+/// same port can share an ID.
 #[cfg(target_os = "linux")]
 pub(super) fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     use std::{fs, path::PathBuf};
@@ -97,10 +97,10 @@ pub(super) fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCamera
         return None;
     };
     let node_index = fs::read_to_string(format!("/sys/class/video4linux/video{number}/index")).ok();
-    if !v4l_primary_node(node_index.as_deref()) || !v4l_capture_node(*number) {
+    let node = PathBuf::from(format!("/dev/video{number}"));
+    if !v4l_primary_node(node_index.as_deref()) || !v4l_capture_node(&node) {
         return None;
     }
-    let node = PathBuf::from(format!("/dev/video{number}"));
     let stable_link = fs::read_dir("/dev/v4l/by-id").ok().and_then(|links| {
         links
             .filter_map(Result::ok)
@@ -125,22 +125,20 @@ pub(super) fn presence_camera_choice(info: &CameraInfo) -> Option<PresenceCamera
     })
 }
 
-/// False for a node that cannot capture video, such as an idle loopback
-/// output device. A node that does not open stays in the list, so the camera
-/// error, such as missing permission, shows when the camera opens.
+/// Checks for the single-plane capture API used by the Linux backend.
+/// A node that fails the probe stays listed so opening it can report the error.
 #[cfg(target_os = "linux")]
-fn v4l_capture_node(number: u32) -> bool {
-    use v4l::capability::Flags;
-
-    let Ok(number) = usize::try_from(number) else {
-        return true;
-    };
-    match v4l::Device::new(number).and_then(|device| device.query_caps()) {
-        Ok(caps) => caps
-            .capabilities
-            .intersects(Flags::VIDEO_CAPTURE | Flags::VIDEO_CAPTURE_MPLANE),
+fn v4l_capture_node(node: &std::path::Path) -> bool {
+    match v4l::Device::with_path(node).and_then(|device| device.query_caps()) {
+        Ok(caps) => v4l_single_plane_capture(caps.capabilities),
         Err(_) => true,
     }
+}
+
+/// True for a single-plane capture node. Multi-plane capture is another API.
+#[cfg(target_os = "linux")]
+pub(super) fn v4l_single_plane_capture(capabilities: v4l::capability::Flags) -> bool {
+    capabilities.contains(v4l::capability::Flags::VIDEO_CAPTURE)
 }
 
 /// True for the first video node of a Linux device, or when sysfs has no index.
@@ -149,10 +147,7 @@ pub(super) fn v4l_primary_node(sysfs_index: Option<&str>) -> bool {
     sysfs_index.is_none_or(|index| index.trim() == "0")
 }
 
-/// True when the opened camera is the camera that the list chose.
-///
-/// The ID and the name must both match, so a different camera at the same
-/// index never passes.
+/// Checks the opened camera against the ID and name recorded during discovery.
 pub(super) fn opened_presence_camera_matches(
     opened: &CameraInfo,
     choice: &PresenceCameraChoice,

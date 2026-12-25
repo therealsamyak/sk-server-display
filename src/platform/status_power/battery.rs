@@ -5,7 +5,7 @@ use gpui::{Context, EventEmitter, Task};
 use super::platform;
 
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
-pub(super) const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
+const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
 
 /// Maintains the battery label for the computer running the dashboard.
 pub(crate) struct LocalBatteryStatus {
@@ -27,8 +27,9 @@ pub(crate) struct BatteryReading {
     pub on_battery: bool,
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 impl BatteryReading {
-    pub(super) fn new(label: String) -> Self {
+    fn new(label: String) -> Self {
         Self {
             label,
             net_watts: None,
@@ -55,7 +56,10 @@ impl LocalBatteryStatus {
                 if status
                     .update(cx, |status, cx| {
                         if status.reading != reading {
-                            let old_label = status.battery_label();
+                            let old_label = status
+                                .reading
+                                .as_ref()
+                                .map(|reading| reading.label.as_str());
                             let new_label = reading.as_ref().map(|reading| reading.label.as_str());
                             if old_label != new_label {
                                 cx.emit(BatteryLabelChanged);
@@ -77,11 +81,6 @@ impl LocalBatteryStatus {
         }
     }
 
-    /// Returns the most recent local battery label.
-    pub(crate) fn battery_label(&self) -> Option<&str> {
-        self.battery_reading().map(|reading| reading.label.as_str())
-    }
-
     /// Returns the operating system's latest battery telemetry.
     pub(crate) fn battery_reading(&self) -> Option<&BatteryReading> {
         self.reading.as_ref()
@@ -101,10 +100,7 @@ pub(super) enum BatteryPowerState {
     OnBattery,
 }
 
-pub(super) fn format_battery_status(
-    percent: Option<f64>,
-    state: Option<BatteryPowerState>,
-) -> Option<String> {
+fn format_battery_status(percent: Option<f64>, state: Option<BatteryPowerState>) -> Option<String> {
     let percent = percent.filter(|value| (0.0..=100.0).contains(value));
     let state = state.map(|state| match state {
         BatteryPowerState::Charging => "charging",
@@ -119,17 +115,16 @@ pub(super) fn format_battery_status(
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
-pub(super) fn windows_battery_reading(
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+pub(super) fn system_battery_reading(
     ac: bool,
     present: bool,
     charging: bool,
-    charge_percent: Option<i32>,
+    percent: Option<f64>,
 ) -> Option<BatteryReading> {
     if !present {
         return ac.then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()));
     }
-    let percent = charge_percent.map(f64::from);
     let state = if charging {
         BatteryPowerState::Charging
     } else if ac {

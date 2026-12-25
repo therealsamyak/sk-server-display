@@ -11,8 +11,8 @@ use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::status_style::{
-    NO_AREA, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea, StyleArrangement,
-    StyleTone, plain_status_style, status_style_by_name,
+    NO_AREA, PLAIN_STATUS_STYLE, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea,
+    StyleArrangement, StyleTone, status_style_by_name,
 };
 
 /// A saved wallpaper selection. Imported IDs remain stable when the name changes.
@@ -58,7 +58,7 @@ impl WallpaperId {
             Self::Preset(preset) => *status_style_by_name(preset),
             Self::Imported(_) => self
                 .find_imported_wallpaper(imports)
-                .map_or_else(plain_status_style, ImportedWallpaper::wallpaper_style),
+                .map_or(PLAIN_STATUS_STYLE, ImportedWallpaper::wallpaper_style),
         }
     }
 
@@ -70,10 +70,13 @@ impl WallpaperId {
         }
     }
 
-    /// A display name for a built-in background.
-    pub fn wallpaper_title(self) -> String {
+    /// The name to show: the saved name of an import, or the preset's title.
+    pub fn wallpaper_title(self, imports: &[ImportedWallpaper]) -> String {
         if self == Self::PLAIN {
             return "Solid background".into();
+        }
+        if let Some(import) = self.find_imported_wallpaper(imports) {
+            return import.name.clone();
         }
         self.wallpaper_key()
             .split('-')
@@ -105,13 +108,11 @@ pub struct ImportedWallpaper {
 impl ImportedWallpaper {
     /// Allocate the next stable import ID.
     pub(super) fn next_import_id(imports: &[Self]) -> anyhow::Result<NonZeroU32> {
-        let last = imports
+        imports
             .iter()
-            .map(|entry| entry.id.get())
+            .map(|entry| entry.id)
             .max()
-            .unwrap_or(0);
-        last.checked_add(1)
-            .and_then(NonZeroU32::new)
+            .map_or(Some(NonZeroU32::MIN), |last| last.checked_add(1))
             .context("wallpaper collection has no free IDs")
     }
 
@@ -127,7 +128,7 @@ impl ImportedWallpaper {
 
     /// Derive the complete display style for this image.
     pub fn wallpaper_style(&self) -> StatusStyle {
-        let mut style = plain_status_style();
+        let mut style = PLAIN_STATUS_STYLE;
         let (scrim, panel, shade) = match self.appearance {
             PanelAppearance::Glass => (0.32, 0.78, 0.20),
             PanelAppearance::Opaque => (0.48, 1.0, 0.30),

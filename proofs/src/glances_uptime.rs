@@ -16,6 +16,9 @@ mod proofs {
             + u128::from(hours) * 3_600
             + u128::from(minutes) * 60
             + u128::from(seconds);
-        assert_eq!(total.map(u128::from), (exact <= u128::from(u64::MAX)).then_some(exact));
+        assert_eq!(
+            total.map(u128::from),
+            (exact <= u128::from(u64::MAX)).then_some(exact)
+        );
     }
 }

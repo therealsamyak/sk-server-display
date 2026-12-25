@@ -113,11 +113,14 @@ impl DisplayPowerMonitor {
     }
 }
 
+const CAFFEINATE: &str = "/usr/bin/caffeinate";
+const CAFFEINATE_WAKE_ARGS: [&str; 3] = ["-u", "-t", "1"];
+
 /// Sleeps the displays with `pmset`, or wakes them with a user activity
 /// assertion from `caffeinate`. The computer stays awake.
 pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result<()> {
     if on {
-        return run_display_power_command("/usr/bin/caffeinate", &["-u", "-t", "1"]);
+        return run_display_power_command(CAFFEINATE, &CAFFEINATE_WAKE_ARGS);
     }
     // GPUI lists active displays, which hide hardware mirrors. `pmset`
     // sleeps every display, so count online displays first.
@@ -133,8 +136,8 @@ pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result
 /// cannot wait. `caffeinate -u -t 1` holds its assertion for one second
 /// before it exits, longer than GPUI waits at quit.
 pub(crate) fn start_display_wake() -> Result<()> {
-    std::process::Command::new("/usr/bin/caffeinate")
-        .args(["-u", "-t", "1"])
+    std::process::Command::new(CAFFEINATE)
+        .args(CAFFEINATE_WAKE_ARGS)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

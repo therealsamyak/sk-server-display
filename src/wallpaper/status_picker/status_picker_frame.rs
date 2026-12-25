@@ -5,9 +5,9 @@ use gpui::{
 };
 
 use super::{
-    ButtonTone, PICKER_BG, PICKER_BORDER, PICKER_FOCUS, PICKER_MUTED, PICKER_TEXT, PickerPage,
-    StatusPicker, button, picker_column, picker_heading, picker_heading_row, selected_tone,
-    validation_notice, wrapping_picker_row,
+    ButtonTone, PICKER_BG, PICKER_BORDER, PICKER_MUTED, PICKER_TEXT, PickerPage, StatusPicker,
+    button, picker_column, picker_heading, picker_heading_row, selected_tone, validation_notice,
+    wrapping_picker_row,
 };
 use crate::status_fonts::STATUS_SANS_FONT_FAMILY;
 
@@ -80,9 +80,11 @@ impl StatusPicker {
                     let selected = page == selected_page;
                     button(id, label, selected_tone(selected))
                         .aria_selected(selected)
-                        .border_color(rgb(if selected { PICKER_FOCUS } else { PICKER_BG }))
-                        .text_color(rgb(if selected { PICKER_FOCUS } else { PICKER_MUTED }))
-                        .when(!selected, |tab| tab.bg(rgb(PICKER_BG)))
+                        .when(!selected, |tab| {
+                            tab.bg(rgb(PICKER_BG))
+                                .border_color(rgb(PICKER_BG))
+                                .text_color(rgb(PICKER_MUTED))
+                        })
                         .font_weight(FontWeight::SEMIBOLD)
                         .on_click(cx.listener(move |picker, _, window, cx| {
                             picker.set_page(page, window, cx);

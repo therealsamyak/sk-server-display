@@ -39,15 +39,14 @@ const SETTINGS_LABEL: &str = "Settings";
 /// Every label of the stay awake button. The button keeps the width of the
 /// widest one, so a state change never shifts the toolbar.
 const KEEP_AWAKE_LABELS: &[&str] = &[
-    "Stay awake",
+    keep_awake_label(IdlePowerState::Off),
     #[cfg(target_os = "linux")]
-    "Cancel stay awake",
-    "Allow sleep",
-    "Retry stay awake",
+    keep_awake_label(IdlePowerState::Pending),
+    keep_awake_label(IdlePowerState::Active),
+    keep_awake_label(IdlePowerState::Failed),
 ];
 
-/// Label of the stay awake button for an idle power state.
-fn keep_awake_label(state: IdlePowerState) -> &'static str {
+const fn keep_awake_label(state: IdlePowerState) -> &'static str {
     match state {
         IdlePowerState::Off => "Stay awake",
         #[cfg(target_os = "linux")]
@@ -365,25 +364,5 @@ impl StatusView {
                         .justify_center(),
                 ))
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keep_awake_width_covers_every_label() {
-        let states = [
-            IdlePowerState::Off,
-            #[cfg(target_os = "linux")]
-            IdlePowerState::Pending,
-            IdlePowerState::Active,
-            IdlePowerState::Failed,
-        ];
-        for state in states {
-            assert!(KEEP_AWAKE_LABELS.contains(&keep_awake_label(state)));
-        }
-        assert_eq!(KEEP_AWAKE_LABELS.len(), states.len());
     }
 }

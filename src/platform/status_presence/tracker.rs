@@ -44,22 +44,17 @@ impl<T: PresenceTime> PresenceTracker<T> {
             self.last_seen = now;
             return std::mem::take(&mut self.asleep).then_some(PresenceDisplayCommand::Wake);
         }
-        self.check_absence(now)
+        if !self.asleep && self.time_until_sleep(now).is_zero() {
+            self.asleep = true;
+            return Some(PresenceDisplayCommand::Sleep);
+        }
+        None
     }
 
     /// Time left before the display sleeps with no person.
     pub(super) fn time_until_sleep(&self, now: T) -> Duration {
         self.timeout
             .saturating_sub(now.saturating_duration_since(self.last_seen))
-    }
-
-    /// Sleeps the display after the timeout with no person.
-    fn check_absence(&mut self, now: T) -> Option<PresenceDisplayCommand> {
-        if !self.asleep && now.saturating_duration_since(self.last_seen) >= self.timeout {
-            self.asleep = true;
-            return Some(PresenceDisplayCommand::Sleep);
-        }
-        None
     }
 
     /// Keeps the display on and starts a new absence period.
@@ -106,10 +101,10 @@ mod tests {
             None
         );
         assert_eq!(
-            tracker.check_absence(start + TIMEOUT),
+            tracker.observe_frame(false, start + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
-        assert_eq!(tracker.check_absence(start + TIMEOUT * 2), None);
+        assert_eq!(tracker.observe_frame(false, start + TIMEOUT * 2), None);
         assert!(tracker.asleep);
     }
 
@@ -119,9 +114,9 @@ mod tests {
         let mut tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
         let seen = start + Duration::from_secs(20);
         assert_eq!(tracker.observe_frame(true, seen), None);
-        assert_eq!(tracker.check_absence(start + TIMEOUT), None);
+        assert_eq!(tracker.observe_frame(false, start + TIMEOUT), None);
         assert_eq!(
-            tracker.check_absence(seen + TIMEOUT),
+            tracker.observe_frame(false, seen + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
         assert_eq!(tracker.observe_frame(false, seen + TIMEOUT * 2), None);
@@ -137,17 +132,17 @@ mod tests {
         let start = Instant::now();
         let mut tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
         assert_eq!(
-            tracker.check_absence(start + TIMEOUT),
+            tracker.observe_frame(false, start + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
         tracker.cancel_sleep(start + TIMEOUT);
         assert!(!tracker.asleep);
         assert_eq!(
-            tracker.check_absence(start + TIMEOUT * 2 - Duration::from_secs(1)),
+            tracker.observe_frame(false, start + TIMEOUT * 2 - Duration::from_secs(1)),
             None
         );
         assert_eq!(
-            tracker.check_absence(start + TIMEOUT * 2),
+            tracker.observe_frame(false, start + TIMEOUT * 2),
             Some(PresenceDisplayCommand::Sleep)
         );
     }

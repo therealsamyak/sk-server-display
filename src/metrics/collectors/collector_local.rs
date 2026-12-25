@@ -22,7 +22,6 @@ struct LocalSampler {
     components: Option<Components>,
 }
 
-/// Local collector for the machine that runs the display.
 #[derive(Clone, Default)]
 pub struct LocalCollector {
     sampler: Arc<Mutex<Option<LocalSampler>>>,
@@ -59,12 +58,10 @@ impl LocalCollector {
             .map_err(|_| anyhow::anyhow!("local metrics lock is poisoned"))?;
         // Windows sensors initialize an MTA, so construct the sampler on the
         // polling worker. GPUI needs the main thread in an STA for OLE.
-        if sampler.is_none() {
-            *sampler = Some(LocalSampler::new()?);
-        }
-        let sampler = sampler
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("local sampler unavailable"))?;
+        let sampler = match &mut *sampler {
+            Some(sampler) => sampler,
+            slot => slot.insert(LocalSampler::new()?),
+        };
         sampler.system.refresh_cpu_usage();
         sampler.system.refresh_memory();
         sampler.networks.refresh(true);
@@ -100,8 +97,6 @@ impl LocalCollector {
                 .filter_map(|c| c.temperature())
                 .reduce(f32::max)
         });
-        // Windows has no load average.
-        let load = System::load_average().ok().map(|load| load.one as f32);
         let system = &sampler.system;
 
         Ok(HostMetrics {
@@ -112,7 +107,7 @@ impl LocalCollector {
             disk_used_bytes: system_disk.map(|(total, available)| total - available),
             disk_total_bytes: system_disk.map(|(total, _)| total),
             temperature_celsius: temperature,
-            load_1m: load.filter(|load| cfg!(not(target_os = "windows")) || *load > 0.0),
+            load_1m: System::load_average().ok().map(|load| load.one as f32),
             uptime_seconds: System::uptime().ok(),
             network_receive_rate: interface.map(|data| data.received() as f64 / seconds),
             network_send_rate: interface.map(|data| data.transmitted() as f64 / seconds),

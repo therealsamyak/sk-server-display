@@ -12,7 +12,6 @@ pub(super) struct BtopPalette {
     pub(super) theme: StatusTheme,
     /// Fill for the btop window.
     pub(super) surface: Hsla,
-    /// Opacity of the colored btop section borders.
     pub(super) section_border_opacity: f32,
 }
 
@@ -94,7 +93,7 @@ fn relative_luminance(color: Rgba) -> f32 {
 mod tests {
     use super::*;
     use crate::dashboard::status_graph::GRAPH_BAR_OPACITY;
-    use crate::wallpaper::{StatusCarousel, StatusPlayback, WallpaperId, plain_status_style};
+    use crate::wallpaper::{PLAIN_STATUS_STYLE, StatusCarousel, StatusPlayback, WallpaperId};
 
     #[test]
     fn btop_light_presets_keep_text_and_plot_marks_readable() {
@@ -138,21 +137,14 @@ mod tests {
 
     #[test]
     fn btop_dark_palette_preserves_the_existing_glass_and_ink() {
-        let style = plain_status_style();
+        let style = PLAIN_STATUS_STYLE;
         let palette = BtopPalette::from_wallpaper(style);
         let original = StatusTheme(style.palette);
-        let rgba = |color: Hsla| u32::from(Rgba::from(color));
-        assert_eq!(
-            rgba(palette.surface),
-            rgba(original.background().alpha(0.96))
-        );
-        assert_eq!(rgba(palette.theme.text()), rgba(original.text()));
-        assert_eq!(rgba(palette.theme.faint()), rgba(original.faint()));
-        assert_eq!(rgba(palette.theme.ok()), rgba(original.ok()));
-        assert_eq!(
-            rgba(palette.theme.panel_border()),
-            rgba(original.panel_border())
-        );
+        assert_eq!(palette.surface, original.background().alpha(0.96));
+        assert_eq!(palette.theme.text(), original.text());
+        assert_eq!(palette.theme.faint(), original.faint());
+        assert_eq!(palette.theme.ok(), original.ok());
+        assert_eq!(palette.theme.panel_border(), original.panel_border());
         assert_eq!(palette.section_border_opacity, 0.7);
     }
 }

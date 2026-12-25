@@ -39,7 +39,6 @@ use lists::{disks_panel, services_panel, tailnet_panel};
 /// Line height of panel text, as a part of the text size.
 pub const PANEL_LINE_HEIGHT: f32 = 1.25;
 
-/// Feed panel view: the status panel of one feed.
 pub struct FeedPanelView {
     board: Entity<StatusBoard>,
     index: usize,
@@ -71,7 +70,7 @@ impl FeedPanelView {
             let board = board.read(cx);
             let feed = &board.status_feeds()[this.index];
             if let Some(shown) = &this.last_live_summary
-                && board.feed_freshness(feed) == FeedFreshness::Live
+                && board.feed_freshness(feed).0 == FeedFreshness::Live
                 && let Some(FeedData::Host(host)) = feed.latest_reading()
                 && *shown == HostSummary::from_metrics(host)
             {
@@ -169,13 +168,14 @@ impl Render for FeedPanelView {
         let panel = {
             let board = self.board.read(cx);
             let feed = &board.status_feeds()[self.index];
-            if let Some(change) = board.next_freshness_change(feed) {
+            let (freshness, next_change) = board.feed_freshness(feed);
+            if let Some(change) = next_change {
                 self.redraw.redraw_after(change);
             }
             let view = FeedView {
                 feed,
                 style: self.style,
-                freshness: board.feed_freshness(feed),
+                freshness,
                 redraw: &self.redraw,
                 now: OffsetDateTime::now_utc(),
                 close_details,

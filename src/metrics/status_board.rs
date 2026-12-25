@@ -110,7 +110,7 @@ impl StatusBoard {
         if poll.task.is_some() {
             return;
         }
-        poll.due_at = now + self.feeds[index].policy.poll_interval;
+        poll.due_at = now + self.feeds[index].spec.poll_interval;
         let collector = self.feeds[index].spec.collector.clone();
         let fetch = cx.background_spawn(async move { collector.collect_status_reading() });
         poll.task = Some(cx.spawn(async move |this, cx| {
@@ -119,9 +119,9 @@ impl StatusBoard {
                 board.polls[index].task = None;
                 let feed = &mut board.feeds[index];
                 let running_for = board.started_at.elapsed();
-                let before = feed.feed_freshness(running_for);
+                let before = feed.feed_freshness(running_for).0;
                 let changed = feed.record_feed_poll(result);
-                if changed || before != feed.feed_freshness(running_for) {
+                if changed || before != feed.feed_freshness(running_for).0 {
                     cx.emit(StatusFeedUpdated { index });
                 }
                 if board.feeds.iter().all(StatusFeed::has_poll_result) {
@@ -138,14 +138,9 @@ impl StatusBoard {
         &self.feeds
     }
 
-    /// Freshness of one feed now.
-    pub fn feed_freshness(&self, feed: &StatusFeed) -> FeedFreshness {
+    /// Current freshness of one feed and the time until it changes without a poll.
+    pub fn feed_freshness(&self, feed: &StatusFeed) -> (FeedFreshness, Option<Duration>) {
         feed.feed_freshness(self.started_at.elapsed())
-    }
-
-    /// Time until the freshness of one feed changes without a new poll.
-    pub fn next_freshness_change(&self, feed: &StatusFeed) -> Option<Duration> {
-        feed.next_freshness_change(self.started_at.elapsed())
     }
 }
 

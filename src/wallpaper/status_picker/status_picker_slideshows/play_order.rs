@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Context, Div, FontWeight, Render, RenderImage, Role, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb,
+    AppContext as _, Context, Div, EntityId, FontWeight, Render, RenderImage, SharedString,
+    Stateful, Window, div, prelude::*, px, rgb,
 };
 
 use super::super::{
@@ -87,9 +87,12 @@ impl StatusPicker {
         style: WallpaperId,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title = self.wallpaper_title(style);
+        let title = style.wallpaper_title(&self.imports);
+        let playlist = self.playlist.clone();
         let dragged = DraggedPlaylistTile {
-            index,
+            owner: cx.entity_id(),
+            playlist: playlist.clone(),
+            wallpaper: style,
             title: title.clone(),
             image: match self.thumbnails.get(&style) {
                 Some(WallpaperThumbnail::Ready(image)) => Some(image.clone()),
@@ -108,7 +111,12 @@ impl StatusPicker {
             })
             .on_drop(
                 cx.listener(move |picker, tile: &DraggedPlaylistTile, _, cx| {
-                    picker.move_style(tile.index, index, cx);
+                    if picker.playlist == playlist
+                        && let Some(selected) = picker.selected_playlist_mut()
+                        && tile.move_within(cx.entity_id(), &playlist, &mut selected.styles, style)
+                    {
+                        picker.save(None, cx);
+                    }
                 }),
             )
             .child(self.wallpaper_artwork(style))
@@ -129,39 +137,50 @@ impl StatusPicker {
                     .child(div().min_w_0().truncate().child(title.clone())),
             )
             .child(
-                div()
-                    .id("remove-from-slideshow")
-                    .role(Role::Button)
+                button("remove-from-slideshow", "×", ButtonTone::Normal)
                     .aria_label(format!("Remove {title}"))
                     .absolute()
                     .top_1()
                     .right_1()
                     .size(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .px_0()
                     .rounded_full()
-                    .border_1()
-                    .border_color(rgb(PICKER_BORDER))
                     .bg(rgb(PICKER_BG))
-                    .text_color(rgb(PICKER_TEXT))
-                    .focusable()
-                    .tab_stop(true)
-                    .focus_visible(|button| button.border_color(rgb(PICKER_FOCUS)))
-                    .cursor_pointer()
-                    .hover(|button| button.bg(rgb(PICKER_HOVER)))
-                    .on_click(cx.listener(move |picker, _, _, cx| picker.remove_style(index, cx)))
-                    .child("×"),
+                    .on_click(cx.listener(move |picker, _, _, cx| picker.remove_style(index, cx))),
             )
     }
 }
 
-/// Slideshow tile being dragged to reorder the play order, also shown as the drag preview.
 #[derive(Clone)]
 struct DraggedPlaylistTile {
-    index: usize,
+    owner: EntityId,
+    playlist: PlaylistChoice,
+    wallpaper: WallpaperId,
     title: String,
     image: Option<Arc<RenderImage>>,
+}
+
+impl DraggedPlaylistTile {
+    fn move_within(
+        &self,
+        owner: EntityId,
+        playlist: &PlaylistChoice,
+        styles: &mut Vec<WallpaperId>,
+        target: WallpaperId,
+    ) -> bool {
+        if self.owner != owner || &self.playlist != playlist || self.wallpaper == target {
+            return false;
+        }
+        let Some(source) = styles.iter().position(|&style| style == self.wallpaper) else {
+            return false;
+        };
+        let Some(destination) = styles.iter().position(|&style| style == target) else {
+            return false;
+        };
+        styles.remove(source);
+        styles.insert(destination, self.wallpaper);
+        true
+    }
 }
 
 impl Render for DraggedPlaylistTile {
@@ -187,5 +206,41 @@ impl Render for DraggedPlaylistTile {
                 .text_sm()
                 .child(div().truncate().child(self.title.clone())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::*;
+
+    #[test]
+    fn drag_resolves_live_wallpapers_only_in_the_originating_picker_and_playlist() {
+        let owner = EntityId::from(1);
+        let playlist = PlaylistChoice::Custom("A".into());
+        let first = WallpaperId::PLAIN;
+        let second = WallpaperId::Imported(NonZeroU32::new(1).unwrap());
+        let third = WallpaperId::Imported(NonZeroU32::new(2).unwrap());
+        let drag = DraggedPlaylistTile {
+            owner,
+            playlist: playlist.clone(),
+            wallpaper: first,
+            title: "Solid background".into(),
+            image: None,
+        };
+        let mut styles = vec![first, second, third];
+        assert!(!drag.move_within(EntityId::from(2), &playlist, &mut styles, third));
+        assert!(!drag.move_within(owner, &PlaylistChoice::Favorites, &mut styles, third));
+        assert_eq!(styles, [first, second, third]);
+        assert!(drag.move_within(owner, &playlist, &mut styles, third));
+        assert_eq!(styles, [second, third, first]);
+        assert!(drag.move_within(owner, &playlist, &mut styles, second));
+        assert_eq!(styles, [first, second, third]);
+        styles.remove(2);
+        assert!(!drag.move_within(owner, &playlist, &mut styles, third));
+        styles.remove(0);
+        assert!(!drag.move_within(owner, &playlist, &mut styles, second));
+        assert_eq!(styles, [second]);
     }
 }

@@ -15,8 +15,8 @@ use super::{
     wallpaper_grid, wrapping_picker_row,
 };
 use crate::wallpaper::{
-    status_import::WallpaperId, status_playlist::preset_slideshow_styles,
-    status_style::ALL_STATUS_STYLES, wallpaper_decode::load_status_wallpaper,
+    load_status_wallpaper, status_import::WallpaperId, status_playlist::preset_slideshow_styles,
+    status_style::ALL_STATUS_STYLES,
 };
 
 fn gallery_columns(width: f32) -> u16 {
@@ -43,7 +43,6 @@ impl StatusPicker {
             }
             PickerPage::Advanced | PickerPage::Import => None,
         };
-        // All uses the same order as the preset gallery.
         visible
             .or_else(|| preset_slideshow_styles(self.presets.as_deref()).find_map(pending))
             .or_else(|| {
@@ -128,7 +127,11 @@ impl StatusPicker {
             .filter(move |_| !show_presets)
             .chain(presets)
             .filter(move |&id| {
-                query.is_empty() || self.wallpaper_title(id).to_lowercase().contains(query)
+                query.is_empty()
+                    || id
+                        .wallpaper_title(&self.imports)
+                        .to_lowercase()
+                        .contains(query)
             })
     }
 

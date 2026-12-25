@@ -64,13 +64,12 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
 /// Height of a list panel with `rows` rows, in design pixels: border,
 /// padding, title row, gap, rows, and the gaps between rows.
 pub(super) fn list_panel_height(rows: usize) -> f32 {
-    let title = 17. * PANEL_LINE_HEIGHT;
     let body = if rows == 0 {
         40.
     } else {
         rows as f32 * 14. * PANEL_LINE_HEIGHT + (rows - 1) as f32 * 8.
     };
-    2. + 2. * 16. + title + 12. + body + 4.
+    2. + 2. * DETAIL_FRAME_PADDING + TITLE_ROW_HEIGHT + DETAIL_FRAME_GAP + body + 4.
 }
 
 /// Height of the panel of `feed` in a side column, in design pixels.

@@ -56,9 +56,9 @@ jobs:
           set -euo pipefail
           version="$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -er '.packages[] | select(.name == "server-status-display") | .version')"
-          number='(0|[1-9][0-9]*)'
-          if [[ ! "$version" =~ ^$number\.$number\.$number(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Cargo.toml must specify a SemVer version without build metadata." >&2
+          # Cargo already rejects versions that are not SemVer.
+          if [[ "$version" == *+* ]]; then
+            echo "Cargo.toml must specify a version without build metadata." >&2
             exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RELEASE_VERSION" != "$version" ]]; then
@@ -69,7 +69,9 @@ jobs:
           echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path proofs/Cargo.toml -- --check
 
       - name: Verify the bundled model
         run: sha256sum --check assets/models/SHA256SUMS

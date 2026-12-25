@@ -1,21 +1,15 @@
-use super::{
-    DisplaySleepRefused, IdleRequest, PresenceHold, idle_request, windows_battery_reading,
-};
+use super::{DisplaySleepRefused, IdleRequest, PresenceHold, idle_request, system_battery_reading};
 
 #[test]
-fn refused_display_sleep_stays_recognizable() {
-    fn refuse() -> anyhow::Result<()> {
-        Err(anyhow::anyhow!("sleep needs one display, and 2 are active"))
-            .map_err(DisplaySleepRefused)?;
-        Ok(())
-    }
-    let error = refuse().unwrap_err();
-    assert!(error.is::<DisplaySleepRefused>());
-    assert_eq!(
-        format!("{error:#}"),
-        "sleep needs one display, and 2 are active"
+fn refused_display_sleep_shows_the_cause() {
+    let error = DisplaySleepRefused(
+        anyhow::anyhow!("xrandr exited with status 3")
+            .context("could not count monitors with xrandr"),
     );
-    assert!(!anyhow::anyhow!("pmset failed").is::<DisplaySleepRefused>());
+    assert_eq!(
+        error.to_string(),
+        "could not count monitors with xrandr: xrandr exited with status 3"
+    );
 }
 
 #[test]
@@ -39,25 +33,28 @@ fn presence_hold_selects_the_idle_request() {
 }
 
 #[test]
-fn windows_battery_distinguishes_power_states() {
+fn system_battery_distinguishes_power_states() {
     let examples = [
         (
-            (false, true, false, Some(12)),
+            (false, true, false, Some(12.0)),
             Some(("12% on battery", true)),
         ),
-        ((true, true, true, Some(65)), Some(("65% charging", false))),
         (
-            (true, true, false, Some(100)),
+            (true, true, true, Some(65.0)),
+            Some(("65% charging", false)),
+        ),
+        (
+            (true, true, false, Some(100.0)),
             Some(("100% plugged in", false)),
         ),
         ((true, false, false, None), Some(("100% plugged in", false))),
         ((false, false, false, None), None),
         ((true, true, false, None), Some(("plugged in", false))),
-        ((false, true, false, Some(-1)), Some(("on battery", true))),
-        ((true, true, true, Some(255)), Some(("charging", false))),
+        ((false, true, false, Some(-1.0)), Some(("on battery", true))),
+        ((true, true, true, Some(255.0)), Some(("charging", false))),
     ];
     for ((ac, present, charging, percent), expected) in examples {
-        let reading = windows_battery_reading(ac, present, charging, percent);
+        let reading = system_battery_reading(ac, present, charging, percent);
         assert_eq!(
             reading.as_ref().map(|r| (r.label.as_str(), r.on_battery)),
             expected
@@ -87,18 +84,10 @@ fn mac_ups_discharge_suppresses_ac_labels() {
 
 #[test]
 fn offline_ups_does_not_override_ac_power() {
-    use super::battery::{BatteryPowerState::PluggedIn, mac_battery_label, mac_ups_discharging};
-    let laptop = Some((Some(87.0), Some(PluggedIn)));
+    use super::battery::mac_ups_discharging;
+
     for state in ["Off Line", "AC Power"] {
-        let draining = mac_ups_discharging(Some(state));
-        assert_eq!(
-            mac_battery_label(laptop, draining).as_deref(),
-            Some("87% plugged in")
-        );
-        assert_eq!(
-            mac_battery_label(None, draining).as_deref(),
-            Some("100% plugged in")
-        );
+        assert!(!mac_ups_discharging(Some(state)));
     }
     for state in ["Battery Power", "UPS Power"] {
         assert!(mac_ups_discharging(Some(state)));

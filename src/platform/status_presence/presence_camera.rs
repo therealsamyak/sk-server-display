@@ -1,8 +1,7 @@
 //! Camera worker for presence detection.
 //!
-//! The worker runs on its own thread because camera APIs block. It reads one
-//! frame each second, asks the person detector about it, and drops it. No
-//! frame leaves this thread, and no frame is written to disk.
+//! The worker runs on its own thread because camera APIs block. It checks each
+//! frame locally and drops it. The UI can receive a resized preview in memory.
 
 use std::{
     sync::{
@@ -238,9 +237,6 @@ pub(super) fn run_presence_camera(
             PRESENCE_FRAME_INTERVAL,
             &mut send,
         );
-        if let Err(error) = camera.stop_stream() {
-            log::debug!("could not stop the presence camera: {error}");
-        }
         Ok(())
     });
     if let Err(WorkerExit::Failed(failure)) = result {

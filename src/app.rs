@@ -21,7 +21,6 @@ use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
 
 use crate::dashboard::{
     StatusDisplayApp, StatusPowerControls, StatusWindowSettings, bind_status_keys,
-    quit_status_display,
 };
 
 /// Command-line options for the server status display.
@@ -185,19 +184,16 @@ pub(super) fn run_status_display() {
         crate::status_fonts::load_status_fonts(cx);
         bind_status_keys(cx);
         let app = profile.open_dashboard(None, cx);
+        cx.set_global(StatusDisplayRoot(app));
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                if let Some(root) = cx.try_global::<StatusDisplayRoot>() {
-                    root.0
-                        .clone()
-                        .update(cx, |app, cx| app.handle_status_window_closed(cx));
-                } else {
-                    quit_status_display(cx);
-                }
+                cx.global::<StatusDisplayRoot>()
+                    .0
+                    .clone()
+                    .update(cx, |app, cx| app.handle_status_window_closed(cx));
             }
         })
         .detach();
-        cx.set_global(StatusDisplayRoot(app));
     });
 }
 

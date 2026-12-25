@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-use super::discovery::v4l_primary_node;
+use super::discovery::{v4l_primary_node, v4l_single_plane_capture};
 use super::{
     PRESENCE_PREVIEW_WIDTH, PersonDetector, PresenceCameraChoice, PresenceFailure,
     PresenceFrameSource, PresencePreview, PresenceSignal, classify_camera_error,
@@ -177,33 +177,56 @@ fn camera_format_prefers_a_small_compressed_stream() {
         ranked.last(),
         Some(&format(1920, 1080, FrameFormat::MJPEG, 30))
     );
-    let mut empty = Vec::new();
-    rank_presence_camera_formats(&mut empty);
-    assert!(empty.is_empty());
-    // The open format stays a candidate, after the smaller formats.
+    // An unlisted open format becomes a candidate, after the smaller formats.
     let opened = format(1920, 1080, FrameFormat::MJPEG, 30);
-    let candidates = presence_camera_format_candidates(vec![formats[0]], opened);
-    assert!(candidates.contains(&opened));
-    assert_eq!(
-        candidates
-            .iter()
-            .filter(|&&format| format == opened)
-            .count(),
-        1
+    let candidates = presence_camera_format_candidates(vec![formats[2]], opened);
+    let position = |wanted| candidates.iter().position(|&format| format == wanted);
+    assert!(position(formats[2]).unwrap() < position(opened).unwrap());
+    // Equal ranks can separate the two copies of a format. Each stays once.
+    let (tall, wide) = (
+        format(640, 500, FrameFormat::MJPEG, 30),
+        format(660, 480, FrameFormat::MJPEG, 30),
     );
+    let candidates = presence_camera_format_candidates(vec![tall, wide, tall], opened);
+    for listed in [tall, wide, opened] {
+        let count = candidates
+            .iter()
+            .filter(|&&format| format == listed)
+            .count();
+        assert_eq!(count, 1, "{listed}");
+    }
 }
 
 #[test]
 fn opened_camera_must_be_the_chosen_camera() {
-    let chosen = CameraInfo::new("Camera", "test", "camera-a", CameraIndex::Index(99));
+    // Linux has no video node with this number, so no real device is read.
+    let index = CameraIndex::Index(1000);
+    let chosen = CameraInfo::new("Camera", "test", "camera-a", index);
     let choice = presence_camera_choice(&chosen).unwrap();
     assert!(opened_presence_camera_matches(&chosen, &choice));
-    // Another camera took the index after the chosen one disconnected.
-    let other = CameraInfo::new("Camera", "test", "camera-b", CameraIndex::Index(98));
-    assert!(!opened_presence_camera_matches(&other, &choice));
-    // Another camera at the same index, with the same reusable ID.
-    let same_node = CameraInfo::new("Other camera", "test", "camera-a", CameraIndex::Index(99));
-    assert!(!opened_presence_camera_matches(&same_node, &choice));
+    // Another ID at the same index and name. The Linux ID comes from the
+    // device path, not from `misc`, so change the recorded ID there.
+    #[cfg(target_os = "linux")]
+    assert!(!opened_presence_camera_matches(
+        &chosen,
+        &PresenceCameraChoice {
+            id: "another-camera".into(),
+            ..choice.clone()
+        }
+    ));
+    #[cfg(not(target_os = "linux"))]
+    assert!(!opened_presence_camera_matches(
+        &CameraInfo::new("Camera", "test", "camera-b", chosen.index().clone()),
+        &choice
+    ));
+    // Another name with the same index and ID.
+    assert!(!opened_presence_camera_matches(
+        &chosen,
+        &PresenceCameraChoice {
+            name: "Other camera".into(),
+            ..choice.clone()
+        }
+    ));
 }
 
 fn camera_choice(id: &str) -> PresenceCameraChoice {
@@ -231,6 +254,18 @@ fn camera_selection_uses_the_saved_camera_or_the_first_camera() {
             Err(PresenceFailure::NoCamera)
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_lists_only_single_plane_capture_nodes() {
+    use v4l::capability::Flags;
+
+    assert!(v4l_single_plane_capture(Flags::VIDEO_CAPTURE));
+    assert!(v4l_single_plane_capture(
+        Flags::VIDEO_CAPTURE | Flags::VIDEO_CAPTURE_MPLANE
+    ));
+    assert!(!v4l_single_plane_capture(Flags::VIDEO_CAPTURE_MPLANE));
 }
 
 #[cfg(target_os = "linux")]

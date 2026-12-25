@@ -11,7 +11,7 @@ use anyhow::{Context as _, ensure};
 use image::{ImageFormat, ImageReader};
 
 use crate::{
-    metrics::{StatusConfig, load_status_config, status_state_path},
+    metrics::{StatusConfig, build_status_feeds, load_status_config, status_state_path},
     wallpaper::{StatusPlayback, read_style_wallpapers},
 };
 
@@ -66,6 +66,9 @@ fn copy_profile(
         .transpose()
         .context("cannot resolve source profile")?;
     let mut config = load_status_config(source.as_deref())?;
+    if portable_root.is_some() {
+        build_status_feeds(&config).context("portable profile has invalid data sources")?;
+    }
     let mut state =
         StatusPlayback::load_status_playback(status_state_path(source.as_deref()).as_deref())?;
     let parent = destination
@@ -299,9 +302,33 @@ mod tests {
             .unwrap();
 
         let destination = root.join("restored");
-        let result = import_profile(&portable, &destination.join(PROFILE_CONFIG_NAME));
+        let error = import_profile(&portable, &destination.join(PROFILE_CONFIG_NAME)).unwrap_err();
+        assert!(
+            error.chain().any(|cause| cause.to_string()
+                == "portable profile references a file outside its folder")
+        );
+        assert!(!destination.exists());
+    }
 
-        assert!(result.is_err());
+    #[test]
+    fn import_rejects_a_profile_with_invalid_feed_configuration() {
+        let temporary = tempfile::tempdir().unwrap();
+        let portable = temporary.path().join("portable");
+        let config = write_profile_config(
+            &portable,
+            "[[host]]\nname = 'Example host'\nsource = 'glances'\nurl = 'ftp://example.com'\n",
+        );
+        StatusPlayback::default()
+            .save_status_playback(&status_state_path(Some(&config)).unwrap())
+            .unwrap();
+
+        let destination = temporary.path().join("restored");
+        let error = import_profile(&portable, &destination.join(PROFILE_CONFIG_NAME)).unwrap_err();
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string() == "invalid Glances URL for Example host")
+        );
         assert!(!destination.exists());
     }
 

@@ -41,8 +41,8 @@ fn linux_display_power(desktop: &str, wayland: bool, x11: bool) -> Option<LinuxD
 /// Turns the display off or on with the desktop's display power service.
 pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result<()> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let x11 = std::env::var_os("DISPLAY").is_some();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
+    let x11 = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     let backend = linux_display_power(&desktop, wayland, x11).ok_or_else(|| {
         DisplaySleepRefused(anyhow::anyhow!(
             "display sleep is not supported on this desktop"
@@ -85,22 +85,17 @@ fn kde_enabled_output_count(json: &[u8]) -> Option<usize> {
 
 /// Checks the output count for display power commands that affect the whole session.
 fn check_display_sleep_scope(backend: LinuxDisplayPower, wayland: bool) -> Result<()> {
-    let (program, arg, start_error) = match backend {
-        LinuxDisplayPower::KdeWayland => (
-            "kscreen-doctor",
-            "--json",
-            "could not count displays with kscreen-doctor",
-        ),
+    let count = match backend {
+        LinuxDisplayPower::KdeWayland => {
+            let stdout = run_display_query_command("kscreen-doctor", &["--json"])
+                .context("could not count displays with kscreen-doctor")?;
+            kde_enabled_output_count(&stdout)
+                .context("kscreen-doctor did not report the displays")?
+        }
         LinuxDisplayPower::Gnome if wayland => return Ok(()),
         LinuxDisplayPower::Gnome | LinuxDisplayPower::X11 => {
-            ("xrandr", "--query", "could not count monitors with xrandr")
-        }
-    };
-    let stdout = run_display_query_command(program, &[arg]).context(start_error)?;
-    let count = match backend {
-        LinuxDisplayPower::KdeWayland => kde_enabled_output_count(&stdout)
-            .context("kscreen-doctor did not report the displays")?,
-        LinuxDisplayPower::Gnome | LinuxDisplayPower::X11 => {
+            let stdout = run_display_query_command("xrandr", &["--query"])
+                .context("could not count monitors with xrandr")?;
             let count = x11_active_output_count(&String::from_utf8_lossy(&stdout));
             anyhow::ensure!(count != 0, "xrandr reported no active display");
             count

@@ -20,7 +20,7 @@ pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
     let summary = reading.map(|services| {
         let up = services
             .iter()
-            .filter(|service| service.state == ServiceState::Up)
+            .filter(|service| service.state() == ServiceState::Up)
             .count();
         format!("{up}/{} up", services.len())
     });
@@ -40,12 +40,16 @@ pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
         ServiceState::Maintenance => 3,
         ServiceState::Up => 4,
     };
-    services.sort_by(|a, b| rank(a.state).cmp(&rank(b.state)).then(a.name.cmp(&b.name)));
+    services.sort_by(|a, b| {
+        rank(a.state())
+            .cmp(&rank(b.state()))
+            .then(a.name.cmp(&b.name))
+    });
     let rows = services.into_iter().map(|service| {
         let color = if view.dim() {
             theme.faint()
         } else {
-            service_state_color(theme, service.state)
+            service_state_color(theme, service.state())
         };
         list_row(s, color, service.name.clone(), None).child(service_history_strip(
             s,
@@ -91,7 +95,13 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
                     40.,
                     theme.muted(),
                 ),
-                (format_status_bytes(disk.capacity_bytes), 64., theme.muted()),
+                (
+                    disk.capacity_bytes
+                        .map(format_status_bytes)
+                        .unwrap_or_default(),
+                    64.,
+                    theme.muted(),
+                ),
                 (state.to_string(), 80., color),
             ]
             .into_iter()

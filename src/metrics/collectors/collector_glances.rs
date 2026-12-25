@@ -12,7 +12,6 @@ use crate::{
 use super::glances_uptime::parse_glances_uptime;
 use super::request_metrics;
 
-/// Glances collector for one host.
 #[derive(Clone, Debug)]
 pub struct GlancesCollector {
     pub base_url: String,
@@ -84,7 +83,7 @@ pub(crate) struct GlancesFilesystem {
 
 impl GlancesCollector {
     fn get<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> anyhow::Result<T> {
-        let url = format!("{}/api/4/{plugin}", self.base_url.trim_end_matches('/'));
+        let url = format!("{}/api/4/{plugin}", self.base_url);
         request_metrics(&self.agent, &url)
             .with_context(|| format!("Glances request failed: {plugin}"))?
             .body_mut()
@@ -125,8 +124,8 @@ impl GlancesCollector {
         cores.sort_by_key(|core| core.cpu_number);
         let interfaces: Vec<GlancesInterface> = self.get("network").unwrap_or_default();
         let interface = main_network_interface(&interfaces);
-        // The top endpoint returns only the busiest processes, not the
-        // full process list.
+        // Glances caps this sample using its own process sort order. The
+        // CPU sort below only ranks those returned rows.
         let mut processes: Vec<HostProcess> = if self.show_btop {
             self.get::<Vec<GlancesProcess>>(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
                 .unwrap_or_default()

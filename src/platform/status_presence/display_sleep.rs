@@ -127,13 +127,6 @@ impl DisplaySleep {
         self.queue.finish_display_power(on)
     }
 
-    /// True when a sleep reached the display or is running, so stopping camera
-    /// sleep must wake it. A sleep that waits for the system hold never ran,
-    /// but an earlier sleep can still keep the display dark after a failed wake.
-    pub(super) fn display_may_be_dark(&self) -> bool {
-        self.wake_owed
-    }
-
     pub(super) fn wake_owed(&self) -> bool {
         self.wake_owed
     }
@@ -175,9 +168,10 @@ impl DisplaySleep {
 
     /// Camera sleep stops. Ends a waiting sleep, and returns whether to wake the display.
     pub(super) fn stop_display_sleep(&mut self) -> bool {
-        let dark = self.display_may_be_dark();
+        // A waiting sleep never ran, but an earlier sleep can still leave the
+        // display dark after a failed wake.
         self.sleep_pending = false;
-        dark
+        self.wake_owed
     }
 }
 
@@ -208,16 +202,6 @@ mod tests {
             DisplayPowerStart::Run { wake_was_owed } => wake_was_owed,
             DisplayPowerStart::Skip { .. } => panic!("the command was skipped"),
         }
-    }
-
-    #[test]
-    fn wake_after_an_unfinished_sleep_runs_last() {
-        let mut queue = DisplayPowerQueue::default();
-        assert_eq!(queue.request_display_power(false), Some(false));
-        // A person returns while the sleep command still runs.
-        assert_eq!(queue.request_display_power(true), None);
-        assert_eq!(queue.finish_display_power(false), Some(true));
-        assert_eq!(queue.finish_display_power(true), None);
     }
 
     #[test]

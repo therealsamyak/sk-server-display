@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::run_display_helper;
+use super::{run_display_helper, run_display_power_command};
 
 #[test]
 fn display_helper_returns_its_output() {
@@ -18,6 +18,13 @@ fn display_helper_returns_its_output() {
 fn display_helper_reports_a_failed_status() {
     let error =
         run_display_helper("sh", &["-c", "exit 3"], true, Duration::from_secs(5)).unwrap_err();
+    assert!(error.to_string().contains("failed"), "{error:#}");
+}
+
+#[test]
+fn display_power_command_checks_the_exit_status() {
+    run_display_power_command("sh", &["-c", "exit 0"]).unwrap();
+    let error = run_display_power_command("sh", &["-c", "exit 3"]).unwrap_err();
     assert!(error.to_string().contains("failed"), "{error:#}");
 }
 
@@ -46,13 +53,25 @@ fn helper_children_that_keep_the_pipe_open_are_stopped() {
         .parse()
         .unwrap();
     let pid = rustix::process::Pid::from_raw(pid).unwrap();
-    // The killed `sleep` is reparented and reaped soon after.
-    let gone = (0..100).any(|_| {
-        if rustix::process::test_kill_process(pid).is_err() {
+    let pid_arg = pid.as_raw_nonzero().to_string();
+    let stopped = (0..100).any(|_| {
+        if rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
+            return true;
+        }
+        // The reparented child can remain a zombie until its adopter reaps it.
+        let status = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid_arg])
+            .output()
+            .unwrap();
+        if status.status.success()
+            && String::from_utf8_lossy(&status.stdout)
+                .trim()
+                .starts_with('Z')
+        {
             return true;
         }
         std::thread::sleep(Duration::from_millis(20));
         false
     });
-    assert!(gone, "the helper's child is still running");
+    assert!(stopped, "the helper's child is still running");
 }

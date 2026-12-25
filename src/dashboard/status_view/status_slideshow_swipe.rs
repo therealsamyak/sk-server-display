@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
+    AppContext as _, ClickEvent, Context, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, StyledImage as _, Window, div, img,
     prelude::*, px,
 };
@@ -22,8 +22,16 @@ use crate::{
 };
 
 /// Pointer movement required to classify a press as a swipe.
-pub(super) const SWIPE_SLOP: Pixels = px(12.);
+const SWIPE_SLOP: Pixels = px(12.);
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
+
+pub(super) fn mouse_click_exceeded_slop(event: &ClickEvent) -> bool {
+    let ClickEvent::Mouse(event) = event else {
+        return false;
+    };
+    let movement = event.up.position - event.down.position;
+    movement.x.abs().max(movement.y.abs()) >= SWIPE_SLOP
+}
 
 /// A pending drag or a slide moving horizontally.
 pub(super) enum SlideshowSwipe {
@@ -162,7 +170,6 @@ impl StatusView {
         self.swipe_consumed = false;
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
             && !self.slideshow_controls_active()
-            && self.preview.is_none()
             && self.carousel.read(cx).playing_playlist().is_some()
         {
             self.swipe = Some(SlideshowSwipe::Pressed(position));
@@ -178,9 +185,9 @@ impl StatusView {
             _ => return,
         };
         let delta = position - origin;
-        let horizontal = px(f32::from(delta.x).abs());
+        let horizontal = delta.x.abs();
         if matches!(self.swipe, Some(SlideshowSwipe::Pressed(_))) {
-            let vertical = px(f32::from(delta.y).abs());
+            let vertical = delta.y.abs();
             if horizontal.max(vertical) < SWIPE_SLOP {
                 return;
             }
@@ -212,7 +219,7 @@ impl StatusView {
 
         let width = window.viewport_size().width;
         let forward = offset < px(0.);
-        let commit = px(f32::from(offset).abs()) >= (width * 0.2).min(px(120.));
+        let commit = offset.abs() >= (width * 0.2).min(px(120.));
         let Some(neighbor) = self.swipe_neighbor(forward, window, cx) else {
             if commit {
                 self.carousel
@@ -289,13 +296,13 @@ impl StatusView {
     /// Prepare the destination colors and views once per neighboring preset.
     pub(super) fn prepare_incoming_panels(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some((_, _, id)) = self.slide_positions(window, cx) else {
-            for details in self.details.sessions_mut() {
+            for (_, details) in self.details.indexed_sessions_mut() {
                 details.incoming = None;
             }
             return;
         };
         let style = self.carousel.read(cx).wallpaper_style(id);
-        for details in self.details.sessions_mut() {
+        for (_, details) in self.details.indexed_sessions_mut() {
             if details
                 .incoming
                 .as_ref()

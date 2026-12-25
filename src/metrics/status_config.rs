@@ -200,7 +200,7 @@ impl StatusConfigFile {
 }
 
 /// One status feed: a collector and the panel that shows its readings.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StatusFeedSpec {
     /// Panel title, such as `server` or `Services`.
     pub title: String,
@@ -249,7 +249,9 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
     let tailscale = TailscaleStatusReader::new_tailscale_reader(config.tailscale.command.clone());
     let mut feeds = Vec::new();
     for host in &config.hosts {
-        feeds.push(host_feed_spec(host, &tailscale, agent(HOST_POLL_INTERVAL))?);
+        feeds.push(host_feed_spec(host, &tailscale, || {
+            agent(HOST_POLL_INTERVAL)
+        })?);
     }
     if config.hosts.is_empty() {
         feeds.push(StatusFeedSpec::new_feed_spec(
@@ -289,7 +291,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
 fn host_feed_spec(
     host: &HostConfig,
     tailscale: &TailscaleStatusReader,
-    agent: ureq::Agent,
+    make_agent: impl FnOnce() -> ureq::Agent,
 ) -> anyhow::Result<StatusFeedSpec> {
     let title = match host {
         HostConfig::Local { name }
@@ -307,7 +309,7 @@ fn host_feed_spec(
         } => StatusCollector::Glances(GlancesCollector {
             base_url: source_url(url)
                 .with_context(|| format!("invalid Glances URL for {title}"))?,
-            agent,
+            agent: make_agent(),
             show_btop: *show_btop,
             presence: fallback_device.as_ref().map(|name| TailnetHostCollector {
                 reader: tailscale.clone(),

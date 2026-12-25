@@ -1,7 +1,10 @@
 //! Cover-crop arithmetic for wallpapers, without image or GPUI types, so the
 //! Kani proofs in `proofs/` can check it for every image and target size.
 
-/// Smallest target side. With the 16,384 px source limit, each output pixel
+/// Largest source side accepted by the decoder.
+pub const MAX_SOURCE_SIDE: u32 = 16_384;
+
+/// Smallest target side. With the source side limit, each output pixel
 /// then averages at most 65,536 source pixels, which keeps the sums in
 /// `imageops::thumbnail` within `u32`.
 pub const MIN_TARGET_SIDE: u32 = 64;
@@ -17,9 +20,10 @@ pub struct CoverRegion {
     pub size: (u32, u32),
 }
 
-/// The centred region of an image with the aspect ratio of `target`, and the
-/// size to scale it to. Sizes are `(width, height)`. The scaled size is never
-/// larger than `target` or the region. Each target side is at least 64 px.
+/// The centred region of an image to cover `target`, and the size to scale
+/// it to. Sizes are `(width, height)`. Each requested target side is raised
+/// to at least `MIN_TARGET_SIDE`. The scaled size never exceeds the adjusted
+/// target or the crop.
 pub fn wallpaper_cover_region(image: (u32, u32), target: (u32, u32)) -> CoverRegion {
     let (width, height) = (u64::from(image.0.max(1)), u64::from(image.1.max(1)));
     let target = (target.0.max(MIN_TARGET_SIDE), target.1.max(MIN_TARGET_SIDE));

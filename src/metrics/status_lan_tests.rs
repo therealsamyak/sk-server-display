@@ -65,12 +65,34 @@ impl Drop for HttpFixture {
 }
 
 fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConfig {
-    let text = include_str!("../../config.lan.example.toml")
-        .replace("http://192.0.2.10:61208", &server.url)
-        .replace("http://192.0.2.10:3001", &server.url)
-        .replace("http://192.0.2.10:8080", &server.url)
-        .replace("http://192.0.2.20:61208", &workstation.url);
-    toml::from_str(&text).unwrap()
+    let mut config: StatusConfig = toml::from_str(include_str!("../../config.lan.example.toml"))
+        .expect("valid LAN example profile");
+    let [
+        HostConfig::Local { .. },
+        HostConfig::Glances {
+            url: server_url, ..
+        },
+        HostConfig::Glances {
+            url: workstation_url,
+            ..
+        },
+    ] = config.hosts.as_mut_slice()
+    else {
+        panic!("expected a local host followed by two Glances hosts in the LAN example");
+    };
+    server_url.clone_from(&server.url);
+    workstation_url.clone_from(&workstation.url);
+    let kuma = config
+        .uptime_kuma
+        .as_mut()
+        .expect("LAN example Kuma config");
+    let scrutiny = config
+        .scrutiny
+        .as_mut()
+        .expect("LAN example Scrutiny config");
+    kuma.url.clone_from(&server.url);
+    scrutiny.url.clone_from(&server.url);
+    config
 }
 
 fn metrics_reply(path: &str) -> &'static str {
@@ -127,7 +149,7 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
         FeedData::Services(services),
         FeedData::Disks(disks),
     ] = [&local, &server, &workstation, &services, &disks].map(|feed| {
-        assert_eq!(feed.feed_freshness(Duration::ZERO), FeedFreshness::Live);
+        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
         feed.latest_reading().unwrap()
     })
     else {
@@ -137,13 +159,14 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     assert_eq!(server.memory_used_bytes, Some(256));
     assert_eq!(workstation.memory_used_bytes, Some(768));
     assert_eq!(services.len(), 1);
-    assert_eq!(services[0].state, ServiceState::Up);
+    assert_eq!(services[0].state(), ServiceState::Up);
     assert_eq!(disks.len(), 1);
     assert_eq!(disks[0].device, "sda");
+    assert_eq!(disks[0].capacity_bytes, None);
     for feed in [&remote, &tailnet] {
         assert!(feed.last_poll_error().is_some());
         assert_eq!(
-            feed.feed_freshness(feed.policy.offline_after),
+            feed.feed_freshness(feed.policy.offline_after).0,
             FeedFreshness::Offline
         );
     }
@@ -185,7 +208,7 @@ fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
     glances.record_feed_poll(glances.spec.collector.collect_status_reading());
     assert!(glances.last_poll_error().is_some());
     assert_eq!(
-        glances.feed_freshness(glances.policy.offline_after),
+        glances.feed_freshness(glances.policy.offline_after).0,
         FeedFreshness::Offline
     );
     for feed in feeds {
@@ -198,7 +221,7 @@ fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
 
     assert!(glances.last_poll_error().is_none());
     assert_eq!(
-        glances.feed_freshness(glances.policy.offline_after),
+        glances.feed_freshness(glances.policy.offline_after).0,
         FeedFreshness::Live
     );
     let Some(FeedData::Host(host)) = glances.latest_reading() else {

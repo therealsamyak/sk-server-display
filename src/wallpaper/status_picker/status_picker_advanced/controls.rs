@@ -54,10 +54,6 @@ pub(super) fn settings_switch_row(label: &'static str, switch: Stateful<Div>) ->
         .child(switch)
 }
 
-pub(super) fn settings_help(text: &'static str) -> Div {
-    div().text_sm().text_color(rgb(PICKER_MUTED)).child(text)
-}
-
 /// On/off switch. Add the click handler at the call site.
 pub(super) fn settings_switch(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
     let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2.;

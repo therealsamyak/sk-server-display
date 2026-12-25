@@ -9,14 +9,15 @@ use gpui::{
 
 use super::{
     StatusView,
-    status_slideshow_swipe::SWIPE_SLOP,
+    status_slideshow_swipe::mouse_click_exceeded_slop,
     status_view_layout::{SCREEN_PADDING, side_area_width},
 };
 use crate::dashboard::status_theme::StatusLayout;
 use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
-    ImportedWallpaper, PlaylistChoice, StatusPicker, StatusPickerEvent, StatusPlaybackMode,
-    StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper, plain_status_style,
+    ImportedWallpaper, PLAIN_STATUS_STYLE, PlaylistChoice, StatusPicker, StatusPickerEvent,
+    StatusPlaybackMode, StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper,
+    wallpaper_decode_target,
 };
 
 pub(super) struct StatusWallpaper {
@@ -52,14 +53,15 @@ pub(super) struct WallpaperPreview {
     id: WallpaperId,
     draft: Option<ImportedWallpaper>,
     pub(super) title: String,
-    loaded: bool,
+    /// The frame for the current preview request has been committed.
+    pub(super) loaded: bool,
 }
 
 impl Default for StatusWallpaper {
     fn default() -> Self {
         Self {
             shown: WallpaperId::PLAIN,
-            style: plain_status_style(),
+            style: PLAIN_STATUS_STYLE,
             image: None,
             requested: None,
             ready: None,
@@ -73,7 +75,9 @@ impl StatusWallpaper {
     /// A decoded slideshow image for the current window size.
     pub(super) fn warm_image(&self, id: WallpaperId, window: &Window) -> Option<Arc<RenderImage>> {
         let slideshow = self.slideshow.as_ref()?;
-        if slideshow.target != wallpaper_target(window) {
+        if slideshow.target
+            != wallpaper_decode_target(window.viewport_size(), window.scale_factor())
+        {
             return None;
         }
         slideshow.images.get(&id).cloned()
@@ -118,16 +122,9 @@ impl StatusView {
             .when(!forward, |edge| edge.left_0())
             .w(layout.scale(SCREEN_PADDING + column_width))
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                if view.swipe_consumed || view.swipe_in_motion() {
+                if view.swipe_consumed || view.swipe_in_motion() || mouse_click_exceeded_slop(event)
+                {
                     return;
-                }
-                if let ClickEvent::Mouse(event) = event {
-                    let distance = event.up.position - event.down.position;
-                    if f32::from(distance.x).abs().max(f32::from(distance.y).abs())
-                        >= f32::from(SWIPE_SLOP)
-                    {
-                        return;
-                    }
                 }
                 view.carousel
                     .update(cx, |carousel, _| carousel.step_slideshow(forward));
@@ -141,24 +138,26 @@ impl StatusView {
             return;
         }
         let carousel = self.carousel.read(cx);
-        let target = wallpaper_target(window);
+        let target = wallpaper_decode_target(window.viewport_size(), window.scale_factor());
+        let adjacent = || {
+            (
+                carousel.adjacent_slide(true),
+                carousel.adjacent_slide(false),
+            )
+        };
         let all_neighbors = matches!(
             carousel.state.playback,
             StatusPlaybackMode::Slideshow(PlaylistChoice::All)
         )
-        .then(|| {
-            [
-                Some(carousel.current),
-                carousel.adjacent_slide(true),
-                carousel.adjacent_slide(false),
-            ]
-        });
+        .then(adjacent);
+        let transition =
+            all_neighbors.map(|(next, previous)| [Some(carousel.current), next, previous]);
         // All can span the full preset gallery. Keep only the images used by the current transition.
         let entries = carousel
             .playing_playlist()
             .into_iter()
             .flat_map(|playlist| &playlist.styles)
-            .filter(|&&id| all_neighbors.is_none_or(|neighbors| neighbors.contains(&Some(id))))
+            .filter(|&&id| transition.is_none_or(|neighbors| neighbors.contains(&Some(id))))
             .filter_map(|&id| Some((id, carousel.wallpaper_path(id)?)));
         if self.wallpaper.slideshow.as_ref().is_some_and(|cache| {
             cache.target == target
@@ -204,17 +203,8 @@ impl StatusView {
             .filter(|(id, _)| !images.contains_key(id))
             .map(|(&id, path)| (id, path.clone()))
             .collect();
-        let next = carousel.adjacent_slide(true);
-        let previous = carousel.adjacent_slide(false);
-        queue.sort_by_key(|(id, _)| {
-            if Some(*id) == next {
-                0
-            } else if Some(*id) == previous {
-                1
-            } else {
-                2
-            }
-        });
+        let (next, previous) = all_neighbors.unwrap_or_else(adjacent);
+        queue.sort_by_key(|(id, _)| (Some(*id) != next, Some(*id) != previous));
         let loader = cx.spawn(async move |view, cx| {
             for (id, path) in queue {
                 let result = cx
@@ -266,7 +256,7 @@ impl StatusView {
             .map(|preview| preview.id)
             .or_else(|| self.picker.as_ref().map(|picker| picker.original_style))
             .unwrap_or(carousel.current);
-        let target = wallpaper_target(window);
+        let target = wallpaper_decode_target(window.viewport_size(), window.scale_factor());
         if self.wallpaper.requested != Some((id, target)) {
             self.wallpaper.requested = Some((id, target));
             if let Some(preview) = &mut self.preview {
@@ -283,9 +273,13 @@ impl StatusView {
                 || carousel.wallpaper_style(id),
                 ImportedWallpaper::wallpaper_style,
             );
-            let path = draft
-                .map(|draft| draft.path.as_path())
-                .or_else(|| carousel.wallpaper_path(id));
+            let path = if let Some(draft) = draft {
+                Some(draft.path.as_path())
+            } else if self.preview.is_some() {
+                carousel.wallpaper_preview_path(id)
+            } else {
+                carousel.wallpaper_path(id)
+            };
             let cached = self.wallpaper.slideshow.as_ref().and_then(|cache| {
                 (draft.is_none()
                     && cache.target == target
@@ -335,8 +329,9 @@ impl StatusView {
                     }
                 }));
             } else if self.preview.is_some() && id != WallpaperId::PLAIN {
-                self.preview_error =
-                    Some("Wallpaper unavailable. Check the image and refresh.".into());
+                self.preview_error = Some(
+                    "Wallpaper unavailable. Check the file path and try the preview again.".into(),
+                );
             } else {
                 self.wallpaper.ready = Some(WallpaperFrame {
                     id,
@@ -438,10 +433,10 @@ impl StatusView {
                 return;
             }
             StatusPickerEvent::Preview { wallpaper, draft } => {
-                let title = draft
-                    .as_ref()
-                    .or_else(|| self.carousel.read(cx).state.imported_wallpaper(*wallpaper))
-                    .map_or_else(|| wallpaper.wallpaper_title(), |entry| entry.name.clone());
+                let title = draft.as_ref().map_or_else(
+                    || wallpaper.wallpaper_title(&self.carousel.read(cx).state.imports),
+                    |entry| entry.name.clone(),
+                );
                 self.preview = Some(WallpaperPreview {
                     id: *wallpaper,
                     draft: draft.clone(),
@@ -475,23 +470,21 @@ impl StatusView {
                                 StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites);
                         }
                     }
-                    carousel.update_status_playback(next)
+                    carousel.update_slideshow_settings(next)
                 })
             }
             StatusPickerEvent::SavePresence { settings } => {
+                // Disable detection even if persistence fails, and keep that choice
+                // in memory so the next successful save writes it.
                 let result = self.carousel.update(cx, |carousel, _| {
                     let mut next = carousel.state.clone();
                     next.presence = settings.clone();
                     let result = carousel.update_status_playback(next);
-                    // Turning detection off applies even if the save fails.
-                    // Keep it in memory, so the next successful save writes it.
                     if result.is_err() && !settings.enabled {
                         carousel.state.presence = settings.clone();
                     }
                     result
                 });
-                // Turning detection off stops the camera even if the save
-                // fails. The picker still shows the save error.
                 if result.is_ok() || !settings.enabled {
                     self.settings.presence.update(cx, |presence, cx| {
                         presence.apply_presence_settings(settings.clone(), cx)
@@ -560,20 +553,14 @@ impl StatusView {
 
     pub(super) fn apply_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(preview) = &self.preview else { return };
-        if !self.preview_ready(preview) {
+        if !preview.loaded {
             return;
         }
         let id = preview.id;
         let draft = preview.draft.clone();
-        match self.carousel.update(cx, |carousel, _| {
-            if let Some(draft) = draft {
-                return carousel.apply_imported_wallpaper(draft);
-            }
-            let mut next = carousel.state.clone();
-            next.playback = StatusPlaybackMode::Fixed(id);
-            carousel.update_status_playback(next)?;
-            carousel.current = id;
-            Ok::<_, anyhow::Error>(())
+        match self.carousel.update(cx, |carousel, _| match draft {
+            Some(draft) => carousel.apply_imported_wallpaper(draft),
+            None => carousel.apply_saved_wallpaper(id),
         }) {
             Ok(()) => self.close_picker(window, cx),
             Err(error) => {
@@ -582,25 +569,4 @@ impl StatusView {
             }
         }
     }
-
-    pub(super) fn preview_ready(&self, preview: &WallpaperPreview) -> bool {
-        self.wallpaper.shown == preview.id
-            && self
-                .wallpaper
-                .requested
-                .is_some_and(|(id, _)| id == preview.id)
-            && self.wallpaper.task.is_none()
-            && self.wallpaper.ready.is_none()
-            && preview.loaded
-    }
-}
-
-/// Size in device pixels at which the wallpaper is decoded for this window.
-fn wallpaper_target(window: &Window) -> Size<u32> {
-    let logical = window.viewport_size();
-    let scale = window.scale_factor();
-    Size::new(
-        (f32::from(logical.width) * scale).ceil() as u32,
-        (f32::from(logical.height) * scale).ceil() as u32,
-    )
 }

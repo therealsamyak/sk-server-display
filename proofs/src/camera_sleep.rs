@@ -1,5 +1,5 @@
-//! Camera sleep: every order of absence-timer commands, system hold changes,
-//! display command results, wake retries, and quitting.
+//! Camera sleep: every order of up to eight events, from camera frames, system
+//! hold changes, display command results, wake retries, and an orderly quit.
 //!
 //! [`World`] calls the shipped `DisplaySleep` and `PresenceTracker` in the
 //! order `StatusPresence` does (see `display_hold.rs`, `display_power.rs` and
@@ -11,23 +11,29 @@ mod display_sleep;
 mod tracker;
 
 #[cfg(kani)]
-mod proofs {
-    use std::time::Duration;
+use std::time::Duration;
+#[cfg(kani)]
+use tracker::PresenceTime;
 
+/// Milliseconds since the app started. Kani cannot read the clock.
+#[cfg(kani)]
+#[derive(Clone, Copy)]
+struct Millis(u64);
+
+#[cfg(kani)]
+impl PresenceTime for Millis {
+    fn saturating_duration_since(self, earlier: Self) -> Duration {
+        Duration::from_millis(self.0.saturating_sub(earlier.0))
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
     use super::display_sleep::{
         DisplayHoldStep, DisplayPowerResult, DisplayPowerStart, DisplaySleep,
     };
-    use super::tracker::{PresenceDisplayCommand, PresenceTime, PresenceTracker};
-
-    /// Milliseconds since the app started. Kani cannot read the clock.
-    #[derive(Clone, Copy)]
-    struct Millis(u64);
-
-    impl PresenceTime for Millis {
-        fn saturating_duration_since(self, earlier: Self) -> Duration {
-            Duration::from_millis(self.0.saturating_sub(earlier.0))
-        }
-    }
+    use super::tracker::{PresenceDisplayCommand, PresenceTracker};
+    use super::{Duration, Millis};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -74,10 +80,13 @@ mod proofs {
             }
         }
 
-        /// `StatusPresence::start_display_power`. Other displays can appear at any time.
+        /// `StatusPresence::start_display_power`. Displays and power policy can change.
         fn start_display_power(&mut self, on: bool) {
-            let displays_block: bool = kani::any();
-            let sleep_blocked = !on && (self.exiting || displays_block);
+            let blocked_by_system = !on && !self.exiting && kani::any::<bool>();
+            if blocked_by_system {
+                self.cancel_display_sleep();
+            }
+            let sleep_blocked = !on && (self.exiting || blocked_by_system);
             match self.sleep.start_display_power(on, sleep_blocked) {
                 DisplayPowerStart::Run { wake_was_owed } => {
                     assert!(self.running.is_none(), "two display commands run at once");
@@ -255,18 +264,8 @@ mod proofs {
 
 #[cfg(kani)]
 mod tracker_proofs {
-    use std::time::Duration;
-
-    use super::tracker::{PresenceDisplayCommand, PresenceTime, PresenceTracker};
-
-    #[derive(Clone, Copy)]
-    struct Millis(u64);
-
-    impl PresenceTime for Millis {
-        fn saturating_duration_since(self, earlier: Self) -> Duration {
-            Duration::from_millis(self.0.saturating_sub(earlier.0))
-        }
-    }
+    use super::tracker::{PresenceDisplayCommand, PresenceTracker};
+    use super::{Duration, Millis};
 
     /// Sleep and wake alternate, a sleep comes only after a full timeout with
     /// no person, and a wake only when a person returns.

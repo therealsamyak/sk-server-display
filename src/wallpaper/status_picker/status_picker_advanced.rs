@@ -3,7 +3,10 @@
 mod controls;
 mod page;
 
-use std::num::NonZeroU32;
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU32,
+};
 
 use gpui::{App, Context, Window};
 
@@ -41,18 +44,22 @@ fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
 
 /// Camera button labels. Cameras with the same name get a number, such as `Webcam (2)`.
 fn presence_camera_labels(names: &[&str]) -> Vec<String> {
+    let reserved: HashSet<_> = names.iter().copied().collect();
+    let mut suffixes = HashMap::new();
     names
         .iter()
-        .enumerate()
-        .map(|(index, &name)| {
-            let earlier = names[..index]
-                .iter()
-                .filter(|&&other| other == name)
-                .count();
-            if earlier == 0 {
-                name.to_owned()
-            } else {
-                format!("{name} ({})", earlier + 1)
+        .map(|&name| {
+            let suffix = suffixes.entry(name).or_insert(1);
+            if *suffix == 1 {
+                *suffix = 2;
+                return name.to_owned();
+            }
+            loop {
+                let label = format!("{name} ({suffix})");
+                *suffix += 1;
+                if !reserved.contains(label.as_str()) {
+                    break label;
+                }
             }
         })
         .collect()
@@ -72,8 +79,7 @@ impl StatusPicker {
             .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
     }
 
-    /// Shows the saved sleep time in the minutes and seconds fields.
-    pub(super) fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
+    fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
         let seconds = self
             .presence
             .read(cx)
@@ -82,7 +88,6 @@ impl StatusPicker {
         self.show_presence_timeout(seconds, window, cx);
     }
 
-    /// Writes a sleep time into the minutes and seconds fields.
     fn show_presence_timeout(&self, seconds: NonZeroU32, window: &Window, cx: &mut Context<Self>) {
         write_numeric_inputs(
             &self.presence_timeout,
@@ -114,7 +119,6 @@ impl StatusPicker {
         self.reset_presence_timeout(window, cx);
     }
 
-    /// Validates the minutes and seconds fields and saves the sleep time.
     fn save_presence_timeout(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(absence_timeout_seconds) = self.read_presence_timeout(cx) else {
             self.presence_validation = Some(PRESENCE_TIMEOUT_HINT);
@@ -169,6 +173,20 @@ mod tests {
         assert_eq!(
             presence_camera_labels(&["Webcam", "Front", "Webcam"]),
             ["Webcam", "Front", "Webcam (2)"]
+        );
+    }
+
+    #[test]
+    fn camera_labels_reserve_literal_suffixes() {
+        assert_eq!(
+            presence_camera_labels(&["Webcam", "Webcam", "Webcam (2)", "Webcam", "Webcam (2)"]),
+            [
+                "Webcam",
+                "Webcam (3)",
+                "Webcam (2)",
+                "Webcam (4)",
+                "Webcam (2) (2)"
+            ]
         );
     }
 

@@ -17,7 +17,7 @@ use windows::Win32::{
         DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
         QueryDisplayConfig,
     },
-    Foundation::{ERROR_SUCCESS, LUID},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
 };
 
 use crate::platform::status_display::{
@@ -84,33 +84,40 @@ pub(super) fn active_display_target_count() -> Option<usize> {
 fn query_active_path_infos() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     // Temporary unsafe for connector types and names. wgpu uses the same Win32 queries.
     // https://github.com/gfx-rs/wgpu/blob/60cef2be828e03ba54e2e1598001b4625c0c2163/wgpu-hal/src/auxil/dxgi/hdr.rs#L296-L351
-    let mut path_count = 0u32;
-    let mut mode_count = 0u32;
-    // SAFETY: both counts are initialized, writable u32s.
-    let status = unsafe {
-        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-    };
-    if status != ERROR_SUCCESS {
-        return None;
+    for _ in 0..3 {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        // SAFETY: both counts are initialized, writable u32s.
+        let status = unsafe {
+            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count.max(1) as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count.max(1) as usize];
+        // SAFETY: both initialized buffers cover the mutable element counts.
+        let status = unsafe {
+            QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => {
+                paths.truncate(path_count as usize);
+                return Some(paths);
+            }
+            // A topology change can make the sizes from the first call stale.
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            _ => return None,
+        }
     }
-    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count.max(1) as usize];
-    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count.max(1) as usize];
-    // SAFETY: both initialized buffers cover the mutable element counts.
-    let status = unsafe {
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return None;
-    }
-    paths.truncate(path_count as usize);
-    Some(paths)
+    None
 }
 
 fn query_active_display_paths() -> Option<Vec<ActiveDisplayPath>> {

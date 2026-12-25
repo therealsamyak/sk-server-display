@@ -35,7 +35,7 @@ impl StartupMilestone {
 static LOGGED: [AtomicBool; StartupMilestone::AllFeedsPolled as usize + 1] =
     [const { AtomicBool::new(false) }; StartupMilestone::AllFeedsPolled as usize + 1];
 
-/// Records the start of the process. Call it first in `main`.
+/// Records the start of dashboard initialization, before parsing its arguments.
 pub fn record_process_start() {
     PROCESS_START.get_or_init(Instant::now);
 }
