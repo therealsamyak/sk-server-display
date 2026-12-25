@@ -52,7 +52,7 @@ build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)
     -c "Set :CFBundleSupportedPlatforms:0 $platform" \
     -c "Set :CFBundleIdentifier $bundle_id" \
     "$app/Info.plist"
-icon=../android/res/drawable-nodpi/icon.png
+icon=icon.png
 for size in 120:60@2x 180:60@3x 152:76@2x 167:83.5@2x; do
     pixels=${size%:*}
     sips --resampleHeightWidth "$pixels" "$pixels" "$icon" \

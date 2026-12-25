@@ -3246,15 +3246,10 @@ dependencies = [
 name = "server-status-display-mobile"
 version = "0.3.0"
 dependencies = [
- "android-activity",
- "android_logger",
  "anyhow",
  "gpui-mobile",
  "gpui-pre",
  "image",
- "jni 0.22.4",
- "log",
- "ndk",
  "objc2-foundation",
  "time",
 ]

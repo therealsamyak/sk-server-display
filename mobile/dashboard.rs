@@ -57,9 +57,6 @@ impl Dashboard {
     }
 
     fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        #[cfg(target_os = "android")]
-        crate::android::CAN_GO_BACK
-            .store(screen != Screen::Home, std::sync::atomic::Ordering::Relaxed);
         self.screen = screen;
         cx.notify();
     }
@@ -72,11 +69,7 @@ impl Render for Dashboard {
             .relative()
             .bg(rgb(0x12223a))
             .text_color(rgb(0xf5f9ff))
-            .font_family(if cfg!(target_os = "ios") {
-                ".AppleSystemUIFont"
-            } else {
-                "Roboto"
-            })
+            .font_family(".AppleSystemUIFont")
             .text_size(px(14.))
             .line_height(px(20.));
         let screen = div()

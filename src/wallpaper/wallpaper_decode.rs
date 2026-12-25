@@ -135,7 +135,7 @@ mod tests {
     }
 
     // The mobile crate shares this file but has no tempfile dependency.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "ios"))]
     #[test]
     fn decoded_wallpaper_matches_the_display_aspect() {
         let dir = tempfile::tempdir().unwrap();
