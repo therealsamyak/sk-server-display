@@ -1,6 +1,7 @@
-use crate::shared::slide_order::adjacent_slide;
+use crate::{report_error, shared::slide_order::adjacent_slide};
 use std::{
     fs,
+    io::ErrorKind,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -18,15 +19,36 @@ pub(super) struct Wallpapers {
 
 impl Wallpapers {
     pub(super) fn load(files: PathBuf) -> Self {
-        let mut portraits: Vec<_> = fs::read_dir(files.join("portraits"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "jpg"))
-            .collect();
+        let mut portraits = Vec::new();
+        match fs::read_dir(files.join("portraits")) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let path = entry.path();
+                            if path.extension().is_some_and(|ext| ext == "jpg") && path.is_file() {
+                                portraits.push(path);
+                            }
+                        }
+                        Err(error) => {
+                            report_error(format_args!("Cannot read a portrait entry: {error}"))
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                report_error(format_args!("Cannot read the portraits directory: {error}"))
+            }
+        }
         portraits.sort();
-        let saved = fs::read_to_string(files.join("display")).unwrap_or_default();
+        let saved = fs::read_to_string(files.join("display"))
+            .inspect_err(|error| {
+                if error.kind() != ErrorKind::NotFound {
+                    report_error(format_args!("Cannot read wallpaper preferences: {error}"));
+                }
+            })
+            .unwrap_or_default();
         let mut lines = saved.lines();
         let current = lines
             .next()
@@ -72,6 +94,9 @@ impl Wallpapers {
             let temp = self.files.join("display.tmp");
             self.save_failed = fs::write(&temp, format!("{}\n{mode}", name.to_string_lossy()))
                 .and_then(|_| fs::rename(temp, self.files.join("display")))
+                .inspect_err(|error| {
+                    report_error(format_args!("Cannot save wallpaper preferences: {error}"))
+                })
                 .is_err();
         }
     }
@@ -95,6 +120,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let portraits = root.join("portraits");
         fs::create_dir(&portraits).unwrap();
+        fs::create_dir(portraits.join("0.jpg")).unwrap();
         for name in ["b.jpg", "a.jpg", "other.txt"] {
             fs::write(portraits.join(name), []).unwrap();
         }
@@ -114,6 +140,10 @@ mod tests {
         assert!(!gallery.rotation_due());
         gallery.advance();
         assert_eq!(gallery.current, 0);
+        assert_eq!(
+            fs::read_to_string(root.join("display")).unwrap(),
+            "a.jpg\nrotate"
+        );
         fs::remove_file(portraits.join("a.jpg")).unwrap();
         let gallery = Wallpapers::load(root.clone());
         assert_eq!(gallery.portraits[gallery.current], portraits.join("b.jpg"));

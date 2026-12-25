@@ -27,7 +27,7 @@ public abstract class ServerWidget extends AppWidgetProvider {
         }
     }
 
-    enum Card {
+    private enum Card {
         OVERVIEW("Server overview", "5/6", "hosts online", 83,
             new Detail("Containers running", CONTAINERS_RUNNING, NEUTRAL),
             new Detail("Agent tokens today", AGENT_TOKENS_TODAY, NEUTRAL),
@@ -90,7 +90,7 @@ public abstract class ServerWidget extends AppWidgetProvider {
         this.card = card;
     }
 
-    static RemoteViews snapshot(Context context, Card card) {
+    RemoteViews snapshot(Context context) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.server_widget);
         views.setTextViewText(R.id.server_title, card.title);
         views.setTextViewText(R.id.server_value, card.value);
@@ -110,6 +110,6 @@ public abstract class ServerWidget extends AppWidgetProvider {
     }
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
-        if (ids.length > 0) manager.updateAppWidget(ids, snapshot(context, card));
+        if (ids.length > 0) manager.updateAppWidget(ids, snapshot(context));
     }
 }

@@ -23,11 +23,15 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 // App-owned virtual display only. Never mirror a device display or inject system input.
 public final class Offscreen extends Instrumentation {
     private static final int WIDTH = 810, HEIGHT = 1755;
+    private static final int ACCENT = 0xff92e4ff;
     private VirtualDisplay display;
     private Activity activity;
     private ImageReader reader;
@@ -55,31 +59,73 @@ public final class Offscreen extends Instrumentation {
         }
     }
 
-    private void capture(String name) throws Exception {
-        SystemClock.sleep(1500);
-        Bitmap frame = last;
-        if (frame == null || frame.sameAs(previous)) throw new IllegalStateException("No new frame for " + name);
-        previous = frame;
-        try (FileOutputStream out = new FileOutputStream(new File(getTargetContext().getCacheDir(), name + ".png"))) {
-            frame.compress(Bitmap.CompressFormat.PNG, 100, out);
+    private Bitmap waitForFrame(String state, Predicate<Bitmap> shows) {
+        long end = SystemClock.uptimeMillis() + 8000;
+        while (true) {
+            Bitmap frame = last;
+            if (frame != null && shows.test(frame)) return frame;
+            if (SystemClock.uptimeMillis() > end) throw new IllegalStateException("No frame showing " + state);
+            SystemClock.sleep(100);
         }
     }
 
-    private void checkBoard(boolean visible, boolean scrolled) {
-        Bitmap frame = last;
-        // The fixed board header replaces the wallpaper. The lavender cache
-        // meter is below the fold on this 810 × 1755 test surface.
-        boolean header = frame.getPixel(20, 90) == 0xff0d1828;
-        boolean cached = false;
+    // Saves the same frame that passed the check.
+    private void capture(String name, Predicate<Bitmap> shows) throws Exception {
+        SystemClock.sleep(1500); // Let wallpaper decodes finish.
+        previous = waitForFrame(name, frame -> !frame.sameAs(previous) && shows.test(frame));
+        savePng(name, previous);
+    }
+
+    private void savePng(String name, Bitmap image) throws Exception {
+        try (FileOutputStream out = new FileOutputStream(new File(getTargetContext().getCacheDir(), name + ".png"))) {
+            if (!image.compress(Bitmap.CompressFormat.PNG, 100, out))
+                throw new IllegalStateException("Could not save " + name);
+        }
+    }
+
+    // The fixed board header replaces the wallpaper.
+    private static boolean board(Bitmap frame) {
+        return frame.getPixel(20, 90) == 0xff0d1828;
+    }
+
+    // The lavender cache meter is below the fold on this 810 × 1755 test surface.
+    private static boolean boardScrolled(Bitmap frame) {
         for (int y = HEIGHT - 250; y < HEIGHT; y++) {
             // x=500 is inside the 68% cache fill but beyond the 62% storage fill.
-            if (frame.getPixel(220, y) == 0xffc5b3ff && frame.getPixel(500, y) == 0xffc5b3ff) {
-                cached = true;
-                break;
-            }
+            if (frame.getPixel(220, y) == 0xffc5b3ff && frame.getPixel(500, y) == 0xffc5b3ff) return true;
         }
-        if (header != visible || (visible && cached != scrolled))
-            throw new IllegalStateException("Unexpected board or scroll position");
+        return false;
+    }
+
+    // Left edge of the selected gallery card's accent border, or -1 outside the
+    // gallery. No other screen draws a vertical accent line this tall.
+    private static int selectedCard(Bitmap frame) {
+        int[] column = new int[HEIGHT];
+        for (int x = 0; x < WIDTH; x++) {
+            frame.getPixels(column, 0, 1, x, 0, 1, HEIGHT);
+            if (hasAccentRun(column, 200)) return x;
+        }
+        return -1;
+    }
+
+    // Home has the phone card's accent memory meter and neither other screen.
+    private static boolean home(Bitmap frame) {
+        if (board(frame) || selectedCard(frame) >= 0) return false;
+        int[] row = new int[WIDTH];
+        for (int y = HEIGHT / 2; y < HEIGHT; y++) {
+            frame.getPixels(row, 0, WIDTH, 0, y, WIDTH, 1);
+            if (hasAccentRun(row, 100)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAccentRun(int[] pixels, int length) {
+        int run = 0;
+        for (int pixel : pixels) {
+            run = pixel == ACCENT ? run + 1 : 0;
+            if (run == length) return true;
+        }
+        return false;
     }
 
     private void tap(float x, float y) {
@@ -111,20 +157,22 @@ public final class Offscreen extends Instrumentation {
     private void renderWidget(String name, RemoteViews views, int width, int height, Consumer<View> check)
             throws Exception {
         Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        runOnMainSync(() -> {
+        FutureTask<Void> render = new FutureTask<>(() -> {
             View card = views.apply(activity, new FrameLayout(activity));
             activity.addContentView(card, new FrameLayout.LayoutParams(image.getWidth(), image.getHeight()));
-            card.measure(View.MeasureSpec.makeMeasureSpec(image.getWidth(), View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(image.getHeight(), View.MeasureSpec.EXACTLY));
-            card.layout(0, 0, image.getWidth(), image.getHeight());
-            check.accept(card);
-            card.draw(new Canvas(image));
-            ((android.view.ViewGroup) card.getParent()).removeView(card);
-        });
-        try (FileOutputStream out = new FileOutputStream(new File(getTargetContext().getCacheDir(), name + ".png"))) {
-            if (!image.compress(Bitmap.CompressFormat.PNG, 100, out))
-                throw new IllegalStateException("Could not save " + name);
-        }
+            try {
+                card.measure(View.MeasureSpec.makeMeasureSpec(image.getWidth(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(image.getHeight(), View.MeasureSpec.EXACTLY));
+                card.layout(0, 0, image.getWidth(), image.getHeight());
+                check.accept(card);
+                card.draw(new Canvas(image));
+            } finally {
+                ((android.view.ViewGroup) card.getParent()).removeView(card);
+            }
+        }, null);
+        runOnMainSync(render);
+        render.get(); // A failed check reaches onStart's catch instead of the main thread.
+        savePng(name, image);
     }
 
     private void checkProvider(Class<?> receiver) {
@@ -144,11 +192,11 @@ public final class Offscreen extends Instrumentation {
             throw new IllegalStateException("Missing or clipped widget text: " + expected);
     }
 
-    private void checkServerWidget(String name, Class<?> receiver, ServerWidget.Card type,
+    private void checkServerWidget(String name, ServerWidget receiver,
             String title, String value, String caption, int progress, String[] labels, String[] metrics)
             throws Exception {
-        checkProvider(receiver);
-        renderWidget(name, ServerWidget.snapshot(activity, type), 576, 420, card -> {
+        checkProvider(receiver.getClass());
+        renderWidget(name, receiver.snapshot(activity), 576, 420, card -> {
             checkText(card, R.id.server_title, title);
             checkText(card, R.id.server_demo, "Demo data");
             checkText(card, R.id.server_value, value);
@@ -176,22 +224,22 @@ public final class Offscreen extends Instrumentation {
             clock.onVisibilityAggregated(true);
             if (clock.getText().length() == 0) throw new IllegalStateException("Missing clock");
         });
-        checkServerWidget("widget-overview", ServerWidget.Overview.class, ServerWidget.Card.OVERVIEW,
+        checkServerWidget("widget-overview", new ServerWidget.Overview(),
             "Server overview", "5/6", "hosts online", 83,
             new String[] {"Containers running", "Agent tokens today", "Services healthy"},
             new String[] {"18/20", "1.84M", "8/9"});
-        checkServerWidget("widget-containers", ServerWidget.Containers.class, ServerWidget.Card.CONTAINERS,
+        checkServerWidget("widget-containers", new ServerWidget.Containers(),
             "Containers", "18/20", "running", 90,
             new String[] {"Restarting", "Stopped", "Container CPU"}, new String[] {"1", "1", "34%"});
-        checkServerWidget("widget-agents", ServerWidget.Agents.class, ServerWidget.Card.AGENTS,
+        checkServerWidget("widget-agents", new ServerWidget.Agents(),
             "Coding agents", "1.84M", "tokens today\n68% cached", 68,
             new String[] {"Last 7 days", "Codex today", "Claude today"},
             new String[] {"8.72M tokens", "1.22M tokens", "620K tokens"});
-        checkServerWidget("widget-services", ServerWidget.Services.class, ServerWidget.Card.SERVICES,
+        checkServerWidget("widget-services", new ServerWidget.Services(),
             "Services", "8/9", "healthy", 89,
             new String[] {"Public endpoints", "Internal services", "Scheduled backups"},
             new String[] {"3/3 healthy", "5/5 healthy", "Degraded"});
-        checkServerWidget("widget-fleet", ServerWidget.Fleet.class, ServerWidget.Card.FLEET,
+        checkServerWidget("widget-fleet", new ServerWidget.Fleet(),
             "Fleet & storage", "62%", "storage used\n1.24 / 2.00 TB", 62,
             new String[] {"Fleet CPU", "Fleet RAM", "Disks healthy"}, new String[] {"42%", "61%", "3/4"});
     }
@@ -237,39 +285,42 @@ public final class Offscreen extends Instrumentation {
                         reader.getSurface(), DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                             | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
             });
+            // The mode the app will load. Selecting a portrait must not change it.
+            File state = new File(getTargetContext().getFilesDir(), "display");
+            List<String> saved = state.exists() ? Files.readAllLines(state.toPath()) : List.of();
+            String restored = saved.size() > 1 && saved.get(1).equals("rotate") ? "rotate" : "fixed";
             launch();
-            capture("dashboard");
+            capture("dashboard", Offscreen::home);
             checkWidgets();
             tap(405, 1090);
-            capture("status-board");
-            checkBoard(true, false);
+            capture("status-board", frame -> board(frame) && !boardScrolled(frame));
             swipeUp(405, 1475, 850);
-            capture("status-board-scrolled");
-            checkBoard(true, true);
+            capture("status-board-scrolled", frame -> board(frame) && boardScrolled(frame));
             runOnMainSync(activity::onBackPressed);
-            SystemClock.sleep(650);
-            checkBoard(false, false);
+            waitForFrame("home after Back", Offscreen::home);
             if (activity.isFinishing()) throw new IllegalStateException("Back did not dismiss status board");
             tap(155, 1650);
-            capture("gallery");
+            capture("gallery", frame -> selectedCard(frame) >= 0);
             tap(145, 1300);
             SystemClock.sleep(650);
             tap(310, 1300);
-            capture("selection");
+            // The second card's left edge lies between the two tap positions.
+            capture("selection", frame -> {
+                int left = selectedCard(frame);
+                return left > 145 && left < 310;
+            });
             String selected = portraits[1].getName();
-            File state = new File(getTargetContext().getFilesDir(), "display");
-            String restored = Files.readAllLines(state.toPath()).get(1);
             verifyState(selected, restored);
             tap(675, 1540);
-            capture("rotation");
+            capture("rotation", frame -> selectedCard(frame) >= 0);
             verifyState(selected, restored.equals("fixed") ? "rotate" : "fixed");
             tap(675, 1540);
             SystemClock.sleep(650);
             verifyState(selected, restored);
             tap(650, 1080);
-            capture("back");
+            capture("back", Offscreen::home);
             tap(685, 1650);
-            capture("next");
+            capture("next", Offscreen::home);
             verifyState(portraits[2].getName(), restored);
             Activity first = activity;
             runOnMainSync(first::finishAndRemoveTask);
@@ -277,11 +328,11 @@ public final class Offscreen extends Instrumentation {
             if (!first.isDestroyed()) throw new IllegalStateException("Activity did not finish");
             last = previous = null;
             launch();
-            capture("reopened");
+            capture("reopened", Offscreen::home);
             tap(155, 1650);
-            capture("reopened-gallery");
+            capture("reopened-gallery", frame -> selectedCard(frame) >= 0);
             runOnMainSync(activity::onBackPressed);
-            capture("dismissed");
+            capture("dismissed", Offscreen::home);
             if (activity.isFinishing()) throw new IllegalStateException("Back did not dismiss gallery");
             result.putInt("frames", frames);
             code = -1;
