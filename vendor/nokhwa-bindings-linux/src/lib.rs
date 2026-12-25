@@ -243,6 +243,97 @@ mod internal {
             .collect()
     }
 
+    // Server Status Display patch: stepwise widths and heights are independent.
+    // A grid with more sizes than this lists only its corners, the sizes
+    // nearest to common ones, and the requested size.
+    const MAX_LISTED_GRID_SIZES: u64 = 256;
+
+    const COMMON_FRAME_SIZES: [(u32, u32); 7] = [
+        (320, 240),
+        (640, 360),
+        (640, 480),
+        (800, 600),
+        (1280, 720),
+        (1920, 1080),
+        (3840, 2160),
+    ];
+
+    /// One axis of a stepwise range: `min + i * step` for each `i` up to `steps`.
+    #[derive(Clone, Copy)]
+    struct FrameSizeAxis {
+        min: u32,
+        step: u32,
+        steps: u32,
+    }
+
+    impl FrameSizeAxis {
+        fn new(min: u32, max: u32, step: u32) -> Option<Self> {
+            if min == 0 || step == 0 || max < min {
+                return None;
+            }
+            let steps = (max - min) / step;
+            Some(Self { min, step, steps })
+        }
+
+        fn size(self, index: u32) -> u32 {
+            self.min + index * self.step
+        }
+
+        fn max(self) -> u32 {
+            self.size(self.steps)
+        }
+
+        fn nearest(self, target: u32) -> u32 {
+            let above = target.saturating_sub(self.min);
+            self.size((above.saturating_add(self.step / 2) / self.step).min(self.steps))
+        }
+    }
+
+    fn frame_resolutions(size: FrameSizeEnum, requested: Option<Resolution>) -> Vec<Resolution> {
+        let range = match size {
+            FrameSizeEnum::Discrete(d) => return vec![Resolution::new(d.width, d.height)],
+            FrameSizeEnum::Stepwise(range) => range,
+        };
+        let (Some(widths), Some(heights)) = (
+            FrameSizeAxis::new(range.min_width, range.max_width, range.step_width),
+            FrameSizeAxis::new(range.min_height, range.max_height, range.step_height),
+        ) else {
+            return Vec::new();
+        };
+        let count = (u64::from(widths.steps) + 1) * (u64::from(heights.steps) + 1);
+        if count <= MAX_LISTED_GRID_SIZES {
+            return (0..=widths.steps)
+                .flat_map(|x| {
+                    (0..=heights.steps)
+                        .map(move |y| Resolution::new(widths.size(x), heights.size(y)))
+                })
+                .collect();
+        }
+        let mut resolutions = Vec::new();
+        for width in [widths.min, widths.max()] {
+            for height in [heights.min, heights.max()] {
+                resolutions.push(Resolution::new(width, height));
+            }
+        }
+        resolutions.extend(COMMON_FRAME_SIZES.iter().map(|&(width, height)| {
+            Resolution::new(widths.nearest(width), heights.nearest(height))
+        }));
+        resolutions.extend(requested.filter(|size| {
+            widths.nearest(size.width()) == size.width()
+                && heights.nearest(size.height()) == size.height()
+        }));
+        resolutions.sort();
+        resolutions.dedup();
+        resolutions
+    }
+
+    // Server Status Display patch: `interval` is seconds per frame. A
+    // fractional rate matches no whole rate.
+    fn interval_matches_rate(interval: v4l::fraction::Fraction, fps: u32) -> bool {
+        interval.numerator != 0
+            && u64::from(interval.numerator) * u64::from(fps) == u64::from(interval.denominator)
+    }
+
     fn get_device_format(device: &Device) -> Result<CameraFormat, NokhwaError> {
         match device.format() {
             Ok(format) => {
@@ -321,6 +412,14 @@ mod internal {
                     error: format!("Fail to lock device mutex: {}", e),
                 })?;
 
+            let requested_size = match cam_fmt.requested_format_type() {
+                RequestedFormatType::HighestResolution(size) => Some(size),
+                RequestedFormatType::Exact(format) | RequestedFormatType::Closest(format) => {
+                    Some(format.resolution())
+                }
+                _ => None,
+            };
+
             // get all formats
             // get all fcc
             let mut camera_formats = vec![];
@@ -345,7 +444,6 @@ mod internal {
                     Some(s) => s,
                     None => continue,
                 };
-                // i write unmaintainable blobs of code because i am so cute uwu~~
                 let mut formats = device
                     .enum_framesizes(ff)
                     .map_err(|why| NokhwaError::GetPropertyError {
@@ -353,19 +451,7 @@ mod internal {
                         error: why.to_string(),
                     })?
                     .into_iter()
-                    .flat_map(|x| {
-                        match x.size {
-                            FrameSizeEnum::Discrete(d) => {
-                                [Resolution::new(d.width, d.height)].to_vec()
-                            }
-                            // we step over each step, getting a new resolution.
-                            FrameSizeEnum::Stepwise(s) => (s.min_width..s.max_width)
-                                .step_by(s.step_width as usize)
-                                .zip((s.min_height..s.max_height).step_by(s.step_height as usize))
-                                .map(|(x, y)| Resolution::new(x, y))
-                                .collect(),
-                        }
-                    })
+                    .flat_map(|x| frame_resolutions(x.size, requested_size))
                     .flat_map(|res| {
                         device
                             .enum_frameintervals(ff, res.x(), res.y())
@@ -389,11 +475,19 @@ mod internal {
                     error: "Failed to Fufill".to_string(),
                 })?;
 
-            let current_format = get_device_format(&device)?;
+            // Server Status Display patch: compare the raw settings, so a
+            // current pixel format or fractional rate that nokhwa cannot
+            // represent does not stop a supported request.
+            let current_format = device
+                .format()
+                .map_err(|why| NokhwaError::GetPropertyError {
+                    property: "parameters".to_string(),
+                    error: why.to_string(),
+                })?;
 
-            if current_format.width() != format.width()
-                || current_format.height() != format.height()
-                || current_format.format() != format.format()
+            if current_format.width != format.width()
+                || current_format.height != format.height()
+                || current_format.fourcc != frameformat_to_fourcc(format.format())
             {
                 if let Err(why) = device.set_format(&Format::new(
                     format.width(),
@@ -408,7 +502,15 @@ mod internal {
                 }
             }
 
-            if current_format.frame_rate() != format.frame_rate() {
+            // Read the rate after `set_format`, which can reset it.
+            let current_params = device
+                .params()
+                .map_err(|why| NokhwaError::GetPropertyError {
+                    property: "V4L2 FrameRate".to_string(),
+                    error: why.to_string(),
+                })?;
+
+            if !interval_matches_rate(current_params.interval, format.frame_rate()) {
                 if let Err(why) = device.set_params(&Parameters::with_fps(format.frame_rate())) {
                     return Err(NokhwaError::SetPropertyError {
                         property: "Frame rate".to_string(),
@@ -486,16 +588,7 @@ mod internal {
                 Ok(frame_sizes) => {
                     let mut resolutions = vec![];
                     for frame_size in frame_sizes {
-                        match frame_size.size {
-                            FrameSizeEnum::Discrete(dis) => {
-                                resolutions.push(Resolution::new(dis.width, dis.height));
-                            }
-                            FrameSizeEnum::Stepwise(step) => {
-                                resolutions.push(Resolution::new(step.min_width, step.min_height));
-                                resolutions.push(Resolution::new(step.max_width, step.max_height));
-                                // TODO: Respect step size
-                            }
-                        }
+                        resolutions.extend(frame_resolutions(frame_size.size, None));
                     }
                     Ok(resolutions)
                 }
@@ -554,14 +647,7 @@ mod internal {
                 }
             };
 
-            let v4l_fcc = match new_fmt.format() {
-                FrameFormat::MJPEG => FourCC::new(b"MJPG"),
-                FrameFormat::YUYV => FourCC::new(b"YUYV"),
-                FrameFormat::GRAY => FourCC::new(b"GRAY"),
-                FrameFormat::RAWRGB => FourCC::new(b"RGB3"),
-                FrameFormat::RAWBGR => FourCC::new(b"BGR3"),
-                FrameFormat::NV12 => FourCC::new(b"NV12"),
-            };
+            let v4l_fcc = frameformat_to_fourcc(new_fmt.format());
 
             let format = Format::new(new_fmt.width(), new_fmt.height(), v4l_fcc);
             let frame_rate = Parameters::with_fps(new_fmt.frame_rate());
@@ -722,14 +808,14 @@ mod internal {
         #[allow(clippy::cast_possible_wrap)]
         fn camera_controls(&self) -> Result<Vec<CameraControl>, NokhwaError> {
             let device = self.lock_device()?;
-            device
+            Ok(device
                 .query_controls()
                 .map_err(|why| NokhwaError::GetPropertyError {
                     property: "V4L2 Controls".to_string(),
                     error: why.to_string(),
                 })?
                 .into_iter()
-                .map(|desc| {
+                .map(|desc| -> io::Result<CameraControl> {
                     let id_as_kcc = id_to_known_camera_control(desc.id);
                     let ctrl_current = device.control(desc.id)?.value;
 
@@ -764,7 +850,7 @@ mod internal {
                         _ => {
                             return Err(io::Error::new(
                                 ErrorKind::Unsupported,
-                                "what is this?????? todo: support ig",
+                                "unsupported control value type",
                             ))
                         }
                     };
@@ -809,12 +895,8 @@ mod internal {
                         !desc.flags.intersects(Flags::INACTIVE),
                     ))
                 })
-                .filter(Result::is_ok)
-                .collect::<Result<Vec<CameraControl>, io::Error>>()
-                .map_err(|x| NokhwaError::GetPropertyError {
-                    property: "www".to_string(),
-                    error: x.to_string(),
-                })
+                .filter_map(Result::ok)
+                .collect())
         }
 
         fn set_camera_control(
@@ -860,7 +942,6 @@ mod internal {
         }
 
         fn open_stream(&mut self) -> Result<(), NokhwaError> {
-            // Disable mut warning, since mut is only required when not using arena buffers
             let mut stream =
                 match MmapStream::new(&*self.lock_device()?, v4l::buffer::Type::VideoCapture) {
                     Ok(s) => s,
@@ -1002,7 +1083,6 @@ mod internal {
         let mono_now = Duration::try_from(clock_gettime(ClockId::Monotonic)).ok()?;
         let wall_now = Duration::try_from(clock_gettime(ClockId::Realtime)).ok()?;
 
-        // frame_age = how long ago the frame was captured (monotonic delta)
         let frame_age = mono_now.checked_sub(frame_mono)?;
         wall_now.checked_sub(frame_age)
     }
@@ -1026,6 +1106,80 @@ mod internal {
             }),
         };
         assert_eq!(frame_rates(interval), [15, 20, 30, 60]);
+    }
+
+    #[cfg(test)]
+    fn stepwise_size(width: (u32, u32, u32), height: (u32, u32, u32)) -> FrameSizeEnum {
+        FrameSizeEnum::Stepwise(v4l::framesize::Stepwise {
+            min_width: width.0,
+            max_width: width.1,
+            step_width: width.2,
+            min_height: height.0,
+            max_height: height.1,
+            step_height: height.2,
+        })
+    }
+
+    #[test]
+    fn stepwise_sizes_combine_both_axes() {
+        let sizes = |width, height| {
+            frame_resolutions(stepwise_size(width, height), None)
+                .iter()
+                .map(|size| (size.width(), size.height()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sizes((320, 640, 160), (240, 480, 120)),
+            [
+                (320, 240),
+                (320, 360),
+                (320, 480),
+                (480, 240),
+                (480, 360),
+                (480, 480),
+                (640, 240),
+                (640, 360),
+                (640, 480),
+            ]
+        );
+        // A fixed axis, and an upper bound that is off the step.
+        assert_eq!(
+            sizes((640, 640, 1), (240, 500, 120)),
+            [(640, 240), (640, 360), (640, 480)]
+        );
+        assert!(sizes((320, 640, 0), (240, 480, 120)).is_empty());
+        assert!(sizes((640, 320, 160), (240, 480, 120)).is_empty());
+        let discrete = FrameSizeEnum::Discrete(v4l::framesize::Discrete {
+            width: 640,
+            height: 480,
+        });
+        assert_eq!(
+            frame_resolutions(discrete, None),
+            [Resolution::new(640, 480)]
+        );
+    }
+
+    #[test]
+    fn large_stepwise_grids_keep_useful_sizes() {
+        let requested = Resolution::new(1000, 700);
+        let sizes = frame_resolutions(stepwise_size((2, 4096, 2), (2, 2160, 2)), Some(requested));
+        assert!(sizes.len() <= 12);
+        for size in [(2, 2), (4096, 2160), (4096, 2), (640, 480)] {
+            assert!(sizes.contains(&Resolution::new(size.0, size.1)));
+        }
+        assert!(sizes.contains(&requested));
+        let unaligned = Resolution::new(1001, 700);
+        let sizes = frame_resolutions(stepwise_size((2, 4096, 2), (2, 2160, 2)), Some(unaligned));
+        assert!(!sizes.contains(&unaligned));
+    }
+
+    #[test]
+    fn fractional_intervals_match_no_whole_rate() {
+        use v4l::fraction::Fraction;
+        assert!(interval_matches_rate(Fraction::new(1, 30), 30));
+        assert!(interval_matches_rate(Fraction::new(1000, 30_000), 30));
+        assert!(!interval_matches_rate(Fraction::new(1001, 30_000), 30));
+        assert!(!interval_matches_rate(Fraction::new(0, 0), 30));
     }
 
     #[test]

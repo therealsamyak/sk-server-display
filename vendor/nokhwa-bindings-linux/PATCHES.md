@@ -15,6 +15,19 @@ Changes from upstream
   and reject a frame that the driver flags as corrupt or leaves empty.
 
 - Convert discrete and stepwise V4L2 frame intervals to whole frame rates in both format queries.
+- List stepwise V4L2 frame sizes the same way in both format queries. Widths
+  and heights vary independently. A grid of more than 256 sizes lists only its
+  corners, the sizes nearest to common ones, and the requested size. A range
+  with a zero step or reversed bounds lists nothing.
+- `new` compares the requested format with the raw device settings, so a
+  current pixel format or fractional frame rate that nokhwa cannot represent
+  does not stop a supported request. It still verifies the format that the
+  device ends up with.
+- `camera_controls` leaves out a control that it cannot read or represent,
+  without collecting an error that cannot occur. `set_camera_format` reuses the
+  pixel format conversion.
 
 Remove this copy once upstream bounds frame waits, validates and trims buffers,
-handles interval fractions and provides safe timestamp conversion.
+handles interval fractions, lists stepwise frame sizes per axis, opens a camera
+whose current format or rate it cannot represent, and converts timestamps
+safely.
