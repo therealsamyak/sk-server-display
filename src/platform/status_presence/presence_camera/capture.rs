@@ -81,7 +81,15 @@ impl PresenceFrameSource for Camera {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
         let started = std::time::Instant::now();
         let mut capture = || {
-            let frame = self.frame().map_err(|error| {
+            let mut result = self.frame();
+            // Skip one bad buffer, including during the stale-frame flush.
+            // A stalled driver must still respect the overall check deadline.
+            if matches!(result, Err(nokhwa::NokhwaError::ReadFrameError(_)))
+                && started.elapsed() < CAMERA_CHECK_DEADLINE
+            {
+                result = self.frame();
+            }
+            let frame = result.map_err(|error| {
                 classify_camera_error(&error, "the camera stopped sending frames")
             })?;
             if started.elapsed() > CAMERA_CHECK_DEADLINE {

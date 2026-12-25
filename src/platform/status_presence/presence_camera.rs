@@ -69,10 +69,13 @@ impl PresencePreview {
         .max(1) as u32;
         let small =
             image::imageops::resize(frame, PRESENCE_PREVIEW_WIDTH, height, FilterType::Triangle);
-        *self
+        let mut slot = self
             .frame
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(small);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.wanted.load(Ordering::Relaxed) {
+            *slot = Some(small);
+        }
     }
 }
 
@@ -181,6 +184,7 @@ pub(super) fn run_presence_loop(
                 score: (score.clamp(0.0, 1.0) * 100.0).round() as u8,
             },
             Err(failure) => {
+                log::warn!("camera sleep stopped: {failure:?}");
                 send(PresenceSignal::Failed(failure));
                 return;
             }

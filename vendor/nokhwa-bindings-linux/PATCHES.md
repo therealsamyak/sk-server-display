@@ -14,4 +14,7 @@ Changes from upstream
 - `frame` and `frame_raw` return only the first `bytesused` bytes of a frame,
   and reject a frame that the driver flags as corrupt or leaves empty.
 
-Remove this copy when upstream nokhwa bounds the frame wait.
+- Convert discrete and stepwise V4L2 frame intervals to whole frame rates in both format queries.
+
+Remove this copy once upstream bounds frame waits, validates and trims buffers,
+handles interval fractions and provides safe timestamp conversion.
