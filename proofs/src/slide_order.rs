@@ -33,8 +33,8 @@ mod proofs {
 
         let Some(current) = current.filter(|&i| i < len) else {
             // Without a current slide, forward starts at the first slide and back at the last.
-            let skipped = if forward { 0..next } else { next + 1..len };
-            assert!(!skipped.clone().any(is_available));
+            let mut skipped = if forward { 0..next } else { next + 1..len };
+            assert!(!skipped.any(is_available));
             return;
         };
         // No available slide lies strictly between the current and the result.
@@ -49,7 +49,7 @@ mod proofs {
             } else {
                 (current + len - step) % len
             };
-            if step < distance || (distance == 0 && between != current) {
+            if step < distance || distance == 0 {
                 assert!(!is_available(between));
             }
         }

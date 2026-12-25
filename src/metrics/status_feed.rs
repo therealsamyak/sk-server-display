@@ -123,15 +123,11 @@ impl StatusFeed {
         self.last_error.as_deref()
     }
 
-    /// Freshness of this feed now. `running_for` is the time since the
-    /// display started, so a feed that never answers becomes offline.
-    pub fn feed_freshness(&self, running_for: Duration) -> FeedFreshness {
-        feed_freshness(&self.policy, self.last_success_age(), running_for).0
-    }
-
-    /// Time until [`Self::feed_freshness`] changes without a new poll result.
-    pub fn next_freshness_change(&self, running_for: Duration) -> Option<Duration> {
-        feed_freshness(&self.policy, self.last_success_age(), running_for).1
+    /// Current freshness and the time until it changes without a poll.
+    /// `running_for` is the time since the display started, so a feed that
+    /// never answers becomes offline.
+    pub fn feed_freshness(&self, running_for: Duration) -> (FeedFreshness, Option<Duration>) {
+        feed_freshness(&self.policy, self.last_success_age(), running_for)
     }
 }
 
@@ -163,7 +159,7 @@ mod tests {
         assert_eq!(feed.latest_reading(), Some(&FeedData::Host(host)));
         assert_eq!(feed.last_poll_error(), Some("connection refused"));
         assert_eq!(
-            feed.feed_freshness(Duration::from_secs(1)),
+            feed.feed_freshness(Duration::from_secs(1)).0,
             FeedFreshness::Live
         );
     }
@@ -190,6 +186,6 @@ mod tests {
         assert!(feed.record_feed_poll(Ok(reading.clone())));
         feed.last_success_at = Some(Instant::now() - feed.policy.stale_after);
         assert!(!feed.record_feed_poll(Ok(reading)));
-        assert_eq!(feed.feed_freshness(Duration::ZERO), FeedFreshness::Live);
+        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
     }
 }

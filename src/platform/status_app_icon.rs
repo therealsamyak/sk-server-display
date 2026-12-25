@@ -9,9 +9,7 @@ use gpui::{App, Window};
 /// Advanced page text for the hide app icon switch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AppIconText {
-    /// Section title.
     pub(crate) title: &'static str,
-    /// Switch label.
     pub(crate) label: &'static str,
 }
 

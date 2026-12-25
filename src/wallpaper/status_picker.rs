@@ -188,7 +188,6 @@ impl StatusPicker {
             _presence_changes: presence_changes,
         };
         picker.reset_interval(window, cx);
-        picker.reset_presence_timeout(window, cx);
         picker.load_thumbnails(cx);
         cx.on_release(|picker, cx| {
             picker
@@ -238,12 +237,6 @@ impl StatusPicker {
                     self.thumbnails.get(&style),
                     Some(WallpaperThumbnail::Failed)
                 ))
-    }
-
-    fn wallpaper_title(&self, style: WallpaperId) -> String {
-        style
-            .find_imported_wallpaper(&self.imports)
-            .map_or_else(|| style.wallpaper_title(), |entry| entry.name.clone())
     }
 
     fn save(&self, rename: Option<(String, String)>, cx: &mut Context<Self>) {

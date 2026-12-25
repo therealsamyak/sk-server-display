@@ -13,7 +13,6 @@ use crate::metrics::status_model::{ServiceHealth, ServiceHeartbeat, ServiceState
 
 use super::request_metrics;
 
-/// Uptime Kuma collector for one status page.
 #[derive(Clone, Debug)]
 pub struct KumaCollector {
     pub base_url: String,
@@ -68,11 +67,7 @@ impl KumaHeartbeat {
 
 impl KumaCollector {
     fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
-        let url = format!(
-            "{}{path}{}",
-            self.base_url.trim_end_matches('/'),
-            self.status_page
-        );
+        let url = format!("{}{path}{}", self.base_url, self.status_page);
         request_metrics(&self.agent, &url)
             .context("Uptime Kuma request failed")?
             .body_mut()
@@ -106,9 +101,6 @@ pub(crate) fn merge_kuma_services(
                 .collect();
             ServiceHealth {
                 name: monitor.name.clone(),
-                state: history
-                    .last()
-                    .map_or(ServiceState::Unknown, |beat| beat.state),
                 heartbeats: history,
             }
         })
@@ -148,15 +140,15 @@ mod tests {
         .unwrap();
         let services = merge_kuma_services(&page, &heartbeats);
         assert_eq!(services.len(), 3);
-        assert_eq!(services[0].state, ServiceState::Up);
+        assert_eq!(services[0].state(), ServiceState::Up);
         assert_eq!(services[0].heartbeats.len(), 2);
         assert_eq!(services[0].heartbeats[0].state, ServiceState::Down);
         assert_eq!(
             services[0].heartbeats[1].time,
             Some(datetime!(2026-11-23 19:36:12.66 UTC))
         );
-        assert_eq!(services[1].state, ServiceState::Down);
-        assert_eq!(services[2].state, ServiceState::Unknown);
+        assert_eq!(services[1].state(), ServiceState::Down);
+        assert_eq!(services[2].state(), ServiceState::Unknown);
         assert!(services[2].heartbeats.is_empty());
     }
 }

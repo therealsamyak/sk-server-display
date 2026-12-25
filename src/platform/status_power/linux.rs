@@ -11,10 +11,7 @@ use ashpd::{
 use futures_lite::{StreamExt as _, future::race};
 use gpui::{BackgroundExecutor, Context, Task};
 
-use super::{
-    AC_ONLY_BATTERY_LABEL, BatteryPowerState, BatteryReading, IdlePowerState, IdleRequest,
-    StatusPower, format_battery_status,
-};
+use super::{BatteryReading, IdlePowerState, IdleRequest, StatusPower, system_battery_reading};
 
 #[path = "linux/display.rs"]
 mod display;
@@ -60,29 +57,23 @@ async fn read_upower_battery(
     .await?;
     let on_battery = power.get_property::<bool>(ON_BATTERY).await?;
     if !display.get_property::<bool>("IsPresent").await? {
-        return Ok((!on_battery).then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into())));
+        return Ok(system_battery_reading(!on_battery, false, false, None));
     }
     let percent = display.get_property::<f64>("Percentage").await?;
     let charging = display.get_property::<u32>("State").await? == UPOWER_CHARGING;
-    let state = match (charging, on_battery) {
-        (true, _) => BatteryPowerState::Charging,
-        (false, true) => BatteryPowerState::OnBattery,
-        (false, false) => BatteryPowerState::PluggedIn,
-    };
-    let Some(label) = format_battery_status(Some(percent), Some(state)) else {
+    let Some(mut reading) = system_battery_reading(!on_battery, true, charging, Some(percent))
+    else {
         return Ok(None);
     };
-    let mut reading = BatteryReading::new(label);
-    reading.on_battery = on_battery;
     reading.net_watts = display
         .get_property::<f64>("EnergyRate")
         .await
         .ok()
         .filter(|rate| rate.is_finite() && *rate >= 0.0)
-        .and_then(|rate| match state {
-            BatteryPowerState::Charging => Some(rate),
-            BatteryPowerState::OnBattery => Some(-rate),
-            BatteryPowerState::PluggedIn => (rate == 0.0).then_some(0.0),
+        .and_then(|rate| match (charging, on_battery) {
+            (true, _) => Some(rate),
+            (false, true) => Some(-rate),
+            (false, false) => (rate == 0.0).then_some(0.0),
         });
     if on_battery {
         reading.remaining_seconds = display

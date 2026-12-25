@@ -1,18 +1,16 @@
 use std::time::Duration;
 
-/// Runs a display power helper program and waits up to ten seconds for it.
+/// Waits for the power helper to exit successfully.
 pub(super) fn run_display_power_command(program: &str, args: &[&str]) -> anyhow::Result<()> {
     run_display_helper(program, args, false, DISPLAY_HELPER_TIMEOUT).map(drop)
 }
 
-/// Runs a display query helper program, waits up to ten seconds for it, and
-/// returns its standard output.
+/// Returns the query helper's standard output after a successful exit.
 #[cfg(target_os = "linux")]
 pub(super) fn run_display_query_command(program: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     run_display_helper(program, args, true, DISPLAY_HELPER_TIMEOUT)
 }
 
-/// Longest wait for a display helper program.
 const DISPLAY_HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs a helper program with a deadline.

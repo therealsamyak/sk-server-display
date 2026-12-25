@@ -32,17 +32,14 @@ impl<T> FeedExpansions<T> {
         });
     }
 
-    /// Collapse one expanded feed card.
     pub(super) fn collapse_feed_card(&mut self, index: usize) {
         self.cards.retain(|card| card.index != index);
     }
 
-    /// Collapse every expanded feed card.
     pub(super) fn collapse_all_feed_cards(&mut self) {
         self.cards.clear();
     }
 
-    /// `true` when no feed card is expanded.
     pub(super) fn is_empty(&self) -> bool {
         self.cards.is_empty()
     }
@@ -55,14 +52,8 @@ impl<T> FeedExpansions<T> {
             .map(|card| &card.session)
     }
 
-    /// Sessions of all expanded cards.
     pub(super) fn sessions(&self) -> impl Iterator<Item = &T> {
         self.cards.iter().map(|card| &card.session)
-    }
-
-    /// Sessions of all expanded cards, for changes.
-    pub(super) fn sessions_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.cards.iter_mut().map(|card| &mut card.session)
     }
 
     /// Expanded sessions and their feed indices.

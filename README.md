@@ -34,6 +34,6 @@ On mobile, open **Status board** for a sample fleet and usage summary. The five 
 
 Run `cargo run --release --locked`. On Linux, install the system libraries from the [Zed build guide](https://zed.dev/docs/development/linux) first.
 
-The [Kani proofs](proofs/README.md) check the camera sleep rules, wallpaper cropping, and other pure logic for every input.
+The [Kani proofs](proofs/README.md) check wallpaper crop bounds and explore bounded sequences for camera sleep and slideshow navigation.
 
 [License](LICENSE.md) · [Wallpaper credits](WALLPAPERS.md) · [Model credits](assets/models/README.md)

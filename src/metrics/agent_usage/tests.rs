@@ -15,6 +15,10 @@ fn transcript(root: &Path, name: &str, records: &[Value]) -> PathBuf {
     path
 }
 
+fn read_codex(reader: &mut UsageReader, root: &Path, today: Date) -> UsageSummary {
+    reader.read_roots(Some(root), Some(&root.join("missing")), today)
+}
+
 fn lines(records: &[Value]) -> String {
     records.iter().map(|record| format!("{record}\n")).collect()
 }
@@ -29,12 +33,12 @@ fn set_modified(path: &Path, day: Date) {
         .unwrap();
 }
 
-fn append(path: &Path, records: &[Value]) {
+fn append(path: &Path, text: &str) {
     OpenOptions::new()
         .append(true)
         .open(path)
         .unwrap()
-        .write_all(lines(records).as_bytes())
+        .write_all(text.as_bytes())
         .unwrap();
 }
 
@@ -117,50 +121,29 @@ fn sums_local_calendar_days_and_deduplicates_usage() {
 fn resumes_append_and_handles_partial_tail_replacement_and_deletion() {
     let today = date!(2026 - 01 - 07);
     let temp = tempfile::tempdir().unwrap();
-    let claude_dir = temp.path().join("uninstalled");
     let path = transcript(temp.path(), "sessions/session.jsonl", &[codex(today, 0, 1)]);
     let mut reader = UsageReader::default();
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .today,
-        115
-    );
+    assert_eq!(read_codex(&mut reader, temp.path(), today).today, 115);
     let original_offset = reader.files.values().next().unwrap().offset;
     let second_record = codex(today, 1, 2).to_string();
     let (first_half, second_half) = second_record.split_at(second_record.len() / 2);
     let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(first_half.as_bytes()).unwrap();
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .today,
-        115
-    );
+    assert_eq!(read_codex(&mut reader, temp.path(), today).today, 115);
     assert_eq!(
         reader.files.values().next().unwrap().offset,
         original_offset
     );
     writer.write_all(second_half.as_bytes()).unwrap();
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .today,
-        230
-    );
+    assert_eq!(read_codex(&mut reader, temp.path(), today).today, 230);
     assert_eq!(
         reader.files.values().next().unwrap().offset,
         original_offset
     );
     writer.write_all(b"\n").unwrap();
     drop(writer);
-    append(&path, &[codex(today, 2, 3)]);
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .today,
-        345
-    );
+    append(&path, &lines(&[codex(today, 2, 3)]));
+    assert_eq!(read_codex(&mut reader, temp.path(), today).today, 345);
     assert!(reader.files.values().next().unwrap().offset > original_offset);
 
     let larger_replacement = json!({"type":"session_meta","payload":{"id":"new-session", "padding":"x".repeat(original_offset as usize * 4)}});
@@ -169,25 +152,15 @@ fn resumes_append_and_handles_partial_tail_replacement_and_deletion() {
         "sessions/session.jsonl",
         &[larger_replacement, codex(today, 0, 1)],
     );
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .today,
-        115
-    );
+    assert_eq!(read_codex(&mut reader, temp.path(), today).today, 115);
     let tomorrow = today.next_day().unwrap();
-    let summary = reader.read_roots(Some(temp.path()), Some(&claude_dir), tomorrow);
+    let summary = read_codex(&mut reader, temp.path(), tomorrow);
     assert_eq!(
         (summary.today, summary.week, summary.days[5]),
         (0, 115, 115)
     );
     fs::remove_file(path).unwrap();
-    assert_eq!(
-        reader
-            .read_roots(Some(temp.path()), Some(&claude_dir), today)
-            .week,
-        0
-    );
+    assert_eq!(read_codex(&mut reader, temp.path(), today).week, 0);
 }
 
 #[test]
@@ -211,11 +184,7 @@ fn suppresses_copied_fork_history_and_codex_request_snapshots() {
             codex(today, 5, 3),
         ],
     );
-    let summary = UsageReader::default().read_roots(
-        Some(temp.path()),
-        Some(&temp.path().join("uninstalled")),
-        today,
-    );
+    let summary = read_codex(&mut UsageReader::default(), temp.path(), today);
     assert_eq!((summary.today, summary.cached), (230, 60));
     assert!(summary.incomplete); // Missing parent history makes the legacy total uncertain.
 }
@@ -225,18 +194,9 @@ fn reports_known_unreadable_usage_and_retains_valid_rows() {
     let today = date!(2026 - 01 - 07);
     let temp = tempfile::tempdir().unwrap();
     let path = transcript(temp.path(), "sessions/session.jsonl", &[codex(today, 0, 1)]);
-    OpenOptions::new()
-        .append(true)
-        .open(path)
-        .unwrap()
-        .write_all(b"{\"type\":\"token_count\",\n")
-        .unwrap();
+    append(&path, "{\"type\":\"token_count\",\n");
     let mut reader = UsageReader::default();
-    let summary = reader.read_roots(
-        Some(temp.path()),
-        Some(&temp.path().join("uninstalled")),
-        today,
-    );
+    let summary = read_codex(&mut reader, temp.path(), today);
     assert_eq!(summary.today, 115);
     assert!(summary.incomplete);
 }
@@ -257,7 +217,7 @@ fn archiving_preserves_usage_and_fast_forks_keep_child_requests() {
         &[meta, request("child", 0, 100), request("parent", 3, 500)],
     );
     let mut reader = UsageReader::default();
-    let mut read = || reader.read_roots(Some(root), Some(&root.join("missing")), today);
+    let mut read = || read_codex(&mut reader, root, today);
     assert_eq!(read().today, 115);
     fs::create_dir(root.join("archived_sessions")).unwrap();
     fs::rename(path, root.join("archived_sessions/child.jsonl")).unwrap();
@@ -307,11 +267,7 @@ fn legacy_fork_counts_rapid_child_snapshots_after_copied_history() {
             snapshot(50, 4),
         ],
     );
-    let summary = UsageReader::default().read_roots(
-        Some(temp.path()),
-        Some(&temp.path().join("missing")),
-        today,
-    );
+    let summary = read_codex(&mut UsageReader::default(), temp.path(), today);
     assert_eq!((summary.today, summary.cached), (460, 120));
     assert!(!summary.incomplete);
 }
@@ -341,9 +297,9 @@ fn fork_keeps_matching_totals_after_paths_diverge() {
         ],
     );
     let mut reader = UsageReader::default();
-    let mut read = || reader.read_roots(Some(root), Some(&root.join("missing")), today);
+    let mut read = || read_codex(&mut reader, root, today);
     assert_eq!(read().today, 4 * 115);
-    append(&child, &[codex(today, 6, 4)]);
+    append(&child, &lines(&[codex(today, 6, 4)]));
     assert_eq!(read().today, 5 * 115);
     fs::create_dir(root.join("archived_sessions")).unwrap();
     fs::rename(parent, root.join("archived_sessions/parent.jsonl")).unwrap();
@@ -376,7 +332,7 @@ fn old_archived_history_is_used_only_for_fork_matching() {
     );
     let mut reader = UsageReader::default();
     for _ in 0..2 {
-        let summary = reader.read_roots(Some(root), Some(&root.join("missing")), today);
+        let summary = read_codex(&mut reader, root, today);
         assert_eq!((summary.today, summary.week), (115, 115));
         assert!(!summary.incomplete);
     }
@@ -405,7 +361,7 @@ fn identical_parent_activity_after_fork_is_independent() {
             codex(today, 3, 2),
         ],
     );
-    let summary = UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+    let summary = read_codex(&mut UsageReader::default(), root, today);
     assert_eq!(summary.today, 3 * 115);
     assert!(!summary.incomplete);
 }
@@ -441,7 +397,7 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
         ],
     );
     let mut reader = UsageReader::default();
-    let mut summary = reader.read_roots(Some(root), Some(&root.join("missing")), today);
+    let mut summary = read_codex(&mut reader, root, today);
     assert_eq!((summary.today, summary.week), (170, 170));
     assert!(!summary.incomplete);
 
@@ -449,7 +405,7 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
     let archive = root.join("archived_sessions/complete.jsonl");
     let metadata = fs::metadata(&archive).unwrap();
     let modified = metadata.modified().unwrap();
-    assert!(reader.headers[&archive].1.is_some());
+    assert!(reader.headers[&archive].session.is_some());
     fs::remove_file(&archive).unwrap();
     reader.files.remove(&(Provider::Codex, archive.clone()));
     reader.load_parents(
@@ -506,14 +462,8 @@ fn truncated_archive_tail_is_partial_but_active_tail_is_provisional() {
                 codex(today, 0, 1),
             ],
         );
-        OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(cut.as_bytes())
-            .unwrap();
-        let summary =
-            UsageReader::default().read_roots(Some(root), Some(&root.join("missing")), today);
+        append(&path, cut);
+        let summary = read_codex(&mut UsageReader::default(), root, today);
         assert_eq!(summary.today, 115, "{name}: {cut}");
         assert_eq!(summary.incomplete, finalized, "{name}: {cut}");
     }
@@ -534,13 +484,148 @@ fn completed_archive_tail_clears_partial_data() {
     let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(first.as_bytes()).unwrap();
     let mut reader = UsageReader::default();
-    let missing = root.join("missing");
-    assert!(
-        reader
-            .read_roots(Some(root), Some(&missing), today)
-            .incomplete
-    );
+    assert!(read_codex(&mut reader, root, today).incomplete);
     writer.write_all(rest.as_bytes()).unwrap();
-    let summary = reader.read_roots(Some(root), Some(&missing), today);
+    let summary = read_codex(&mut reader, root, today);
     assert_eq!((summary.today, summary.incomplete), (115, false));
+}
+
+#[test]
+fn codex_request_copies_share_one_input_budget() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let request = |cached, written| {
+        let mut event = json!({
+            "type": "token_usage_record",
+            "timestamp": at(today, 0),
+            "payload": {
+                "thread_id": "session",
+                "response_id": "request",
+                "usage": {"input_tokens": 100, "output_tokens": 15}
+            }
+        });
+        let usage = &mut event["payload"]["usage"];
+        if let Some(cached) = cached {
+            usage["cached_input_tokens"] = json!(cached);
+        }
+        if let Some(written) = written {
+            usage["cache_write_input_tokens"] = json!(written);
+        }
+        event
+    };
+    transcript(root, "sessions/live.jsonl", &[request(None, None)]);
+    transcript(
+        root,
+        "archived_sessions/shared.jsonl",
+        &[request(Some(90), None), request(None, Some(40))],
+    );
+    let summary = read_codex(&mut UsageReader::default(), root, today);
+    assert_eq!((summary.today, summary.cached), (115, 90));
+}
+
+#[test]
+fn oversized_record_suffix_is_skipped_across_polls() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = transcript(root, "sessions/session.jsonl", &[codex(today, 0, 1)]);
+    let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+    writer
+        .write_all(&vec![b' '; MAX_LINE_BYTES as usize])
+        .unwrap();
+    writer.write_all(b"invalid ").unwrap();
+
+    let mut reader = UsageReader::default();
+    let first = read_codex(&mut reader, root, today);
+    assert_eq!((first.today, first.incomplete), (115, true));
+    assert_eq!(read_codex(&mut reader, root, today).today, 115);
+    writer
+        .write_all(lines(&[codex(today, 1, 2), codex(today, 2, 3)]).as_bytes())
+        .unwrap();
+    let resumed = read_codex(&mut reader, root, today);
+    assert_eq!((resumed.today, resumed.incomplete), (230, true));
+}
+
+#[test]
+fn replaced_archive_header_is_read_at_same_modified_time() {
+    let today = date!(2026 - 01 - 07);
+    let old = date!(2025 - 11 - 20);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let name = "archived_sessions/old.jsonl";
+    let archive = |id| {
+        let path = transcript(
+            root,
+            name,
+            &[
+                json!({"type":"session_meta","payload":{"id":id}}),
+                codex(old, 0, 1),
+            ],
+        );
+        set_modified(&path, old);
+    };
+    archive("unrelated-session");
+    transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 0),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 1, 1),
+            codex(today, 2, 2),
+        ],
+    );
+    let mut reader = UsageReader::default();
+    let first = read_codex(&mut reader, root, today);
+    assert_eq!((first.today, first.incomplete), (230, true));
+
+    archive("parent");
+    let replaced = read_codex(&mut reader, root, today);
+    assert_eq!((replaced.today, replaced.incomplete), (115, false));
+}
+
+#[test]
+fn malformed_ledger_row_only_marks_its_own_thread_partial() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let request = |thread| {
+        json!({
+            "type": "token_usage_record",
+            "payload": {"thread_id": thread, "response_id": "request", "usage": null}
+        })
+    };
+    let path = transcript(
+        root,
+        "sessions/own.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"own"}}),
+            codex(today, 1, 1),
+            request("foreign"),
+        ],
+    );
+    let mut reader = UsageReader::default();
+    let foreign = read_codex(&mut reader, root, today);
+    assert_eq!((foreign.today, foreign.incomplete), (115, false));
+    append(&path, &lines(&[request("own")]));
+    let own = read_codex(&mut reader, root, today);
+    assert_eq!((own.today, own.incomplete), (115, true));
+}
+
+#[test]
+fn unchanged_transcript_prunes_events_as_the_window_advances() {
+    let today = date!(2026 - 01 - 07);
+    let start = today - Duration::days(6);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = transcript(root, "sessions/session.jsonl", &[codex(start, 0, 1)]);
+    let key = (Provider::Codex, path);
+    let mut reader = UsageReader::default();
+    assert_eq!(read_codex(&mut reader, root, today).week, 115);
+    assert_eq!(reader.files[&key].events.len(), 1);
+
+    let tomorrow = today.next_day().unwrap();
+    assert_eq!(read_codex(&mut reader, root, tomorrow).week, 0);
+    assert!(reader.files[&key].events.is_empty());
+    assert_eq!(reader.files[&key].parser.snapshots.len(), 1);
 }

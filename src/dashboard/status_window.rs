@@ -187,14 +187,16 @@ impl StatusDisplayApp {
                 app.refresh_task = None;
                 match result {
                     Ok((config_file, config, feeds, presets)) => {
-                        let board = (!app.config.has_same_status_feeds(&config)).then(|| {
+                        let board = if app.config.has_same_status_feeds(&config) {
+                            app.board
+                                .update(cx, |board, cx| board.refresh_all_feeds(cx));
+                            None
+                        } else {
                             app.board = StatusBoard::new_status_board(feeds, cx);
-                            app.board.clone()
-                        });
+                            Some(app.board.clone())
+                        };
                         app.settings.config_file = config_file;
                         app.config = config;
-                        app.board
-                            .update(cx, |board, cx| board.refresh_all_feeds(cx));
                         let presets_changed = app.carousel.update(cx, |carousel, _| {
                             carousel.replace_wallpaper_presets(presets)
                         });

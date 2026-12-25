@@ -12,22 +12,20 @@ pub(super) fn centered_row() -> Div {
     div().flex().items_center()
 }
 
-/// Vertical stack of dashboard elements.
 pub(super) fn status_column() -> Div {
     div().flex().flex_col()
 }
 
-/// Dashboard text container with its size and color.
 pub(super) fn status_text(size: Pixels, color: Hsla) -> Div {
     div().text_size(size).text_color(color)
 }
 
-/// Fixed-width row with content aligned to the end.
+/// End-aligned row with a preferred width. Use `flex_none` to prevent shrinking.
 pub(super) fn end_cell(width: Pixels) -> Div {
     div().w(width).flex().justify_end()
 }
 
-/// Meter track and fill. The caller supplies the clamped fraction and fill color.
+/// Meter track and fill. The fill fraction is clamped to `0..=1`.
 pub(super) fn status_meter(theme: StatusTheme, height: Pixels, fraction: f32, color: Hsla) -> Div {
     div()
         .flex_1()
@@ -38,12 +36,11 @@ pub(super) fn status_meter(theme: StatusTheme, height: Pixels, fraction: f32, co
             div()
                 .h_full()
                 .rounded(height / 2.)
-                .w(relative(fraction))
+                .w(relative(fraction.clamp(0., 1.)))
                 .bg(color),
         )
 }
 
-/// Base button for controls inside a dashboard panel.
 pub(super) fn panel_button(
     s: super::status_theme::Scale,
     id: &'static str,

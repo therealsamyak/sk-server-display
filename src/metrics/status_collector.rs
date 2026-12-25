@@ -30,11 +30,6 @@ pub enum FeedExpansionGroup {
 }
 
 impl StatusCollector {
-    /// Reports whether the feed has a compact summary and expanded panel.
-    pub fn has_expandable_panel(&self) -> bool {
-        self.feed_expansion_group().is_some()
-    }
-
     /// Expansion group of an expandable feed card. Other feeds give none.
     pub fn feed_expansion_group(&self) -> Option<FeedExpansionGroup> {
         match self {
@@ -127,7 +122,8 @@ mod tests {
             "docker0",
             "br-1a2b",
             "vethab12",
-            "vEthernet (WSL)",
+            "vEthernet (Default Switch)",
+            "Ethernet (WSL)",
             "utun4",
             "awdl0",
             "llw0",

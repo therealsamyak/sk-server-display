@@ -6,8 +6,8 @@ use gpui::{
 };
 
 use super::super::{
-    ButtonTone, PICKER_BORDER, PICKER_MUTED, PICKER_SURFACE, button, picker_column, selected_tone,
-    wrapping_picker_row,
+    ButtonTone, PICKER_BORDER, PICKER_SURFACE, button, picker_column, selected_tone,
+    status_picker_controls::settings_help, wrapping_picker_row,
 };
 use super::{
     PanelAppearance, PanelPlacement, StatusPicker, StatusPickerEvent, WallpaperImportForm,
@@ -67,7 +67,7 @@ impl StatusPicker {
                                                     cx.emit(StatusPickerEvent::Browse)
                                                 })),
                                             )
-                                            .child(help_text(
+                                            .child(settings_help(
                                                 "Choose a PNG or JPEG, or enter its path. Keep the file at this location.",
                                             )),
                                     )
@@ -80,7 +80,7 @@ impl StatusPicker {
                                     .border_color(rgb(PICKER_BORDER))
                                     .pt_5()
                                     .child(div().font_weight(FontWeight::SEMIBOLD).text_lg().child("Status panel"))
-                                    .child(help_text("Choose where the status panel appears and how it looks."))
+                                    .child(settings_help("Choose where the status panel appears and how it looks."))
                                     .child(field_label("Placement").child(import_options(
                                         "panel-placement",
                                         placements,
@@ -135,8 +135,4 @@ fn import_options<T: Copy + PartialEq + 'static>(
 
 fn field_label(label: &'static str) -> Div {
     picker_column().gap_2().child(div().child(label))
-}
-
-fn help_text(text: &'static str) -> Div {
-    div().text_sm().text_color(rgb(PICKER_MUTED)).child(text)
 }

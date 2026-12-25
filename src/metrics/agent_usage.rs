@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, Metadata};
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -20,7 +19,6 @@ type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const GUARD_BYTES: usize = 256;
 
-#[derive(Clone, Debug)]
 pub(crate) struct UsageSummary {
     pub today: u64,
     pub week: u64,
@@ -34,7 +32,7 @@ pub(crate) struct UsageSummary {
 
 #[derive(Default)]
 pub(crate) struct UsageReader {
-    headers: HashMap<PathBuf, (SystemTime, Option<u64>)>,
+    headers: HashMap<PathBuf, CachedHeader>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
 
@@ -106,7 +104,6 @@ impl UsageReader {
                     return;
                 }
                 summary.incomplete |= transcript.incomplete || transcript.truncated_tail;
-                transcript.events.retain(|event| event.day >= start);
                 self.files.insert(key, transcript);
             });
         }
@@ -144,16 +141,24 @@ impl UsageReader {
             if needed.is_empty() {
                 break;
             }
-            let Ok(id) = old_headers
+            let size = metadata.len();
+            let Ok(session) = old_headers
                 .get(&path)
-                .filter(|(stamp, _)| *stamp == time)
-                .map_or_else(|| codex_header(&path, metadata.len()), |(_, id)| Ok(*id))
+                .filter(|header| header.modified == time && header.size == size)
+                .map_or_else(|| codex_header(&path, size), |header| Ok(header.session))
             else {
                 summary.incomplete = true;
                 continue;
             };
-            self.headers.insert(path.clone(), (time, id));
-            if !id.is_some_and(|id| needed.contains(&id)) {
+            self.headers.insert(
+                path.clone(),
+                CachedHeader {
+                    modified: time,
+                    size,
+                    session,
+                },
+            );
+            if !session.is_some_and(|id| needed.contains(&id)) {
                 continue;
             }
             let key = (Provider::Codex, path);
@@ -163,7 +168,6 @@ impl UsageReader {
                 .is_ok()
             {
                 summary.incomplete |= file.incomplete || file.truncated_tail;
-                file.events.retain(|event| event.day >= start);
                 self.files.insert(key, file);
             } else {
                 summary.incomplete = true;
@@ -218,7 +222,7 @@ impl UsageReader {
                     }
                     unique
                         .entry(key)
-                        .and_modify(|held| held.merge(*event))
+                        .and_modify(|held| held.merge(*event, key))
                         .or_insert(*event);
                 } else {
                     summary.add(*provider, *event);
@@ -309,8 +313,7 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
                 // can keep an old size while Codex appends to its open log.
                 match fs::symlink_metadata(&path) {
                     Ok(metadata) => visit(path, metadata),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => complete = false,
+                    Err(error) => complete &= error.kind() == io::ErrorKind::NotFound,
                 }
             }
         }
@@ -326,12 +329,19 @@ struct OlderTranscript {
     finalized: bool,
 }
 
+struct CachedHeader {
+    modified: SystemTime,
+    size: u64,
+    session: Option<u64>,
+}
+
 #[derive(Default)]
 struct Transcript {
     modified: Option<SystemTime>,
     size: u64,
     offset: u64,
     guard: u64,
+    discarding_oversized_line: bool,
     parser: Parser,
     events: Vec<Event>,
     tail: Option<Event>,
@@ -361,6 +371,7 @@ impl Transcript {
         start: Date,
         finalized: bool,
     ) -> io::Result<()> {
+        self.events.retain(|event| event.day >= start);
         if self.modified.is_some() && self.modified == modified && self.size == metadata.len() {
             return Ok(());
         }
@@ -376,6 +387,22 @@ impl Transcript {
         self.tail = None;
         self.truncated_tail = false;
         loop {
+            if self.discarding_oversized_line {
+                let buffer = match reader.fill_buf() {
+                    Ok(buffer) => buffer,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                };
+                if buffer.is_empty() {
+                    break;
+                }
+                let newline = buffer.iter().position(|&byte| byte == b'\n');
+                let consumed = newline.map_or(buffer.len(), |index| index + 1);
+                reader.consume(consumed);
+                self.offset += consumed as u64;
+                self.discarding_oversized_line = newline.is_none();
+                continue;
+            }
             line.clear();
             let count = reader
                 .by_ref()
@@ -392,9 +419,9 @@ impl Transcript {
                     _ => {}
                 }
             } else if count == MAX_LINE_BYTES {
-                let skipped = reader.skip_until(b'\n')? as u64;
                 self.incomplete = true;
-                self.offset += count + skipped;
+                self.offset += count;
+                self.discarding_oversized_line = true;
             } else {
                 // Count a valid final JSON record; keep its state provisional until the newline arrives.
                 let tail = self.parser.clone().parse(provider, &line);
@@ -419,5 +446,5 @@ fn guard(file: &mut File, offset: u64) -> io::Result<u64> {
     let len = offset.min(GUARD_BYTES as u64) as usize;
     file.seek(SeekFrom::Start(offset - len as u64))?;
     file.read_exact(&mut buffer[..len])?;
-    Ok(BuildHasherDefault::<DefaultHasher>::default().hash_one(&buffer[..len]))
+    Ok(records::hash(&buffer[..len]))
 }

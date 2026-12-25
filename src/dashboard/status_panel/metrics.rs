@@ -15,7 +15,6 @@ use crate::platform::BatteryReading;
 use gpui::{Div, IntoElement, ScrollHandle, div, prelude::*};
 
 fn meter(theme: StatusTheme, s: Scale, fraction: Option<f32>, height: f32, dim: bool) -> Div {
-    let fraction = fraction.map(|f| f.clamp(0.0, 1.0));
     let color = match (fraction, dim) {
         (_, true) | (None, _) => theme.faint(),
         (Some(fraction), false) => threshold_color(theme, fraction),

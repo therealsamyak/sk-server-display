@@ -2,7 +2,6 @@ mod display_select;
 #[cfg(target_os = "windows")]
 mod display_windows;
 mod status_app_icon;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod status_display;
 mod status_power;
 mod status_presence;

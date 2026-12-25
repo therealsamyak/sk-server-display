@@ -1,6 +1,7 @@
 //! Heartbeat strips for the Services summary and monitor rows.
 
 use gpui::{Div, Hsla, ParentElement as _, Styled as _, div, relative};
+use time::Duration;
 
 use crate::metrics::{ServiceHealth, ServiceState};
 
@@ -88,26 +89,26 @@ fn summary_history(services: &[ServiceHealth]) -> [ServiceState; HISTORY_SLOTS] 
             .heartbeats
             .windows(2)
             .filter_map(|pair| {
-                let gap = (pair[1].time? - pair[0].time?).whole_seconds();
-                (gap > 0).then_some(gap)
+                let gap = pair[1].time? - pair[0].time?;
+                (gap > Duration::ZERO).then_some(gap)
             })
             .collect();
         let middle = intervals.len().saturating_sub(1) / 2;
         let cadence = if intervals.is_empty() {
-            60
+            Duration::MINUTE
         } else {
             *intervals.select_nth_unstable(middle).1
         };
         let mut carried = [None; HISTORY_SLOTS];
         for beat in &service.heartbeats {
             let Some(at) = beat.time else { continue };
-            let age = (latest - at).whole_seconds();
-            let minutes_ago = (age / 60) as usize;
+            let age = latest - at;
+            let minutes_ago = age.whole_minutes() as usize;
             // At minute i, the reading is valid if age - i * 60 < cadence.
             let first = if age < cadence {
                 0
             } else {
-                ((age - cadence) / 60 + 1) as usize
+                ((age - cadence).whole_minutes() + 1) as usize
             };
             if first < HISTORY_SLOTS && first < minutes_ago {
                 let start = HISTORY_SLOTS.saturating_sub(minutes_ago);
@@ -139,7 +140,7 @@ fn worst_state(left: ServiceState, right: ServiceState) -> ServiceState {
 mod tests {
     use super::*;
     use crate::metrics::ServiceHeartbeat;
-    use time::{Duration, macros::datetime};
+    use time::macros::datetime;
 
     #[test]
     fn summary_aligns_checks_by_minute_and_marks_missing_data() {
@@ -148,29 +149,38 @@ mod tests {
         let newest = datetime!(2026-11-25 10:00:00 UTC);
         let service = |checks: &[(i64, ServiceState)]| ServiceHealth {
             name: String::new(),
-            state: Up,
             heartbeats: checks
                 .iter()
-                .map(|&(seconds_ago, state)| ServiceHeartbeat {
+                .map(|&(milliseconds_ago, state)| ServiceHeartbeat {
                     state,
-                    time: Some(newest - Duration::seconds(seconds_ago)),
+                    time: Some(newest - Duration::milliseconds(milliseconds_ago)),
                 })
                 .collect(),
         };
         let history = summary_history(&[
-            service(&[(195, Up), (135, Up), (75, Down), (0, Up)]),
-            service(&[(200, Up), (150, Maintenance), (15, Up)]),
+            service(&[(195_000, Up), (135_000, Up), (75_000, Down), (0, Up)]),
+            service(&[(200_000, Up), (150_000, Maintenance), (15_000, Up)]),
         ]);
         assert_eq!(history[..HISTORY_SLOTS - 4], [Unknown; HISTORY_SLOTS - 4]);
         assert_eq!(history[HISTORY_SLOTS - 4..], [Up, Maintenance, Down, Up]);
-        let slow = summary_history(&[service(&[(300, Up), (0, Up)])]);
+        let slow = summary_history(&[service(&[(300_000, Up), (0, Up)])]);
         assert_eq!(slow[HISTORY_SLOTS - 6..], [Up; 6]);
-        let missed = summary_history(&[service(&[(600, Up), (480, Up), (360, Up), (0, Up)])]);
+        let missed = summary_history(&[service(&[
+            (600_000, Up),
+            (480_000, Up),
+            (360_000, Up),
+            (0, Up),
+        ])]);
         assert_eq!(
             missed[HISTORY_SLOTS - 7..],
             [Up, Up, Unknown, Unknown, Unknown, Unknown, Up]
         );
-        let partial = summary_history(&[service(&[(60, Up), (0, Up)]), service(&[(20, Up)])]);
+        let partial =
+            summary_history(&[service(&[(60_000, Up), (0, Up)]), service(&[(20_000, Up)])]);
         assert_eq!(partial[HISTORY_SLOTS - 2..], [Unknown, Up]);
+
+        let fractional =
+            summary_history(&[service(&[(120_700, Up), (60_200, Up)]), service(&[(0, Up)])]);
+        assert_eq!(fractional[HISTORY_SLOTS - 1], Up);
     }
 }

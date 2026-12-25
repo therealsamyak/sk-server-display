@@ -18,7 +18,7 @@ fn slideshow_profile_directory(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 impl StatusPlayback {
-    /// Load the saved collection, or use Favorites on first launch.
+    /// Load the saved collection, or the default solid background on first launch.
     pub fn load_status_playback(path: Option<&Path>) -> anyhow::Result<Self> {
         let Some(path) = path else {
             return Ok(Self::default());
@@ -42,14 +42,10 @@ impl StatusPlayback {
     /// Save valid slideshow state in one atomic file replacement.
     pub fn save_status_playback(&self, path: &Path) -> anyhow::Result<()> {
         self.validate_playback()?;
-        let directory = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let directory = slideshow_profile_directory(path)?;
         let mut state = self.clone();
-        let profile_directory = slideshow_profile_directory(path)?;
         for import in &mut state.imports {
-            if let Ok(relative) = import.path.strip_prefix(&profile_directory) {
+            if let Ok(relative) = import.path.strip_prefix(&directory) {
                 let components = relative
                     .components()
                     .map(|part| {
@@ -63,8 +59,8 @@ impl StatusPlayback {
         }
         let contents =
             toml::to_string_pretty(&state).context("cannot serialize slideshow state")?;
-        std::fs::create_dir_all(directory).context("cannot create slideshow state folder")?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)
+        std::fs::create_dir_all(&directory).context("cannot create slideshow state folder")?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)
             .context("cannot create temporary slideshow state file")?;
         file.write_all(contents.as_bytes())
             .context("cannot write slideshow state")?;

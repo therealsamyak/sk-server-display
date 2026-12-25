@@ -19,7 +19,7 @@ pub struct HostMetrics {
     pub network_receive_rate: Option<f64>,
     /// Network send rate of the main interface, in bytes per second.
     pub network_send_rate: Option<f64>,
-    /// Busiest processes for the btop window, highest CPU use first.
+    /// Server-selected process sample for the btop window, highest CPU use first.
     pub processes: Vec<HostProcess>,
 }
 
@@ -27,7 +27,7 @@ pub struct HostMetrics {
 pub const HOST_PROCESS_LIMIT: usize = 16;
 
 /// One running process on a host, for the btop window process list.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HostProcess {
     pub pid: u32,
     pub name: String,
@@ -59,9 +59,16 @@ pub struct ServiceHeartbeat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceHealth {
     pub name: String,
-    pub state: ServiceState,
     /// Recent service checks in the status page's oldest-to-newest order.
     pub heartbeats: Vec<ServiceHeartbeat>,
+}
+
+impl ServiceHealth {
+    pub fn state(&self) -> ServiceState {
+        self.heartbeats
+            .last()
+            .map_or(ServiceState::Unknown, |beat| beat.state)
+    }
 }
 
 /// Disk health state, as Scrutiny reports it.
@@ -81,12 +88,9 @@ pub enum DiskState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskHealth {
     pub device: String,
-    pub model: String,
-    pub capacity_bytes: u64,
+    pub capacity_bytes: Option<u64>,
     pub state: DiskState,
     pub temperature_celsius: Option<f32>,
-    pub power_on_hours: Option<u64>,
-    pub collected_at: Option<OffsetDateTime>,
 }
 
 /// Tailnet device: one machine in the Tailscale network.

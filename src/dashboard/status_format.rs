@@ -47,20 +47,15 @@ pub fn format_status_usage(used: u64, total: u64) -> String {
 
 /// Formats a transfer rate, or shows a dash when the reading is missing.
 pub(super) fn status_rate_text(rate: Option<f64>) -> String {
-    rate.map_or_else(|| "—".into(), format_status_rate)
+    rate.map_or_else(
+        || "—".into(),
+        |rate| format!("{}/s", format_status_bytes(rate.max(0.0).round() as u64)),
+    )
 }
 
 /// Formats a rounded percentage, or shows a dash when the reading is missing.
 pub(super) fn status_percent_text(percent: Option<f32>) -> String {
     percent.map_or_else(|| "—".into(), |percent| format!("{percent:.0}%"))
-}
-
-/// Formats a transfer rate, such as `38 B/s` or `1.2 MiB/s`.
-pub fn format_status_rate(bytes_per_second: f64) -> String {
-    format!(
-        "{}/s",
-        format_status_bytes(bytes_per_second.max(0.0).round() as u64)
-    )
 }
 
 /// Formats an uptime, such as `41d 6h` or `3h 12m`.
@@ -84,10 +79,8 @@ pub fn format_status_age(age: Duration) -> String {
         format!("{seconds}s")
     } else if seconds < 3_600 {
         format!("{}m {}s", seconds / 60, seconds % 60)
-    } else if seconds < 86_400 {
-        format!("{}h {}m", seconds / 3_600, (seconds % 3_600) / 60)
     } else {
-        format!("{}d {}h", seconds / 86_400, (seconds % 86_400) / 3_600)
+        format_status_uptime(seconds)
     }
 }
 
@@ -107,7 +100,7 @@ pub fn status_age_text_valid_for(age: Duration) -> Duration {
 pub fn status_clock_text_valid_for(at: OffsetDateTime) -> Duration {
     let into_minute = Duration::from_secs(u64::from(at.second()))
         + Duration::from_nanos(u64::from(at.nanosecond()));
-    Duration::from_secs(60).saturating_sub(into_minute)
+    Duration::from_secs(60) - into_minute
 }
 
 /// Formats a wall-clock time in the local offset, such as `14:02`.
@@ -152,8 +145,9 @@ mod tests {
 
     #[test]
     fn formats_rates_uptime_and_age() {
-        assert_eq!(format_status_rate(38.0), "38 B/s");
-        assert_eq!(format_status_rate(1_258_291.0), "1.2 MiB/s");
+        assert_eq!(status_rate_text(None), "—");
+        assert_eq!(status_rate_text(Some(38.0)), "38 B/s");
+        assert_eq!(status_rate_text(Some(1_258_291.0)), "1.2 MiB/s");
         assert_eq!(format_status_uptime(3_564_000), "41d 6h");
         assert_eq!(format_status_uptime(11_520), "3h 12m");
         assert_eq!(format_status_age(Duration::from_secs(125)), "2m 5s");
@@ -169,6 +163,8 @@ mod tests {
         assert_eq!(status_age_text_valid_for(ms(90_600_000)), ms(3_000_000));
         let at = datetime!(2026-11-23 22:02:11.5 UTC);
         assert_eq!(status_clock_text_valid_for(at), ms(48_500));
+        let second_offset = at.to_offset(offset!(+0:00:30));
+        assert_eq!(status_clock_text_valid_for(second_offset), ms(18_500));
     }
 
     #[test]

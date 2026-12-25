@@ -1,15 +1,15 @@
 use gpui::{
-    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
+    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb,
 };
 
 use super::super::{
     ButtonTone, PICKER_BORDER, PICKER_ERROR, button, picker_column, selected_tone,
-    wrapping_picker_row,
+    status_picker_controls::settings_help, wrapping_picker_row,
 };
 use super::controls::{
-    SETTINGS_CARD_WIDTH, camera_check, model_license_line, settings_card, settings_help,
-    settings_switch, settings_switch_row,
+    SETTINGS_CARD_WIDTH, camera_check, model_license_line, settings_card, settings_switch,
+    settings_switch_row,
 };
 use super::{
     PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker, StatusPickerEvent,
@@ -23,16 +23,7 @@ const SLEEP_CONTROLS_WIDTH: f32 = 320.;
 impl StatusPicker {
     /// Advanced page: Sleep, and the app icon switch where the platform supports it.
     pub(in super::super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(self.advanced_page_content(cx))
-    }
-
-    fn advanced_page_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
+        let content = div()
             .id("advanced-page")
             .flex_1()
             .min_w_0()
@@ -47,7 +38,8 @@ impl StatusPicker {
                     .mx_auto()
                     .child(self.sleep_section(cx))
                     .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
-            )
+            );
+        div().flex().flex_1().min_w_0().min_h_0().child(content)
     }
 
     /// Camera detection switch, description, camera, and sleep time.

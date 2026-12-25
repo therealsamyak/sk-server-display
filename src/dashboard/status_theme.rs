@@ -4,7 +4,6 @@ use gpui::{Hsla, Pixels, Window, px};
 
 use crate::wallpaper::StylePalette;
 
-/// Design reference width. The layout scales from this width.
 const DESIGN_WIDTH: f32 = 1600.0;
 
 /// Space between panels, in design pixels.
@@ -40,33 +39,19 @@ impl StatusTheme {
         scrim,
         /// Layer behind each panel area of the side arrangement.
         shade,
-        /// Panel color.
         panel,
-        /// Panel border color.
         panel_border,
-        /// Track color.
         track,
-        /// Text color.
         text,
-        /// Muted color.
         muted,
-        /// Faint color.
         faint,
-        /// Ok color.
         ok,
-        /// Warn color.
         warn,
-        /// Bad color.
         bad,
-        /// Info color.
         info,
-        /// Receive color.
         receive,
-        /// Send color.
         send,
-        /// Clock text color.
         clock,
-        /// Date text color.
         date,
     );
 }
@@ -86,7 +71,6 @@ pub struct StatusLayout {
 }
 
 impl StatusLayout {
-    /// Reads the layout scale from the window size.
     pub fn from_status_window(window: &Window) -> Self {
         let viewport = window.viewport_size();
         let ui = (f32::from(viewport.width) / DESIGN_WIDTH).clamp(0.6, 2.0);

@@ -11,18 +11,28 @@ use super::super::{
 #[test]
 fn advanced_settings_persist_and_default_to_off() {
     let (_directory, path) = temporary_playlist_state();
-    // A 0.2.2 state file has no presence table and no app icon setting.
-    let mut older = toml::to_string_pretty(&StatusPlayback::default()).unwrap();
-    older = older
-        .split("[presence]")
-        .next()
-        .unwrap()
-        .trim_end()
-        .replace("hide_app_icon = false\n", "");
-    assert!(!older.contains("presence"));
-    assert!(!older.contains("hide_app_icon"));
+    // A state file as version 0.2.2 wrote it.
+    let older = r#"imports = []
+
+[settings]
+slideshows = []
+
+[settings.favorites]
+name = "Favorites"
+styles = ["cyrene-bow"]
+interval_minutes = 60
+
+[playback]
+mode = "fixed"
+selection = "plain"
+"#;
     std::fs::write(&path, older).unwrap();
     let mut state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(state.settings.favorites.styles, [Preset(CyreneBow)]);
+    assert_eq!(
+        state.playback,
+        StatusPlaybackMode::Fixed(WallpaperId::PLAIN)
+    );
     assert_eq!(state.presence, PresenceSettings::default());
     assert!(!state.presence.enabled);
     assert!(!state.hide_app_icon);
@@ -137,4 +147,16 @@ fn failed_import_yields_solid_background_and_preserves_saved_selection() {
     assert_eq!(carousel.current, WallpaperId::PLAIN);
     assert!(carousel.playback_art_unavailable());
     assert_eq!(carousel.state.playback, StatusPlaybackMode::Fixed(imported));
+
+    // The user previews it again. Automatic rotation still skips it until the
+    // preview is saved.
+    assert!(carousel.wallpaper_preview_path(imported).is_some());
+    assert_eq!(carousel.wallpaper_path(imported), None);
+    let saved_path = carousel.state_path.take();
+    assert!(carousel.apply_saved_wallpaper(imported).is_err());
+    assert_eq!(carousel.wallpaper_path(imported), None);
+    carousel.state_path = saved_path;
+    carousel.apply_saved_wallpaper(imported).unwrap();
+    assert_eq!(carousel.current, imported);
+    assert!(carousel.wallpaper_path(imported).is_some());
 }

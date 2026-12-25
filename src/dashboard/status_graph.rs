@@ -60,8 +60,49 @@ pub(super) const GRAPH_BAR_OPACITY: f32 = 0.85;
 /// One graph bar: its height as a part of the graph height, and its color.
 type GraphBar = (f32, Hsla);
 
-/// Paints history bars, newest on the right. Bars rise from the bottom edge,
-/// or fall from the top edge when `rising` is `false`.
+/// Positions history bars on whole device pixels, with the newest on the right.
+fn history_bar_bounds(
+    bounds: Bounds<Pixels>,
+    gap: Pixels,
+    bars: &[GraphBar],
+    rising: bool,
+    scale: f32,
+) -> Option<impl Iterator<Item = (Bounds<Pixels>, &GraphBar)>> {
+    let device = |value: Pixels| f32::from(value) * scale;
+    // GPUI stores device-aligned edges as logical pixels, so scaling them back
+    // can land just off a whole pixel. Do not lose a pixel to that.
+    let first_pixel = |edge| (device(edge) - 0.01).ceil();
+    let last_pixel = |edge| (device(edge) + 0.01).floor();
+    let (left, right) = (first_pixel(bounds.origin.x), last_pixel(bounds.right()));
+    let (top, bottom) = (first_pixel(bounds.origin.y), last_pixel(bounds.bottom()));
+    let (width, height) = (right - left, bottom - top);
+    if width < 1.0 || height < 1.0 {
+        return None;
+    }
+
+    let slots = HOST_HISTORY_SAMPLES as f32;
+    // Reduce the gap before sacrificing bar width. On canvases narrower than
+    // the sample count, bars can share a pixel.
+    let gap = device(gap).min((width - slots).max(0.0) / (slots - 1.0));
+    let slot_width = (width - gap * (slots - 1.0)) / slots;
+    let first_slot = HOST_HISTORY_SAMPLES.saturating_sub(bars.len());
+    let logical = move |value| px(value / scale);
+    Some(bars.iter().enumerate().map(move |(offset, bar)| {
+        let x = left + (slot_width + gap) * (first_slot + offset) as f32;
+        let bar_left = x.round().min(right - 1.0);
+        let bar_right = (x + slot_width).round().clamp(bar_left + 1.0, right);
+        let bar_height = (height * bar.0.clamp(0.0, 1.0)).round().clamp(1.0, height);
+        let y = if rising { bottom - bar_height } else { top };
+        (
+            Bounds::new(
+                point(logical(bar_left), logical(y)),
+                size(logical(bar_right - bar_left), logical(bar_height)),
+            ),
+            bar,
+        )
+    }))
+}
+
 fn paint_history_bars(
     bounds: Bounds<Pixels>,
     gap: Pixels,
@@ -70,31 +111,18 @@ fn paint_history_bars(
     peak_marker: Option<Hsla>,
     window: &mut Window,
 ) {
-    // Bars snap to whole device pixels and are at least one pixel wide. A
-    // narrow graph has slots thinner than one pixel, and the GPU draws a
-    // pixel only when a quad covers the pixel center.
     let scale = window.scale_factor();
-    let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
-    let device_pixel = px(1.0 / scale);
-    let slots = HOST_HISTORY_SAMPLES as f32;
-    let slot_width = (bounds.size.width - gap * (slots - 1.0)) / slots;
-    let first_slot = HOST_HISTORY_SAMPLES.saturating_sub(bars.len());
-    let (top, bottom) = (snap(bounds.origin.y), snap(bounds.bottom()));
-    for (offset, (fraction, color)) in bars.iter().enumerate() {
-        let left = snap(bounds.origin.x + (slot_width + gap) * (first_slot + offset) as f32);
-        let right = snap(left + slot_width).max(left + device_pixel);
-        let height = snap((bottom - top) * fraction.clamp(0.0, 1.0)).max(device_pixel);
-        let y = if rising { bottom - height } else { top };
-        window.paint_quad(fill(
-            Bounds::new(point(left, y), size(right - left, height)),
-            *color,
-        ));
+    let Some(bars) = history_bar_bounds(bounds, gap, bars, rising, scale) else {
+        return;
+    };
+    for (bounds, &(fraction, color)) in bars {
+        window.paint_quad(fill(bounds, color));
         if let Some(marker) = peak_marker
-            && *fraction > 1.0
+            && fraction > 1.0
         {
-            let marker_height = (device_pixel * 2.0).min(height);
+            let marker_height = px(2.0 / scale).min(bounds.size.height);
             window.paint_quad(fill(
-                Bounds::new(point(left, y), size(right - left, marker_height)),
+                Bounds::new(bounds.origin, size(bounds.size.width, marker_height)),
                 marker,
             ));
         }
@@ -171,7 +199,7 @@ pub fn network_graph(
             .iter()
             .map(|rate| {
                 let rate = if rate.is_finite() { *rate } else { 0.0 };
-                ((rate / ceiling).clamp(0.0, 1.0) as f32, color)
+                ((rate / ceiling) as f32, color)
             })
             .collect()
     };
@@ -196,6 +224,38 @@ pub fn network_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_bars_stay_in_narrow_canvases_and_keep_the_newest_slot() {
+        let bars = [(0.0, gpui::white()), (1.5, gpui::white())];
+        for (origin, scale, rising) in [(0.0, 1.0, true), (0.2, 1.25, false)] {
+            let canvas = Bounds::new(point(px(origin), px(origin)), size(px(100.), px(6.)));
+            let bounds: Vec<_> = history_bar_bounds(canvas, px(2.), &bars, rising, scale)
+                .unwrap()
+                .map(|(bounds, _)| bounds)
+                .collect();
+            let right = (f32::from(canvas.right()) * scale).floor() / scale;
+            assert_eq!(bounds[1].right(), px(right));
+            assert!(bounds[0].origin.x > px(95.));
+            for bar in bounds {
+                assert!(bar.origin.y >= canvas.origin.y);
+                assert!(bar.bottom() <= canvas.bottom());
+                assert!(bar.size.width >= px(1.0 / scale));
+            }
+        }
+
+        // Edges on device pixels 3 and 236 at scale 1.25.
+        let aligned = Bounds::new(point(px(3. / 1.25), px(0.)), size(px(233. / 1.25), px(8.)));
+        let newest = history_bar_bounds(aligned, px(2.), &bars, true, 1.25)
+            .unwrap()
+            .last()
+            .unwrap()
+            .0;
+        assert_eq!((f32::from(newest.right()) * 1.25).round(), 236.);
+
+        let too_short = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(0.5)));
+        assert!(history_bar_bounds(too_short, px(2.), &bars, true, 1.).is_none());
+    }
 
     #[test]
     fn cpu_scale_handles_idle_short_spiky_sustained_and_overfull_histories() {

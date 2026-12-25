@@ -8,6 +8,7 @@ use gpui::{
     ShapedLine, SharedString, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point,
     prelude::*, px, rgb, size,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{PICKER_BORDER, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE, PICKER_TEXT};
 
@@ -137,14 +138,8 @@ impl PickerInput {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let command = key.modifiers.control || key.modifiers.platform;
-        let previous = self.text[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(offset, _)| offset);
-        let next = self.text[self.cursor..]
-            .chars()
-            .next()
-            .map_or(self.cursor, |character| self.cursor + character.len_utf8());
+        let previous = previous_grapheme_boundary(&self.text, self.cursor);
+        let next = next_grapheme_boundary(&self.text, self.cursor);
         let selection = self.selection();
         match (key.key.as_str(), command) {
             ("a", true) => {
@@ -168,11 +163,10 @@ impl PickerInput {
             }
             ("backspace" | "delete", false) => {
                 if selection.is_empty() {
-                    self.anchor = if key.key == "backspace" {
-                        previous
-                    } else {
-                        next
-                    };
+                    let range =
+                        grapheme_deletion_range(&self.text, self.cursor, key.key == "backspace");
+                    self.anchor = range.start;
+                    self.cursor = range.end;
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }
@@ -208,6 +202,39 @@ impl PickerInput {
         }
         cx.notify();
     }
+}
+
+/// Nearest grapheme boundary before `index`, or the start of `text`.
+fn previous_grapheme_boundary(text: &str, index: usize) -> usize {
+    text.grapheme_indices(true)
+        .rev()
+        .map(|(start, _)| start)
+        .find(|start| *start < index)
+        .unwrap_or(0)
+}
+
+/// Nearest grapheme boundary after `index`, or the end of `text`.
+fn next_grapheme_boundary(text: &str, index: usize) -> usize {
+    text.grapheme_indices(true)
+        .map(|(start, grapheme)| start + grapheme.len())
+        .find(|end| *end > index)
+        .unwrap_or(text.len())
+}
+
+/// Bytes that Backspace (`backward`) or Delete removes at a collapsed cursor.
+/// A cursor inside a grapheme removes all of it.
+fn grapheme_deletion_range(text: &str, cursor: usize, backward: bool) -> Range<usize> {
+    let at_edge = if backward {
+        cursor == 0
+    } else {
+        cursor == text.len()
+    };
+    if at_edge {
+        return cursor..cursor;
+    }
+    // A byte of the grapheme to remove. It need not start a character.
+    let target = if backward { cursor - 1 } else { cursor };
+    previous_grapheme_boundary(text, target + 1)..next_grapheme_boundary(text, target)
 }
 
 impl EntityInputHandler for PickerInput {
@@ -437,5 +464,35 @@ impl Render for PickerInput {
                 .w_full()
                 .h(px(22.)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grapheme_deletion_range, next_grapheme_boundary, previous_grapheme_boundary};
+
+    #[test]
+    fn picker_cursor_moves_and_deletes_whole_graphemes() {
+        let technologist = "\u{1f469}\u{200d}\u{1f4bb}";
+        for grapheme in ["e\u{301}", "\u{e9}", technologist, "7"] {
+            let text = format!("1{grapheme}2");
+            let (start, end) = (1, 1 + grapheme.len());
+            assert_eq!(previous_grapheme_boundary(&text, end), start);
+            assert_eq!(next_grapheme_boundary(&text, start), end);
+            assert_eq!(grapheme_deletion_range(&text, end, true), start..end);
+            assert_eq!(grapheme_deletion_range(&text, start, false), start..end);
+            // A native selection or a click can leave the cursor inside.
+            for inside in (start + 1..end).filter(|index| text.is_char_boundary(*index)) {
+                assert_eq!(previous_grapheme_boundary(&text, inside), start);
+                assert_eq!(next_grapheme_boundary(&text, inside), end);
+                assert_eq!(grapheme_deletion_range(&text, inside, true), start..end);
+                assert_eq!(grapheme_deletion_range(&text, inside, false), start..end);
+            }
+        }
+        for text in ["", "e\u{301}"] {
+            assert_eq!(grapheme_deletion_range(text, 0, true), 0..0);
+            let end = text.len();
+            assert_eq!(grapheme_deletion_range(text, end, false), end..end);
+        }
     }
 }

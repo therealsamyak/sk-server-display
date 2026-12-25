@@ -15,10 +15,56 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1,
 };
 
-struct OutputGeometry {
-    name: Option<String>,
+/// Logical geometry of one output. The compositor changes it in groups of
+/// events, so only a complete group reaches `committed`.
+#[derive(Default)]
+struct OutputBounds {
     origin: Option<Point<Pixels>>,
     size: Option<Size<Pixels>>,
+    committed: Option<Bounds<Pixels>>,
+}
+
+enum OutputBoundsEvent {
+    Position(Point<Pixels>),
+    Size(Size<Pixels>),
+    XdgDone,
+    WlDone,
+}
+
+impl OutputBounds {
+    /// Takes one event of an output with these `xdg_output` and `wl_output` versions.
+    fn apply_bounds_event(&mut self, event: OutputBoundsEvent, xdg_version: u32, wl_version: u32) {
+        // `xdg_output` version 3 replaced its done event with `wl_output.done`,
+        // which `wl_output` version 1 does not have.
+        let unmarked = xdg_version >= 3 && wl_version < 2;
+        let complete = match event {
+            OutputBoundsEvent::Position(origin) => {
+                self.origin = Some(origin);
+                unmarked
+            }
+            OutputBoundsEvent::Size(size) => {
+                self.size = Some(size);
+                unmarked
+            }
+            OutputBoundsEvent::XdgDone => xdg_version < 3,
+            OutputBoundsEvent::WlDone => xdg_version >= 3,
+        };
+        if complete {
+            self.commit_bounds();
+        }
+    }
+
+    fn commit_bounds(&mut self) {
+        self.committed = self
+            .origin
+            .zip(self.size)
+            .map(|(origin, size)| Bounds::new(origin, size));
+    }
+}
+
+struct OutputGeometry {
+    name: Option<String>,
+    bounds: OutputBounds,
     output: wl_output::WlOutput,
     logical: zxdg_output_v1::ZxdgOutputV1,
 }
@@ -44,6 +90,14 @@ pub(crate) struct WaylandOutputWatch {
     state: OutputRegistry,
 }
 
+impl OutputGeometry {
+    fn apply_output_event(&mut self, event: OutputBoundsEvent) {
+        let (xdg_version, wl_version) = (self.logical.version(), self.output.version());
+        self.bounds
+            .apply_bounds_event(event, xdg_version, wl_version);
+    }
+}
+
 delegate_noop!(OutputRegistry: ignore ZxdgOutputManagerV1);
 
 impl OutputRegistry {
@@ -65,8 +119,7 @@ impl OutputRegistry {
                     let logical = manager.get_xdg_output(&output, handle, name);
                     OutputGeometry {
                         name: None,
-                        origin: None,
-                        size: None,
+                        bounds: OutputBounds::default(),
                         output,
                         logical,
                     }
@@ -123,10 +176,13 @@ impl Dispatch<wl_output::WlOutput, u32> for OutputRegistry {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(output) = state.outputs.get_mut(id)
-        {
-            output.name = Some(name);
+        let Some(output) = state.outputs.get_mut(id) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Name { name } => output.name = Some(name),
+            wl_output::Event::Done => output.apply_output_event(OutputBoundsEvent::WlDone),
+            _ => {}
         }
     }
 }
@@ -146,11 +202,14 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for OutputRegistry {
         match event {
             zxdg_output_v1::Event::Name { name } => output.name = Some(name),
             zxdg_output_v1::Event::LogicalPosition { x, y } => {
-                output.origin = Some(point(px(x as f32), px(y as f32)));
+                let origin = point(px(x as f32), px(y as f32));
+                output.apply_output_event(OutputBoundsEvent::Position(origin));
             }
             zxdg_output_v1::Event::LogicalSize { width, height } if width > 0 && height > 0 => {
-                output.size = Some(size(px(width as f32), px(height as f32)));
+                let size = size(px(width as f32), px(height as f32));
+                output.apply_output_event(OutputBoundsEvent::Size(size));
             }
+            zxdg_output_v1::Event::Done => output.apply_output_event(OutputBoundsEvent::XdgDone),
             _ => {}
         }
     }
@@ -197,6 +256,11 @@ impl WaylandOutputWatch {
             }
         });
         queue.roundtrip(&mut state)?;
+        // The round trip delivered every initial property, but a compositor can
+        // send its done event after the reply.
+        for output in state.outputs.values_mut() {
+            output.bounds.commit_bounds();
+        }
         Ok(Self {
             socket: Async::new(stream)?,
             queue,
@@ -213,7 +277,7 @@ impl WaylandOutputWatch {
             .filter_map(|output| {
                 // GPUI derives the stable display ID from the Wayland output name.
                 let id = Uuid::new_v5(&Uuid::NAMESPACE_DNS, output.name.as_ref()?.as_bytes());
-                Some((id, Bounds::new(output.origin?, output.size?)))
+                Some((id, output.bounds.committed?))
             })
             .collect();
         WaylandOutputLayout {
@@ -240,5 +304,49 @@ impl WaylandOutputWatch {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_geometry_changes_only_at_its_done_event() {
+        use OutputBoundsEvent::{Position, Size, WlDone, XdgDone};
+
+        let origin = point(px(0.), px(0.));
+        let moved = point(px(1920.), px(0.));
+        let area = size(px(1920.), px(1080.));
+        for (xdg_version, done, other) in [(2, XdgDone, WlDone), (3, WlDone, XdgDone)] {
+            let mut bounds = OutputBounds::default();
+            let mut apply = |event| {
+                bounds.apply_bounds_event(event, xdg_version, 4);
+                bounds.committed
+            };
+            // The events of one change can arrive in separate reads.
+            assert_eq!(apply(Position(origin)), None);
+            assert_eq!(apply(Size(area)), None);
+            assert_eq!(apply(other), None);
+            assert_eq!(apply(done), Some(Bounds::new(origin, area)));
+        }
+        // A change of one field keeps the other.
+        let mut bounds = OutputBounds::default();
+        for event in [Position(origin), Size(area), WlDone, Position(moved)] {
+            bounds.apply_bounds_event(event, 3, 4);
+        }
+        assert_eq!(bounds.committed, Some(Bounds::new(origin, area)));
+        bounds.apply_bounds_event(WlDone, 3, 4);
+        assert_eq!(bounds.committed, Some(Bounds::new(moved, area)));
+    }
+
+    #[test]
+    fn output_without_a_done_event_changes_at_once() {
+        let origin = point(px(0.), px(0.));
+        let area = size(px(1280.), px(720.));
+        let mut bounds = OutputBounds::default();
+        bounds.apply_bounds_event(OutputBoundsEvent::Position(origin), 3, 1);
+        bounds.apply_bounds_event(OutputBoundsEvent::Size(area), 3, 1);
+        assert_eq!(bounds.committed, Some(Bounds::new(origin, area)));
     }
 }

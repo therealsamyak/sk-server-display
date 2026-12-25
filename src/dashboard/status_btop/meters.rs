@@ -10,7 +10,6 @@ use gpui::{div, prelude::*};
 
 /// Horizontal usage bar with a threshold color.
 fn usage_bar(s: Scale, theme: StatusTheme, fraction: f32) -> gpui::Div {
-    let fraction = fraction.clamp(0., 1.);
     status_meter(theme, s(8.), fraction, threshold_color(theme, fraction)).min_w(s(24.))
 }
 
@@ -45,19 +44,14 @@ pub(super) fn memory_rows(s: Scale, theme: StatusTheme, host: &HostMetrics) -> g
             ("Disk", host.disk_used_bytes.zip(host.disk_total_bytes)),
         ]
         .map(|(label, usage)| {
-            let (fraction, text) = usage.filter(|(_, total)| *total > 0).map_or_else(
-                || (0., "unavailable".into()),
-                |(used, total)| {
-                    (
-                        usage_fraction(used, total).unwrap_or_default(),
-                        format!(
-                            "{} / {}",
-                            format_status_bytes(used),
-                            format_status_bytes(total)
-                        ),
-                    )
-                },
-            );
+            let (fraction, text) = usage
+                .and_then(|(used, total)| {
+                    let fraction = usage_fraction(used, total)?;
+                    let used = format_status_bytes(used);
+                    let total = format_status_bytes(total);
+                    Some((fraction, format!("{used} / {total}")))
+                })
+                .unwrap_or_else(|| (0., "unavailable".into()));
             status_column()
                 .gap(s(4.))
                 .child(
@@ -74,7 +68,7 @@ pub(super) fn memory_rows(s: Scale, theme: StatusTheme, host: &HostMetrics) -> g
 
 /// Busiest processes, highest CPU use first.
 pub(super) fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div {
-    let row = || centered_row().gap(s(10.)).text_size(s(13.));
+    let row = || centered_row().flex_none().gap(s(10.)).text_size(s(13.));
     let header = row()
         .text_color(theme.muted())
         .child(div().w(s(64.)).child("Pid"))
@@ -88,11 +82,9 @@ pub(super) fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) ->
         .overflow_hidden()
         .child(header);
     if host.processes.is_empty() {
-        return table.child(
-            status_text(s(13.), theme.muted()).child("This source does not report processes."),
-        );
+        return table.child(status_text(s(13.), theme.muted()).child("No process data available."));
     }
-    table.children(host.processes.iter().map(|process| {
+    let rows = host.processes.iter().map(|process| {
         row()
             .child(
                 div()
@@ -113,5 +105,13 @@ pub(super) fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) ->
                     .child(format!("{:.1}", process.cpu_percent)),
             )
             .child(end_cell(s(80.)).child(format_status_bytes(process.memory_bytes)))
-    }))
+    });
+    table.child(
+        div()
+            .id("btop-process-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(status_column().gap(s(2.)).children(rows)),
+    )
 }

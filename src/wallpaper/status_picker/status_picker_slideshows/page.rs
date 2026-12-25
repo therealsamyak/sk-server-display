@@ -136,7 +136,7 @@ impl StatusPicker {
                         .px_2()
                         .py_1()
                         .text_sm()
-                        .child(self.wallpaper_title(style)),
+                        .child(style.wallpaper_title(&self.imports)),
                 )
             })))
     }

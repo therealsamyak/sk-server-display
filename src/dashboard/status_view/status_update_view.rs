@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ChildStdin;
 use std::time::Instant;
 
-use gpui::{App, AppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Window};
 
 #[cfg(target_os = "linux")]
 use crate::app::{StatusDashboardProfile, replace_status_dashboard};
@@ -38,6 +38,27 @@ enum PreparedStatusProcess {
     #[cfg(not(target_os = "linux"))]
     Reload(ChildStdin),
     Install(PreparedAppUpdate),
+}
+
+/// Keyboard focus of the update dialog.
+pub(super) struct UpdateDialogFocus {
+    /// Holds focus while the dialog has no button.
+    dialog: FocusHandle,
+    close: FocusHandle,
+    install: FocusHandle,
+    /// Focus to give back when the dialog closes.
+    previous: Option<FocusHandle>,
+}
+
+impl UpdateDialogFocus {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            dialog: cx.focus_handle(),
+            close: cx.focus_handle().tab_stop(true),
+            install: cx.focus_handle().tab_stop(true),
+            previous: None,
+        }
+    }
 }
 
 /// Available update, progress, or result to show in the dashboard.
@@ -101,6 +122,34 @@ impl StatusView {
         cx.notify();
     }
 
+    /// Keep focus in an open update dialog, starting on Cancel or OK, and
+    /// give it back when the dialog closes.
+    pub(super) fn sync_update_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = &mut self.update_focus;
+        let held = [&focus.dialog, &focus.close, &focus.install]
+            .iter()
+            .any(|handle| handle.is_focused(window));
+        let Some(dialog) = &self.update_dialog else {
+            let previous = focus.previous.take();
+            if held {
+                previous
+                    .as_ref()
+                    .unwrap_or(&self.focus_handle)
+                    .focus(window, cx);
+            }
+            return;
+        };
+        if !held {
+            focus.previous = window.focused(cx);
+        }
+        let target = match dialog {
+            StatusUpdateDialog::Available(_) if focus.install.is_focused(window) => return,
+            StatusUpdateDialog::Available(_) | StatusUpdateDialog::Notice(..) => &focus.close,
+            StatusUpdateDialog::Downloading | StatusUpdateDialog::Reloading => &focus.dialog,
+        };
+        target.focus(window, cx);
+    }
+
     pub(super) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
         if !matches!(
             self.update_dialog,
@@ -132,7 +181,7 @@ impl StatusView {
         self.launch_status_process(launch, cx);
     }
 
-    fn install_release(&mut self, cx: &mut Context<Self>) {
+    fn install_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(StatusUpdateDialog::Available(update)) = &self.update_dialog {
             let current = self
                 .settings
@@ -146,6 +195,8 @@ impl StatusView {
             }) {
                 self.launch_status_process(StatusProcessLaunch::Install(update.clone()), cx);
             } else {
+                // A different release can replace this one. Start on Cancel again.
+                self.update_focus.close.focus(window, cx);
                 self.update_dialog = None;
                 self.check_for_updates(cx);
                 cx.notify();

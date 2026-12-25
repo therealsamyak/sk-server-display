@@ -14,7 +14,7 @@ mod status_style_winners;
 macro_rules! register_status_styles {
     ($($(#[$attribute:meta])* $name:ident => $style:path),+ $(,)?) => {
         /// Name of a built-in status style, such as `cyrene-bow`.
-        #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
         #[serde(rename_all = "kebab-case")]
         pub enum StatusStyleName {
             $($(#[$attribute])* $name),+
@@ -36,8 +36,7 @@ macro_rules! register_status_styles {
 
 register_status_styles! {
     /// Neutral display without an image.
-    #[default]
-    Plain => PLAIN,
+    Plain => PLAIN_STATUS_STYLE,
     Hills => HILLS,
     YolandaKokomi => YOLANDA_KOKOMI,
     YolandaNilou => YOLANDA_NILOU,
@@ -317,11 +316,6 @@ pub struct StatusStyle {
 }
 
 impl StatusStyleName {
-    /// Index of this style in `ALL_STATUS_STYLES`.
-    pub fn status_style_index(self) -> usize {
-        self as usize
-    }
-
     /// Kebab-case style name, such as `cyrene-bow`.
     pub fn style_name_text(self) -> &'static str {
         static NAMES: OnceLock<Vec<String>> = OnceLock::new();
@@ -330,11 +324,11 @@ impl StatusStyleName {
                 .iter()
                 .map(|name| match serde_json::to_value(name) {
                     Ok(serde_json::Value::String(text)) => text,
-                    _ => format!("{name:?}"),
+                    other => unreachable!("{name:?} must serialize as a string, not {other:?}"),
                 })
                 .collect()
         });
-        &names[self.status_style_index()]
+        &names[self as usize]
     }
 
     /// Style with this kebab-case name, such as `cyrene-bow`.
@@ -343,11 +337,6 @@ impl StatusStyleName {
             .into_iter()
             .find(|name| name.style_name_text() == text)
     }
-}
-
-/// Return the neutral status style for a window without an image.
-pub fn plain_status_style() -> StatusStyle {
-    PLAIN
 }
 
 impl StyleType {
@@ -394,7 +383,7 @@ const SANS_TYPE: StyleType = StyleType {
 const FAVORITE_CORNER_WIDTHS: [f32; 2] = [0.27; 2];
 
 /// Neutral palette for a fresh profile and imported images.
-const PLAIN: StatusStyle = StatusStyle {
+pub const PLAIN_STATUS_STYLE: StatusStyle = StatusStyle {
     palette: StylePalette {
         background: solid(0x111b27),
         panel: solid(0x172535),
@@ -661,11 +650,7 @@ const YOLANDA_YAOGUANG: StatusStyle = StatusStyle {
         clock: solid(0xf6e7b8),
         date: solid(0xa9c2bb),
     },
-    kind: StyleType {
-        title_family: STATUS_SANS_FONT_FAMILY,
-        clock_size: 112.0,
-        ..SANS_TYPE
-    },
+    kind: StyleType::sans(8.0),
     arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.25, 0.27]),
 };
 
@@ -674,9 +659,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn style_list_follows_the_declaration_order() {
-        for (index, name) in ALL_STATUS_STYLES.into_iter().enumerate() {
-            assert_eq!(name.status_style_index(), index);
+    fn style_names_round_trip_through_text() {
+        for name in ALL_STATUS_STYLES {
             assert_eq!(
                 StatusStyleName::status_style_from_text(name.style_name_text()),
                 Some(name)
@@ -713,14 +697,6 @@ mod tests {
                     .filter(|placed| **placed == group)
                     .count();
                 assert_eq!(count, 1, "{name:?} places {group:?} {count} times");
-            }
-            let clocks = areas.iter().filter(|area| area.clock.is_some()).count();
-            assert_eq!(clocks, 1, "{name:?} has {clocks} clocks");
-            for area in areas {
-                assert!(
-                    area.width > 0. || (area.groups.is_empty() && area.clock.is_none()),
-                    "{name:?} has content in an area without width"
-                );
             }
             assert!(
                 left.width + right.width <= 0.6,

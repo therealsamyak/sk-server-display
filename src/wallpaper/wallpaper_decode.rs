@@ -8,30 +8,30 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, ensure};
-use gpui::{RenderImage, Size};
+use gpui::{Pixels, RenderImage, Size};
 use image::{
     DynamicImage, Frame, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader,
     Limits, imageops, metadata::Orientation,
 };
 
-// The proof crate and the mobile crate include this file by path, so name the
-// sibling file explicitly.
+// Name the sibling file for desktop's ordinary module declaration and
+// mobile's path include.
 #[path = "wallpaper_cover.rs"]
 mod wallpaper_cover;
-use wallpaper_cover::{CoverRegion, wallpaper_cover_region};
+use wallpaper_cover::{CoverRegion, MAX_SOURCE_SIDE, wallpaper_cover_region};
 
-/// Largest decoded source image on desktop, before cropping and scaling.
-const DESKTOP_DECODE_BYTES: u64 = 384 * 1024 * 1024;
-
-/// Decodes a desktop wallpaper to cover `target`, in physical pixels. This
-/// call blocks; run it on a background thread.
-pub fn load_status_wallpaper(path: &Path, target: Size<u32>) -> anyhow::Result<Arc<RenderImage>> {
-    load_wallpaper_within(path, target, DESKTOP_DECODE_BYTES)
+/// Physical pixel dimensions, rounding each logical dimension up after scaling.
+pub(crate) fn wallpaper_decode_target(logical_size: Size<Pixels>, scale: f32) -> Size<u32> {
+    Size::new(
+        (f32::from(logical_size.width) * scale).ceil() as u32,
+        (f32::from(logical_size.height) * scale).ceil() as u32,
+    )
 }
 
 /// Decodes the image, crops its centre to the aspect ratio of `target`, and
-/// scales it down to `target`. `ObjectFit::Cover` shows only that region, and
-/// the result is never larger than `target`, so it fits in a GPU texture.
+/// scales it down to the target with each side raised to at least 64 px.
+/// `ObjectFit::Cover` shows only that region. The result never exceeds the
+/// adjusted target or the crop.
 /// `max_decode_bytes` limits both the file and the decoded source image. A progressive JPEG can briefly need about as much again for its
 /// coefficients, so pick the budget with that in mind. This call blocks.
 pub fn load_wallpaper_within(
@@ -55,8 +55,8 @@ pub fn load_wallpaper_within(
         "wallpaper must be PNG or JPEG"
     );
     let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
+    limits.max_image_width = Some(MAX_SOURCE_SIDE);
+    limits.max_image_height = Some(MAX_SOURCE_SIDE);
     limits.max_alloc = Some(max_decode_bytes);
     reader.limits(limits);
     let mut decoder = reader

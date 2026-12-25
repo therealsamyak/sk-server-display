@@ -44,7 +44,7 @@ impl StatusPicker {
         adding: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title = self.wallpaper_title(style);
+        let title = style.wallpaper_title(&self.imports);
         let available = self.preview_available(style);
         let artwork = self
             .wallpaper_artwork(style)

@@ -1,9 +1,9 @@
-use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, KeyDownEvent, Role, Stateful, div, prelude::*, px};
 
 use crate::{
     dashboard::status_elements::{centered_row, status_text},
     status_fonts::STATUS_SANS_FONT_FAMILY,
-    wallpaper::plain_status_style,
+    wallpaper::PLAIN_STATUS_STYLE,
 };
 
 use super::super::{StatusTheme, StatusView, status_view_layout::StatusControls};
@@ -14,8 +14,8 @@ impl StatusView {
         &self,
         dialog: &StatusUpdateDialog,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let theme = StatusTheme(plain_status_style().palette);
+    ) -> Stateful<Div> {
+        let theme = StatusTheme(PLAIN_STATUS_STYLE.palette);
         let controls = StatusControls { s: &px, theme };
         let (title, detail, close_label) = match dialog {
             StatusUpdateDialog::Available(update) => (
@@ -30,6 +30,31 @@ impl StatusView {
             }
         };
         div()
+            .id("update-dialog")
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .track_focus(&self.update_focus.dialog)
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    // The dashboard's Escape binding is off while Settings is open.
+                    "escape" => view.close_update_dialog(cx),
+                    // With two buttons at most, Tab and Shift-Tab both pick the other.
+                    "tab" => {
+                        if matches!(view.update_dialog, Some(StatusUpdateDialog::Available(_))) {
+                            let focus = &view.update_focus;
+                            let next = if focus.close.is_focused(window) {
+                                &focus.install
+                            } else {
+                                &focus.close
+                            };
+                            next.focus(window, cx);
+                        }
+                    }
+                    _ => return,
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
             .absolute()
             .inset_0()
             .occlude()
@@ -70,6 +95,8 @@ impl StatusView {
                                         label,
                                         cx.listener(|view, _, _, cx| view.close_update_dialog(cx)),
                                     )
+                                    .track_focus(&self.update_focus.close)
+                                    .focus_visible(|style| style.border_color(theme.text()))
                                     .h(px(44.)),
                             )
                             .when(
@@ -80,10 +107,12 @@ impl StatusView {
                                             .control_button(
                                                 "install-update",
                                                 "Update and restart",
-                                                cx.listener(|view, _, _, cx| {
-                                                    view.install_release(cx)
+                                                cx.listener(|view, _, window, cx| {
+                                                    view.install_release(window, cx)
                                                 }),
                                             )
+                                            .track_focus(&self.update_focus.install)
+                                            .focus_visible(|style| style.border_color(theme.text()))
                                             .h(px(44.))
                                             .border_color(theme.info().opacity(0.65))
                                             .text_color(theme.text()),

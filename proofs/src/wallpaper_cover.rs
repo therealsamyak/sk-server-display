@@ -1,15 +1,13 @@
 //! Wallpaper cover crop: the region stays inside the image, never grows past
-//! the target, and keeps the thumbnail sums within `u32`.
+//! the target after clamping each side to `MIN_TARGET_SIDE`, and keeps the
+//! thumbnail sums within `u32` for decodable images.
 
 #[path = "../../src/wallpaper/wallpaper_cover.rs"]
 mod cover;
 
 #[cfg(kani)]
 mod proofs {
-    use super::cover::{CoverRegion, MIN_TARGET_SIDE, wallpaper_cover_region};
-
-    /// Largest side the decoder accepts.
-    const MAX_SOURCE_SIDE: u32 = 16_384;
+    use super::cover::{CoverRegion, MAX_SOURCE_SIDE, MIN_TARGET_SIDE, wallpaper_cover_region};
 
     fn check_region(image: (u32, u32), target: (u32, u32)) -> CoverRegion {
         let cover = wallpaper_cover_region(image, target);

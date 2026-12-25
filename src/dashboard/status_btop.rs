@@ -15,11 +15,14 @@ use gpui::{
 use self::{panels::host_panels, status_btop_palette::BtopPalette};
 use crate::{
     dashboard::{
-        status_elements::{centered_row, outlined_panel_button, panel_button, status_column},
+        status_elements::{
+            centered_row, outlined_panel_button, panel_button, status_column, status_text,
+        },
         status_format::format_status_uptime,
+        status_redraw::StatusRedrawTimer,
         status_theme::{Scale, StatusLayout},
     },
-    metrics::{FeedData, StatusBoard, StatusFeedUpdated},
+    metrics::{FeedData, FeedFreshness, StatusBoard, StatusFeedUpdated},
     wallpaper::StatusStyle,
 };
 
@@ -38,6 +41,7 @@ pub struct BtopWindowView {
     size: Size<Pixels>,
     /// Pointer offset from the dragged corner when a move or resize starts.
     grab: Point<Pixels>,
+    redraw: StatusRedrawTimer,
     _subscription: Subscription,
 }
 
@@ -46,10 +50,8 @@ pub struct BtopWindowClosed;
 
 impl EventEmitter<BtopWindowClosed> for BtopWindowView {}
 
-/// Drag of the btop title bar: moves the window.
 struct BtopMoveDrag;
 
-/// Drag of the btop corner grip: resizes the window.
 struct BtopResizeDrag;
 
 impl BtopWindowView {
@@ -82,6 +84,7 @@ impl BtopWindowView {
             ),
             size,
             grab: Point::default(),
+            redraw: StatusRedrawTimer::default(),
             _subscription: subscription,
         }
     }
@@ -130,12 +133,25 @@ impl Render for BtopWindowView {
         let theme = palette.theme;
         let board = self.board.read(cx);
         let feed = &board.status_feeds()[self.index];
+        let (freshness, next_change) = board.feed_freshness(feed);
+        if let Some(change) = next_change {
+            self.redraw.redraw_after(change);
+        }
         let title = feed.spec.title.clone();
-        let host = match feed.latest_reading() {
+        let reading = if freshness == FeedFreshness::Offline {
+            None
+        } else {
+            feed.latest_reading()
+        };
+        let host = match reading {
             Some(FeedData::Host(host)) => Some(host),
             _ => None,
         };
-        let history = feed.host_history();
+        let freshness_label = match freshness {
+            FeedFreshness::Stale => Some(("stale", theme.warn())),
+            FeedFreshness::Offline => Some(("offline", theme.bad())),
+            _ => None,
+        };
         let summary = host
             .map(|host| {
                 [
@@ -149,14 +165,31 @@ impl Render for BtopWindowView {
                 .join(" · ")
             })
             .unwrap_or_default();
-        let body = match host {
-            Some(host) => host_panels(s, palette, host, history),
-            None => centered_row()
+        let body = if let Some(host) = host {
+            host_panels(s, palette, host, feed.host_history())
+        } else {
+            let (message, error) = match (freshness, reading) {
+                (FeedFreshness::Offline, _) => ("No data", feed.last_poll_error()),
+                (_, Some(FeedData::HostPresence(presence))) => (
+                    "Host metrics unavailable",
+                    presence.metrics_error.as_deref(),
+                ),
+                _ => ("Waiting for host metrics", feed.last_poll_error()),
+            };
+            status_column()
                 .flex_1()
                 .justify_center()
-                .text_color(theme.muted())
-                .child("Waiting for host metrics"),
+                .items_center()
+                .gap(s(4.))
+                .child(status_text(s(16.), theme.muted()).child(message))
+                .children(error.map(|error| {
+                    status_text(s(13.), theme.faint())
+                        .max_w_full()
+                        .text_center()
+                        .child(error.to_string())
+                }))
         };
+        self.redraw.schedule_status_redraw(cx);
         let viewport = window.viewport_size();
         self.size = self.size.min(&viewport);
         self.origin.x = self.origin.x.min(viewport.width - self.size.width);
@@ -214,6 +247,11 @@ impl Render for BtopWindowView {
                             .text_size(s(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("btop · {title}")),
+                    )
+                    .children(
+                        freshness_label.map(|(text, color)| {
+                            status_text(s(13.), color).flex_none().child(text)
+                        }),
                     )
                     .child(
                         div()

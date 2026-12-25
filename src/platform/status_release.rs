@@ -154,9 +154,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{
-        io::{BufRead as _, BufReader, Write as _},
+        io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
         net::TcpListener,
         thread,
+        time::Instant,
     };
 
     fn mocked_release(
@@ -165,18 +166,40 @@ mod tests {
         version: &str,
     ) -> anyhow::Result<ReleaseCheck> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         let wire = body.to_string();
         let status = status.to_owned();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = BufReader::new(&mut stream);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "mock client did not connect");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("mock listener failed: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = BufReader::new((&mut stream).take(16 * 1024));
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
             assert!(line.starts_with("GET /latest "));
             while line != "\r\n" {
                 line.clear();
-                request.read_line(&mut line).unwrap();
+                assert_ne!(
+                    request.read_line(&mut line).unwrap(),
+                    0,
+                    "incomplete mock request"
+                );
             }
             write!(
                 stream,

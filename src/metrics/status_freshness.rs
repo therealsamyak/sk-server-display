@@ -5,8 +5,6 @@ use std::time::Duration;
 /// Freshness limits derived from a feed's poll interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreshnessPolicy {
-    /// Time between two polls.
-    pub poll_interval: Duration,
     /// Data older than this is stale.
     pub stale_after: Duration,
     /// Data older than this is offline.
@@ -20,7 +18,6 @@ impl FreshnessPolicy {
     /// never less than 30 seconds.
     pub fn from_poll_interval(poll_interval: Duration) -> Self {
         Self {
-            poll_interval,
             stale_after: poll_interval * 3,
             offline_after: (poll_interval * 15).max(Duration::from_secs(30)),
         }
@@ -68,8 +65,8 @@ mod tests {
 
     #[test]
     fn policy_limits_follow_poll_interval() {
-        let fast = FreshnessPolicy::from_poll_interval(Duration::from_secs(2));
-        assert_eq!(fast.stale_after, Duration::from_secs(6));
+        let fast = FreshnessPolicy::from_poll_interval(Duration::from_secs(1));
+        assert_eq!(fast.stale_after, Duration::from_secs(3));
         assert_eq!(fast.offline_after, Duration::from_secs(30));
         let slow = FreshnessPolicy::from_poll_interval(Duration::from_secs(300));
         assert_eq!(slow.stale_after, Duration::from_secs(900));

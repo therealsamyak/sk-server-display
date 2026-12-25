@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext as _, Context, Task};
 
 use super::super::status_power::{
-    DisplaySleepRefused, PresenceHold, display_power_window, set_status_display_power,
+    DisplaySleepRefused, display_power_window, set_status_display_power,
 };
 use super::display_sleep::{DisplayPowerResult, DisplayPowerStart};
 use super::{PresencePhase, StatusPresence};
@@ -84,8 +84,9 @@ impl StatusPresence {
                 };
                 log::log!(level, "{text}");
             }
-            if refused {
-                // The sleep command did not run, so the display stays on.
+            if refused || (!on && self.tracker.is_some_and(|tracker| tracker.asleep)) {
+                // A refused sleep never ran. A failed sleep can still take
+                // effect late, so the queue sends a wake to settle it.
                 self.cancel_display_sleep(text, cx);
             } else {
                 self.display_error = Some(text);
@@ -93,12 +94,6 @@ impl StatusPresence {
                     // The display can still be dark. Try again until a wake
                     // succeeds, whether or not the camera sees a person.
                     self.schedule_wake_retry(cx);
-                } else if let Some(tracker) = self.tracker.as_mut().filter(|tracker| tracker.asleep)
-                {
-                    // The sleep can still take effect late. Keep the display on;
-                    // the queue sends a wake to settle it.
-                    tracker.cancel_sleep(Instant::now());
-                    self.set_power_hold(PresenceHold::Awake, cx);
                 }
             }
         } else if on

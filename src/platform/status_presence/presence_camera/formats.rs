@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use image::{ImageFormat, RgbImage};
 use nokhwa::{
     Buffer,
@@ -32,7 +34,8 @@ pub(super) fn presence_camera_format_candidates(
         )
     }));
     rank_presence_camera_formats(&mut formats);
-    formats.dedup();
+    let mut seen = HashSet::new();
+    formats.retain(|&format| seen.insert(format));
     formats
 }
 

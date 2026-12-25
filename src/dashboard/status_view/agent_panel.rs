@@ -23,6 +23,10 @@ pub(super) struct AgentPanel {
 }
 
 impl StatusView {
+    pub(super) fn agent_usage_available(&self) -> bool {
+        self.picker.is_none() && self.update_dialog.is_none()
+    }
+
     pub(super) fn agents_expanded(&self) -> bool {
         self.agents.as_ref().is_some_and(|panel| !panel.compact)
     }
@@ -33,9 +37,7 @@ impl StatusView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.is_none()
-            && self.preview.is_none()
-            && self.update_dialog.is_none()
+        if self.agent_usage_available()
             && let Some(panel) = &mut self.agents
         {
             panel.compact = !panel.compact;
@@ -49,7 +51,7 @@ impl StatusView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.is_some() || self.preview.is_some() || self.update_dialog.is_some() {
+        if !self.agent_usage_available() {
             return;
         }
         if self.agents.take().is_none() {
@@ -118,7 +120,7 @@ fn value(count: u64, size: f32) -> Div {
 }
 
 fn chart(days: &[u64; 7], compact: bool, start: time::Date) -> Div {
-    let peak = days.iter().copied().max().unwrap_or_default().max(1) as f32;
+    let peak = days.iter().copied().fold(1, u64::max) as f32;
     let height = if compact { 40. } else { 110. };
     div()
         .flex()

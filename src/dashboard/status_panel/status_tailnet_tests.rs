@@ -4,7 +4,7 @@ use super::{CardedTailnetDevices, list_panel_height, side_panel_height};
 
 #[test]
 fn tailnet_height_excludes_self_when_local_card_is_configured() {
-    let feeds = fixture_feeds(true);
+    let feeds = fixture_feeds(true, "CARDED-REMOTE");
     let carded = CardedTailnetDevices::from_status_feeds(&feeds);
 
     let height = side_panel_height(feeds.last().unwrap(), &carded);
@@ -14,18 +14,24 @@ fn tailnet_height_excludes_self_when_local_card_is_configured() {
 
 #[test]
 fn tailnet_peers_remain_visible_when_offline_local_card_is_configured() {
-    let mut feeds = fixture_feeds(true);
+    let mut feeds = fixture_feeds(true, "CARDED-REMOTE");
     feeds[0].record_feed_poll(Err(anyhow::anyhow!("test local metrics unavailable")));
     assert_eq!(visible_names(&feeds), ["remote-device"]);
 }
 
 #[test]
 fn tailnet_self_remains_visible_without_a_local_card() {
-    let feeds = fixture_feeds(false);
+    let feeds = fixture_feeds(false, "CARDED-REMOTE");
     let carded = CardedTailnetDevices::from_status_feeds(&feeds);
     let feed = feeds.last().unwrap();
     assert_eq!(visible_names(&feeds), ["actual-self", "remote-device"]);
     assert!((side_panel_height(feed, &carded) - list_panel_height(2)).abs() < f32::EPSILON);
+}
+
+#[test]
+fn tailnet_self_is_hidden_by_a_named_host_card_without_a_local_card() {
+    let feeds = fixture_feeds(false, "ACTUAL-SELF");
+    assert_eq!(visible_names(&feeds), ["remote-device", "carded-remote"]);
 }
 
 fn visible_names(feeds: &[StatusFeed]) -> Vec<String> {
@@ -38,14 +44,14 @@ fn visible_names(feeds: &[StatusFeed]) -> Vec<String> {
         .collect()
 }
 
-fn fixture_feeds(local_card: bool) -> Vec<StatusFeed> {
+fn fixture_feeds(local_card: bool, named_device: &str) -> Vec<StatusFeed> {
     let local = if local_card {
         "[[host]]\nname = 'remote-device'\nsource = 'local'\n"
     } else {
         ""
     };
     let config: StatusConfig = toml::from_str(&format!(
-        "{local}\n[[host]]\nname = 'Named remote card'\nsource = 'tailscale'\ndevice = 'CARDED-REMOTE'\n\
+        "{local}\n[[host]]\nname = 'Named remote card'\nsource = 'tailscale'\ndevice = '{named_device}'\n\
          [tailscale]\nshow_devices = true"
     ))
     .unwrap();

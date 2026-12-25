@@ -146,9 +146,28 @@ impl StatusPicker {
         }
         match chosen {
             Ok(Some(path)) => {
-                if let Err(error) = self.accept_wallpaper_path(path, window, cx) {
-                    self.set_save_error(Some(format!("{error:#}")), cx);
+                let Some(text) = path.to_str() else {
+                    self.set_save_error(
+                        Some("image path contains unsupported characters".into()),
+                        cx,
+                    );
+                    return;
+                };
+                form.path.update(cx, |path, cx| {
+                    path.set_picker_input(text.to_owned(), window, cx)
+                });
+                if form.name.read(cx).picker_input_text().is_empty() {
+                    let name = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or("Wallpaper");
+                    form.name.update(cx, |input, cx| {
+                        input.set_picker_input(name.to_owned(), window, cx)
+                    });
                 }
+                form.name
+                    .update(cx, |name, cx| name.focus_picker_input(window, cx));
+                self.set_save_error(None, cx);
             }
             Ok(None) => form
                 .path
@@ -160,34 +179,6 @@ impl StatusPicker {
                 cx,
             ),
         }
-    }
-
-    fn accept_wallpaper_path(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        let form = self.import.as_ref().context("wallpaper editor closed")?;
-        let text = path
-            .to_str()
-            .context("image path contains unsupported characters")?;
-        form.path.update(cx, |path, cx| {
-            path.set_picker_input(text.to_owned(), window, cx)
-        });
-        if form.name.read(cx).picker_input_text().is_empty() {
-            let name = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("Wallpaper");
-            form.name.update(cx, |input, cx| {
-                input.set_picker_input(name.to_owned(), window, cx)
-            });
-        }
-        form.name
-            .update(cx, |name, cx| name.focus_picker_input(window, cx));
-        self.set_save_error(None, cx);
-        Ok(())
     }
 
     fn preview_import(&mut self, cx: &mut Context<Self>) {

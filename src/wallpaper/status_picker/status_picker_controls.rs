@@ -44,14 +44,12 @@ impl StatusPicker {
             .children(validation.map(validation_notice))
     }
 
-    /// Numeric input with decrease and increase buttons.
-    pub(super) fn number_field(
+    fn number_field(
         input: &Entity<PickerInput>,
         label: &'static str,
         limit: u32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let field = input.clone();
         div()
             .id(label)
             .flex()
@@ -65,7 +63,7 @@ impl StatusPicker {
                     [("Decrease", "−"), ("Increase", "+")]
                         .into_iter()
                         .map(|(action, glyph)| {
-                            let field = field.clone();
+                            let field = input.clone();
                             button(action, glyph, ButtonTone::Normal)
                                 .w(px(46.))
                                 .aria_label(format!("{action} {}", label.to_lowercase()))
@@ -186,6 +184,10 @@ pub(super) fn picker_heading(label: impl Into<SharedString>) -> Div {
 
 pub(super) fn validation_notice(label: impl Into<SharedString>) -> Div {
     div().text_color(rgb(PICKER_ERROR)).child(label.into())
+}
+
+pub(super) fn settings_help(text: &'static str) -> Div {
+    div().text_sm().text_color(rgb(PICKER_MUTED)).child(text)
 }
 
 pub(super) const fn selected_tone(selected: bool) -> ButtonTone {

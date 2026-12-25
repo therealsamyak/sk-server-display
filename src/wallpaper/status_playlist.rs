@@ -28,6 +28,9 @@ pub(super) const DEFAULT_SLIDESHOW_INTERVAL: NonZeroU32 = NonZeroU32::MIN.satura
 /// The built-in slideshow that rotates all preset artwork.
 pub(super) const ALL_SLIDESHOW_NAME: &str = "All";
 
+/// Fixed name of the Favorites list, also in the saved state file.
+const FAVORITES_NAME: &str = "Favorites";
+
 /// List the artwork IDs in the current preset gallery in gallery order.
 pub(super) fn preset_slideshow_styles(
     presets: Option<&HashMap<StatusStyleName, PathBuf>>,
@@ -92,7 +95,7 @@ pub struct PlaylistSettings {
 impl Default for PlaylistSettings {
     fn default() -> Self {
         Self {
-            favorites: StatusPlaylist::empty_playlist("Favorites"),
+            favorites: StatusPlaylist::empty_playlist(FAVORITES_NAME),
             slideshows: Vec::new(),
         }
     }
@@ -110,7 +113,10 @@ impl PlaylistSettings {
 
     fn validate(&self) -> anyhow::Result<()> {
         let mut names = HashSet::new();
-        ensure!(self.favorites.name == "Favorites", "invalid Favorites name");
+        ensure!(
+            self.favorites.name == FAVORITES_NAME,
+            "invalid Favorites name"
+        );
         for list in std::iter::once(&self.favorites).chain(&self.slideshows) {
             ensure!(
                 !list.name.trim().is_empty() && names.insert(list.name.to_lowercase()),
@@ -171,11 +177,6 @@ impl Default for StatusPlayback {
 }
 
 impl StatusPlayback {
-    /// Find an imported wallpaper by its stable selection.
-    pub fn imported_wallpaper(&self, wallpaper: WallpaperId) -> Option<&ImportedWallpaper> {
-        wallpaper.find_imported_wallpaper(&self.imports)
-    }
-
     /// Return the current saved playlist when the display plays Favorites or a custom list.
     pub fn playing_saved_playlist(&self) -> Option<&StatusPlaylist> {
         match &self.playback {

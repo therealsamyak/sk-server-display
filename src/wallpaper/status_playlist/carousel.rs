@@ -76,9 +76,9 @@ impl StatusCarousel {
         self.current = match &self.state.playback {
             StatusPlaybackMode::Fixed(style) if self.available(*style) => *style,
             StatusPlaybackMode::Fixed(_) => WallpaperId::PLAIN,
-            StatusPlaybackMode::Slideshow(_) => self
-                .next_available_slide(None)
-                .unwrap_or(WallpaperId::PLAIN),
+            StatusPlaybackMode::Slideshow(_) => {
+                self.slide_from(None, true).unwrap_or(WallpaperId::PLAIN)
+            }
         };
         self.last_switch = Instant::now();
     }
@@ -141,6 +141,12 @@ impl StatusCarousel {
         if self.failed.contains(&style) {
             return None;
         }
+        self.wallpaper_preview_path(style)
+    }
+
+    /// The saved path for a wallpaper the user chose to preview. This also
+    /// retries art that failed earlier, because the file may be back.
+    pub fn wallpaper_preview_path(&self, style: WallpaperId) -> Option<&Path> {
         style.wallpaper_path(self.presets.as_deref(), &self.state.imports)
     }
 
@@ -162,6 +168,19 @@ impl StatusCarousel {
         } else {
             next.imports.push(import);
         }
+        self.save_fixed_wallpaper(id, next)
+    }
+
+    /// Show a saved wallpaper after its preview loaded.
+    pub fn apply_saved_wallpaper(&mut self, id: WallpaperId) -> anyhow::Result<()> {
+        self.save_fixed_wallpaper(id, self.state.clone())
+    }
+
+    fn save_fixed_wallpaper(
+        &mut self,
+        id: WallpaperId,
+        mut next: StatusPlayback,
+    ) -> anyhow::Result<()> {
         next.playback = StatusPlaybackMode::Fixed(id);
         self.update_status_playback(next)?;
         self.failed.remove(&id);
@@ -179,22 +198,21 @@ impl StatusCarousel {
             StatusPlaybackMode::Slideshow(choice) => {
                 self.playing_playlist().is_some_and(|playlist| {
                     (matches!(choice, PlaylistChoice::All) || !playlist.styles.is_empty())
-                        && self.next_available_slide(None).is_none()
+                        && self.slide_from(None, true).is_none()
                 })
             }
         }
     }
 
-    /// Find the next slideshow entry with an available wallpaper.
-    pub fn next_available_slide(&self, current: Option<WallpaperId>) -> Option<WallpaperId> {
+    /// Find the nearest slideshow entry with an available wallpaper.
+    fn slide_from(&self, current: Option<WallpaperId>, forward: bool) -> Option<WallpaperId> {
         self.playing_playlist()?
-            .adjacent_playlist_slide(current, true, |style| self.available(style))
+            .adjacent_playlist_slide(current, forward, |style| self.available(style))
     }
 
     /// The slideshow wallpaper that a step forward or back shows, with wraparound.
     pub fn adjacent_slide(&self, forward: bool) -> Option<WallpaperId> {
-        self.playing_playlist()?
-            .adjacent_playlist_slide(Some(self.current), forward, |style| self.available(style))
+        self.slide_from(Some(self.current), forward)
     }
 
     /// Show the next or previous slideshow wallpaper and restart its slide timer.
@@ -208,18 +226,33 @@ impl StatusCarousel {
         self.last_switch = Instant::now();
     }
 
-    /// Exclude bad art from later rotation and return the next usable slide.
+    /// Exclude bad art from later rotation. If it is showing, move to the next
+    /// usable slide, or to the solid background.
     pub fn skip_failed_wallpaper(&mut self, style: WallpaperId) {
         self.failed.insert(style);
         if style == self.current {
             self.current = self
-                .next_available_slide(Some(style))
+                .slide_from(Some(style), true)
                 .unwrap_or(WallpaperId::PLAIN);
             self.last_switch = Instant::now();
         }
     }
 
-    /// Save changes, then update the running slideshow or fixed wallpaper.
+    /// Save edited slideshows. If the running slideshow no longer has the
+    /// current slide, show its first available one.
+    pub fn update_slideshow_settings(&mut self, next: StatusPlayback) -> anyhow::Result<()> {
+        self.update_status_playback(next)?;
+        if matches!(self.state.playback, StatusPlaybackMode::Slideshow(_))
+            && self
+                .playing_playlist()
+                .is_none_or(|list| !list.styles.contains(&self.current))
+        {
+            self.select_first_available_slide();
+        }
+        Ok(())
+    }
+
+    /// Save changes. The current wallpaper and its slide timer stay as they are.
     pub fn update_status_playback(&mut self, next: StatusPlayback) -> anyhow::Result<()> {
         let path = self
             .state_path

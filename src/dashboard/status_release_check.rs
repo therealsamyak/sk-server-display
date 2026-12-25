@@ -125,10 +125,11 @@ mod tests {
         check.finish_release_check(Err("network unavailable".into()));
         assert_eq!(check.known_release_version(), Some(&version));
         assert!(check.fresh_release(Instant::now()).is_none());
+        assert!(matches!(check.release_check_result(), Some(Err(_))));
 
         check.invalidate_release_metadata();
         assert_eq!(check.known_release_version(), Some(&version));
-        assert!(check.fresh_release(Instant::now()).is_none());
+        assert!(check.release_check_result().is_none());
 
         check.finish_release_check(Ok(ReleaseCheck::Current));
         assert!(check.known_release_version().is_none());

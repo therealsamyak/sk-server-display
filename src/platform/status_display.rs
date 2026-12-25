@@ -1,5 +1,4 @@
-//! Status display choice: the display selector and the physical display
-//! ranking that keeps the status window off virtual displays.
+//! Display selectors and Windows physical display ranking.
 
 use std::str::FromStr;
 
@@ -8,8 +7,8 @@ use std::str::FromStr;
 pub enum DisplaySelector {
     /// The highest-numbered display.
     Last,
-    /// Windows: the physical built-in or external panel, never a virtual
-    /// display. Other platforms: the primary display.
+    /// Prefer a physical display on Windows. Otherwise use the primary display
+    /// or fall back to the first display.
     Auto,
     /// The display that the operating system reports as primary.
     Primary,
@@ -36,6 +35,7 @@ impl FromStr for DisplaySelector {
 }
 
 /// Kind of display output, as Windows display configuration reports it.
+#[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayOutputKind {
     /// Built-in laptop panel (internal, embedded DisplayPort, or embedded UDI).
@@ -48,8 +48,8 @@ pub enum DisplayOutputKind {
     Virtual,
 }
 
+#[cfg(target_os = "windows")]
 impl DisplayOutputKind {
-    /// Display label text, such as `built-in panel`.
     pub fn display_kind_label(self) -> &'static str {
         match self {
             Self::BuiltIn => "built-in panel",
@@ -64,6 +64,7 @@ impl DisplayOutputKind {
 ///
 /// Order: built-in panel, primary external, other external, indirect wired.
 /// A virtual display is never chosen.
+#[cfg(any(target_os = "windows", test))]
 pub(super) fn rank_physical_display_candidates<T>(
     candidates: impl Iterator<Item = (DisplayOutputKind, bool, T)>,
 ) -> Option<T> {

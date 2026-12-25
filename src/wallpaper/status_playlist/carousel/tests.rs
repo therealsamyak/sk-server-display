@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    num::NonZeroU32,
     path::PathBuf,
 };
 
@@ -50,16 +49,15 @@ fn all_slideshow_shuffles_and_loops_the_preset_gallery() {
         playlist.slide_duration(),
         state.settings.favorites.slide_duration()
     );
-    let first = carousel.current;
-    let mut cycle = Vec::new();
-    for _ in &expected {
-        cycle.push(carousel.current);
+    let order = playlist.styles.clone();
+    assert_eq!(carousel.current, order[0]);
+    for forward in [order[1], order[2], order[0]] {
         carousel.step_slideshow(true);
+        assert_eq!(carousel.current, forward);
     }
-    assert_eq!(carousel.current, first);
-    for expected in cycle.into_iter().rev() {
+    for backward in [order[2], order[1], order[0]] {
         carousel.step_slideshow(false);
-        assert_eq!(carousel.current, expected);
+        assert_eq!(carousel.current, backward);
     }
 }
 
@@ -146,25 +144,6 @@ fn refresh_retries_failed_presets_in_fixed_and_saved_slideshows() {
 }
 
 #[test]
-fn rotation_skips_missing_art_and_wraps_in_order() {
-    let list = StatusPlaylist {
-        name: "Test".into(),
-        styles: vec![Preset(CyreneBow), Preset(FurinaDeep), Preset(YolandaKokomi)],
-        interval_minutes: NonZeroU32::MIN,
-    };
-    let available = |style| style != Preset(FurinaDeep);
-    for forward in [true, false] {
-        for (current, expected) in [(CyreneBow, YolandaKokomi), (YolandaKokomi, CyreneBow)] {
-            assert_eq!(
-                list.adjacent_playlist_slide(Some(Preset(current)), forward, available),
-                Some(Preset(expected))
-            );
-        }
-    }
-    assert_eq!(list.adjacent_playlist_slide(None, true, |_| false), None);
-}
-
-#[test]
 fn preset_refresh_preserves_an_explicit_solid_slide() {
     let mut state = StatusPlayback {
         playback: StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites),
@@ -173,5 +152,43 @@ fn preset_refresh_preserves_an_explicit_solid_slide() {
     state.settings.favorites.styles = vec![Preset(CyreneBow), WallpaperId::PLAIN];
     let mut carousel = StatusCarousel::new_status_carousel(state, None, None);
     carousel.replace_wallpaper_presets(Some(HashMap::from([(CyreneBow, "art.png".into())])));
+    assert_eq!(carousel.current, WallpaperId::PLAIN);
+}
+
+#[test]
+fn editing_the_running_slideshow_replaces_a_removed_slide() {
+    let (_directory, path) = temporary_playlist_state();
+    let presets = HashMap::from([
+        (CyreneBow, PathBuf::from("cyrene.png")),
+        (FurinaDeep, PathBuf::from("furina.png")),
+    ]);
+    let mut state = StatusPlayback {
+        playback: StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites),
+        ..StatusPlayback::default()
+    };
+    state.settings.favorites.styles = vec![Preset(CyreneBow), Preset(FurinaDeep)];
+    let mut carousel =
+        StatusCarousel::new_status_carousel(state.clone(), Some(path), Some(presets));
+
+    // A reorder keeps the current slide and its timer.
+    let started = carousel.last_switch;
+    state.settings.favorites.styles.reverse();
+    carousel.update_slideshow_settings(state.clone()).unwrap();
+    assert_eq!(carousel.current, Preset(CyreneBow));
+    assert_eq!(carousel.last_switch, started);
+
+    // A failed save changes nothing.
+    let saved_path = carousel.state_path.take();
+    let mut emptied = state.clone();
+    emptied.settings.favorites.styles.clear();
+    assert!(carousel.update_slideshow_settings(emptied.clone()).is_err());
+    assert_eq!(carousel.current, Preset(CyreneBow));
+    assert_eq!(carousel.state, state);
+    carousel.state_path = saved_path;
+
+    state.settings.favorites.styles = vec![Preset(FurinaDeep)];
+    carousel.update_slideshow_settings(state).unwrap();
+    assert_eq!(carousel.current, Preset(FurinaDeep));
+    carousel.update_slideshow_settings(emptied).unwrap();
     assert_eq!(carousel.current, WallpaperId::PLAIN);
 }

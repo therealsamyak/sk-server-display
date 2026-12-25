@@ -12,11 +12,12 @@ mod status_update_view;
 mod status_view_layout;
 mod status_wallpaper_view;
 
+use chrono::TimeZone as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
     Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     metrics::{StatusBoard, StatusCollector},
@@ -41,7 +42,7 @@ use super::{
 };
 use status_feed_expansion::FeedExpansions;
 use status_slideshow_swipe::{IncomingPanels, SlideshowSwipe};
-use status_update_view::StatusUpdateDialog;
+use status_update_view::{StatusUpdateDialog, UpdateDialogFocus};
 use status_wallpaper_view::{PickerSession, StatusWallpaper, WallpaperPreview};
 
 actions!(
@@ -62,10 +63,8 @@ actions!(
     ]
 );
 
-/// Key context of the status view, used by the status display key bindings.
 const STATUS_VIEW_KEY_CONTEXT: &str = "StatusDisplay";
 
-/// Binds the status display keyboard shortcuts.
 pub(crate) fn bind_status_keys(cx: &mut App) {
     let context = Some(STATUS_VIEW_KEY_CONTEXT);
     cx.bind_keys([
@@ -129,6 +128,7 @@ pub struct StatusView {
     refresh_failed: bool,
     show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
+    update_focus: UpdateDialogFocus,
     redraw: StatusRedrawTimer,
     _subscriptions: Vec<Subscription>,
     window_subscriptions: [Subscription; 2],
@@ -147,7 +147,6 @@ struct BtopSession {
 }
 
 impl StatusView {
-    /// Creates the status view for one window.
     pub fn new_status_view(
         settings: StatusViewSettings,
         board: Entity<StatusBoard>,
@@ -192,6 +191,7 @@ impl StatusView {
             refresh_failed: false,
             show_release_result: false,
             update_dialog: StatusUpdateDialog::relaunch_progress(cx),
+            update_focus: UpdateDialogFocus::new(cx),
             redraw: StatusRedrawTimer::default(),
             _subscriptions: subscriptions,
             window_subscriptions: Self::observe_status_window(window, cx),
@@ -262,7 +262,6 @@ impl StatusView {
 
     fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
         let feeds = self.board.read(cx).status_feeds();
-        // Devices with a host card do not repeat in the tailnet list.
         self.carded = CardedTailnetDevices::from_status_feeds(feeds);
         self.panels = (0..feeds.len())
             .map(|index| self.create_feed_panel(index, self.wallpaper.style, cx))
@@ -323,7 +322,8 @@ impl StatusView {
         });
         let close = cx.subscribe(&panel, move |view, _, _: &FeedDetailsClosed, cx| {
             if !view.swipe_consumed && !view.swipe_in_motion() {
-                view.close_feed_details(index, cx);
+                view.details.collapse_feed_card(index);
+                cx.notify();
             }
         });
         let btop = Self::subscribe_status_btop(index, &panel, window, cx);
@@ -377,11 +377,6 @@ impl StatusView {
             view,
             _close: close,
         });
-        cx.notify();
-    }
-
-    fn close_feed_details(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.details.collapse_feed_card(index);
         cx.notify();
     }
 
@@ -471,7 +466,10 @@ impl StatusView {
             self.cancel_preview(window, cx);
         } else if self.picker.is_some() {
             self.close_picker(window, cx);
-        } else if self.agents.take().is_some() || self.btop.take().is_some() {
+        } else if self.agents_expanded() {
+            self.agents = None;
+            cx.notify();
+        } else if self.btop.take().is_some() || self.agents.take().is_some() {
             cx.notify();
         } else if !self.details.is_empty() {
             self.details.collapse_all_feed_cards();
@@ -550,9 +548,9 @@ impl Render for StatusView {
                 }
             });
         }
+        self.sync_update_dialog_focus(window, cx);
         let modal = self.picker.is_some() || self.update_dialog.is_some() || self.agents_expanded();
-        let slideshow_taps =
-            !modal && self.preview.is_none() && self.carousel.read(cx).playing_playlist().is_some();
+        let slideshow_taps = !modal && self.carousel.read(cx).playing_playlist().is_some();
         if !slideshow_taps {
             self.swipe = None;
             self.pointer_pressed = false;
@@ -566,6 +564,12 @@ impl Render for StatusView {
         let layout = StatusLayout::from_status_window(window);
         let s: Scale = &|value| layout.scale(value);
         let now = OffsetDateTime::now_utc();
+        let offset = chrono::Local
+            .timestamp_opt(now.unix_timestamp(), now.nanosecond())
+            .single()
+            .and_then(|local| UtcOffset::from_whole_seconds(local.offset().local_minus_utc()).ok())
+            .unwrap_or(UtcOffset::UTC);
+        let now = now.to_offset(offset);
         self.redraw.redraw_after(status_clock_text_valid_for(now));
 
         let style = self.wallpaper.style;
@@ -613,13 +617,12 @@ impl Render for StatusView {
             .children(
                 self.btop
                     .as_ref()
-                    .filter(|_| !modal && self.preview.is_none())
+                    .filter(|_| !modal)
                     .map(|btop| btop.view.clone()),
             )
-            .when(
-                self.preview.is_none() && self.picker.is_none() && self.update_dialog.is_none(),
-                |root| root.children(self.agents.as_ref().map(|panel| panel.render(cx))),
-            )
+            .when(self.agent_usage_available(), |root| {
+                root.children(self.agents.as_ref().map(|panel| panel.render(cx)))
+            })
             .children(
                 self.picker
                     .as_ref()

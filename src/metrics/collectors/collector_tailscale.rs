@@ -15,7 +15,7 @@ use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::metrics::status_model::TailnetDevice;
+use crate::metrics::{status_config::TAILNET_POLL_INTERVAL, status_model::TailnetDevice};
 
 /// Time that one `tailscale status --json` result stays valid for other
 /// feeds. The tailnet feed and the host cards poll at the same time, so they
@@ -23,9 +23,9 @@ use crate::metrics::status_model::TailnetDevice;
 const TAILSCALE_STATUS_REUSE: Duration = Duration::from_secs(2);
 
 /// Age limit of a Tailscale result for the presence of a Glances host that
-/// does not answer. It is the tailnet poll interval, so a Glances host that
-/// is asleep adds no command runs.
-const TAILSCALE_PRESENCE_MAX_AGE: Duration = Duration::from_secs(10);
+/// does not answer. It is the tailnet poll interval, so this fallback shares
+/// the tailnet feed's runs. It still runs the command when no result is fresh.
+const TAILSCALE_PRESENCE_MAX_AGE: Duration = TAILNET_POLL_INTERVAL;
 
 /// Last `tailscale status --json` result: the time of the run and the devices
 /// or the error text.
@@ -40,7 +40,6 @@ pub struct TailscaleStatusReader {
 }
 
 impl TailscaleStatusReader {
-    /// Creates a reader that runs `command status --json`.
     pub fn new_tailscale_reader(command: String) -> Self {
         Self {
             command,
@@ -98,7 +97,7 @@ impl TailscaleStatusReader {
 pub(crate) struct TailscaleStatus {
     #[serde(rename = "Self")]
     pub this_machine: TailscalePeer,
-    #[serde(rename = "Peer", default)]
+    #[serde(rename = "Peer")]
     pub peers: Option<HashMap<String, TailscalePeer>>,
 }
 
@@ -132,14 +131,13 @@ impl TailnetHostCollector {
             .read_tailnet_device(&self.name, TAILSCALE_STATUS_REUSE)
     }
 
-    /// Reads Glances fallback presence with the 10-second cache. This call blocks.
+    /// Reads Glances fallback presence, which accepts an older result. This call blocks.
     pub fn fetch_fallback_presence(&self) -> anyhow::Result<TailnetDevice> {
         self.reader
             .read_tailnet_device(&self.name, TAILSCALE_PRESENCE_MAX_AGE)
     }
 }
 
-/// Runs `tailscale status --json` and parses its output.
 fn read_tailscale_status(command_name: &str) -> anyhow::Result<TailscaleStatus> {
     let mut command = Command::new(command_name);
     command.args(["status", "--json"]);
@@ -182,9 +180,13 @@ fn run_status_command(command: &mut Command, timeout: Duration) -> anyhow::Resul
     };
     if !status.success() {
         stderr.rewind()?;
-        let mut message = String::new();
-        stderr.take(4096).read_to_string(&mut message)?;
-        bail!("`{command_name} status --json` failed: {}", message.trim());
+        // The limit can cut a character in half, so decode lossily.
+        let mut message = Vec::new();
+        stderr.take(4096).read_to_end(&mut message)?;
+        bail!(
+            "`{command_name} status --json` failed: {}",
+            String::from_utf8_lossy(&message).trim()
+        );
     }
     stdout.rewind()?;
     serde_json::from_reader(std::io::BufReader::new(stdout)).context(
@@ -236,13 +238,48 @@ pub(crate) fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn stalled_status_command_is_terminated() {
-        let error = run_status_command(Command::new("sleep").arg("30"), Duration::from_millis(50))
+        use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("pid");
+        // `exec` keeps the recorded process ID and leaves no grandchild.
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", r#"echo $$ > "$1"; exec sleep 30"#, "sh"])
+            .arg(&pid_file);
+        let started = Instant::now();
+        // Long enough for a busy host to record the process ID.
+        let error = run_status_command(&mut command, Duration::from_secs(2))
             .err()
             .unwrap();
+        let elapsed = started.elapsed();
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        // The signal test also succeeds for an exited child that was not reaped.
+        let remains = test_kill_process(pid).is_ok();
+        if remains {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+        assert!(!remains, "the status command was not killed and reaped");
+        assert!(elapsed < Duration::from_secs(20), "waited {elapsed:?}");
         assert!(error.to_string().contains("timed out"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_status_command_reports_output_cut_inside_a_character() {
+        // The last character of the message straddles the 4096-byte limit.
+        let mut command = Command::new("sh");
+        command.args(["-c", r"printf '%04095d\303\251' 0 >&2; exit 1"]);
+        let error = run_status_command(&mut command, Duration::from_secs(10))
+            .err()
+            .unwrap();
+        let text = error.to_string();
+        assert!(text.contains("status --json` failed: 000"), "{text}");
+        assert!(text.ends_with('\u{fffd}'), "{text}");
     }
 
     #[test]
