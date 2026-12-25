@@ -67,6 +67,7 @@ pub struct ServiceHealth {
 /// Disk health state, as Scrutiny reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskState {
+    Unknown,
     Passed,
     /// The drive's own SMART check failed.
     FailedSmart,

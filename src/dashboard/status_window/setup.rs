@@ -140,7 +140,6 @@ impl StatusDisplayApp {
         let board = self.board.clone();
         let controller = cx.weak_entity();
         let label = choice.label.clone();
-        let local_offset = self.settings.local_offset;
         let power = self.power.clone();
         let presence = self.presence.clone();
         let carousel = self.carousel.clone();
@@ -165,7 +164,6 @@ impl StatusDisplayApp {
                     StatusViewSettings {
                         release_check,
                         display_label: label,
-                        local_offset,
                         layer_fullscreen,
                         can_relaunch,
                         power,

@@ -209,6 +209,18 @@ impl StatusPicker {
         self.focus.focus(window, cx);
     }
 
+    pub(crate) fn undo_rename(&mut self, old: &str, new: &str) {
+        if let Some(list) = self
+            .settings
+            .slideshows
+            .iter_mut()
+            .find(|list| list.name == new)
+        {
+            list.name = old.to_owned();
+            self.playlist = PlaylistChoice::Custom(old.to_owned());
+        }
+    }
+
     /// Shows a slideshow persistence error above the current picker page.
     pub fn set_save_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.save_error = error;

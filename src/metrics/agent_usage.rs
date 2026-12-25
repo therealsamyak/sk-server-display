@@ -99,11 +99,10 @@ impl UsageReader {
                 }
                 let key = (provider, path);
                 let mut transcript = old_files.remove(&key).unwrap_or_default();
-                if transcript
-                    .refresh(&key.1, provider, &metadata, modified, start, finalized)
-                    .is_err()
+                if let Err(error) =
+                    transcript.refresh(&key.1, provider, &metadata, modified, start, finalized)
                 {
-                    summary.incomplete = true;
+                    summary.incomplete |= error.kind() != io::ErrorKind::NotFound;
                     return;
                 }
                 summary.incomplete |= transcript.incomplete || transcript.truncated_tail;
@@ -295,9 +294,12 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
                 complete = false;
                 continue;
             };
-            let Ok(kind) = entry.file_type() else {
-                complete = false;
-                continue;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    complete &= error.kind() == io::ErrorKind::NotFound;
+                    continue;
+                }
             };
             let path = entry.path();
             if kind.is_dir() {
@@ -307,6 +309,7 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
                 // can keep an old size while Codex appends to its open log.
                 match fs::symlink_metadata(&path) {
                     Ok(metadata) => visit(path, metadata),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(_) => complete = false,
                 }
             }

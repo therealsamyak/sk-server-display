@@ -5068,6 +5068,7 @@ dependencies = [
  "ashpd",
  "async-channel",
  "async-io",
+ "chrono",
  "clap",
  "dirs 7.0.0",
  "embed-resource",

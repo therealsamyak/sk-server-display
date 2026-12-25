@@ -27,8 +27,8 @@ impl CardedTailnetDevices {
         devices: &'a [TailnetDevice],
     ) -> impl Iterator<Item = &'a TailnetDevice> {
         devices.iter().filter(|device| {
-            if device.is_self {
-                return !self.has_local_card;
+            if device.is_self && self.has_local_card {
+                return false;
             }
             !self
                 .named_devices

@@ -6,7 +6,6 @@ mod setup;
 mod wallpaper_browse;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHandle};
-use time::UtcOffset;
 
 #[cfg(target_os = "linux")]
 use crate::platform::status_wayland::WaylandOutputLayout;
@@ -24,7 +23,6 @@ pub struct StatusWindowSettings {
     pub start_fullscreen: bool,
     /// GPUI may connect to an inherited Wayland socket instead of the named display.
     pub inherited_wayland_socket: bool,
-    pub local_offset: UtcOffset,
     /// Configuration file used at startup and refresh.
     pub config_file: StatusConfigFile,
 }

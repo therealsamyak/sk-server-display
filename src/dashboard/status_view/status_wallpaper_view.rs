@@ -52,6 +52,7 @@ pub(super) struct WallpaperPreview {
     id: WallpaperId,
     draft: Option<ImportedWallpaper>,
     pub(super) title: String,
+    loaded: bool,
 }
 
 impl Default for StatusWallpaper {
@@ -268,6 +269,10 @@ impl StatusView {
         let target = wallpaper_target(window);
         if self.wallpaper.requested != Some((id, target)) {
             self.wallpaper.requested = Some((id, target));
+            if let Some(preview) = &mut self.preview {
+                preview.loaded = false;
+                self.preview_error = None;
+            }
             self.wallpaper.task = None;
             self.wallpaper.ready = None;
             let draft = self
@@ -329,6 +334,9 @@ impl StatusView {
                         log::debug!("status window closed before wallpaper loaded: {error:#}");
                     }
                 }));
+            } else if self.preview.is_some() && id != WallpaperId::PLAIN {
+                self.preview_error =
+                    Some("Wallpaper unavailable. Check the image and refresh.".into());
             } else {
                 self.wallpaper.ready = Some(WallpaperFrame {
                     id,
@@ -341,6 +349,9 @@ impl StatusView {
             && !self.swipe_in_motion()
             && let Some(frame) = self.wallpaper.ready.take()
         {
+            if let Some(preview) = &mut self.preview {
+                preview.loaded = frame.id == preview.id;
+            }
             if let Some(old) = std::mem::replace(&mut self.wallpaper.image, frame.image)
                 && self
                     .wallpaper
@@ -435,6 +446,7 @@ impl StatusView {
                     id: *wallpaper,
                     draft: draft.clone(),
                     title,
+                    loaded: false,
                 });
                 self.wallpaper.requested = None;
                 self.preview_error = None;
@@ -513,6 +525,14 @@ impl StatusView {
             }
         };
         picker.update(cx, |picker, cx| {
+            if result.is_err()
+                && let StatusPickerEvent::Save {
+                    rename: Some((old, new)),
+                    ..
+                } = event
+            {
+                picker.undo_rename(old, new);
+            }
             picker.set_save_error(result.err().map(|error| format!("{error:#}")), cx)
         });
         cx.notify();
@@ -571,7 +591,7 @@ impl StatusView {
                 .is_some_and(|(id, _)| id == preview.id)
             && self.wallpaper.task.is_none()
             && self.wallpaper.ready.is_none()
-            && self.preview_error.is_none()
+            && preview.loaded
     }
 }
 

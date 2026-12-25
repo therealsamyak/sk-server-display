@@ -72,7 +72,7 @@ impl StatusPicker {
                                 .on_click(cx.listener(move |_, _, window, cx| {
                                     field.update(cx, |field, cx| {
                                         let previous =
-                                            field.picker_input_text().parse::<u32>().unwrap_or(0);
+                                            bounded_input(field.picker_input_text(), limit);
                                         let value = if glyph == "+" {
                                             previous.saturating_add(1)
                                         } else {
@@ -135,6 +135,14 @@ pub(super) fn write_numeric_inputs<const N: usize>(
         field.update(cx, |field, cx| {
             field.set_picker_input(value.to_string(), window, cx)
         });
+    }
+}
+
+fn bounded_input(text: &str, limit: u32) -> u32 {
+    match text.parse::<u32>() {
+        Ok(value) => value.min(limit),
+        Err(error) if *error.kind() == std::num::IntErrorKind::PosOverflow => limit,
+        Err(_) => 0,
     }
 }
 

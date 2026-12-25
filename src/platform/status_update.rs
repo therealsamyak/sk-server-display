@@ -38,6 +38,14 @@ pub(crate) struct PreparedAppUpdate {
 
 /// Download and verify the release without changing the installed binary.
 pub(crate) fn prepare_app_update(update: &ReleaseUpdate) -> anyhow::Result<PreparedAppUpdate> {
+    #[cfg(target_os = "linux")]
+    if fs::read_to_string("/proc/self/cgroup")
+        .is_ok_and(|groups| groups.lines().any(|line| line.ends_with(".service")))
+    {
+        anyhow::bail!(
+            "This app runs as a systemd service. Update its executable through the service manager so the update worker is not stopped on exit."
+        );
+    }
     let executable = env::current_exe()
         .context("Could not locate the installed status display.")?
         .canonicalize()?;

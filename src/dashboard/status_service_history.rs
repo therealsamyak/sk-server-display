@@ -82,16 +82,44 @@ fn summary_history(services: &[ServiceHealth]) -> [ServiceState; HISTORY_SLOTS] 
     let mut summary = [ServiceState::Up; HISTORY_SLOTS];
     for service in services {
         let mut minutes = [None; HISTORY_SLOTS];
+        // Carry a result only until the next expected check. Never fill
+        // minutes before the first observation or hide a missed check.
+        let mut intervals: Vec<_> = service
+            .heartbeats
+            .windows(2)
+            .filter_map(|pair| {
+                let gap = (pair[1].time? - pair[0].time?).whole_seconds();
+                (gap > 0).then_some(gap)
+            })
+            .collect();
+        let middle = intervals.len().saturating_sub(1) / 2;
+        let cadence = if intervals.is_empty() {
+            60
+        } else {
+            *intervals.select_nth_unstable(middle).1
+        };
+        let mut carried = [None; HISTORY_SLOTS];
         for beat in &service.heartbeats {
             let Some(at) = beat.time else { continue };
-            let minutes_ago = (latest - at).whole_minutes() as usize;
+            let age = (latest - at).whole_seconds();
+            let minutes_ago = (age / 60) as usize;
+            // At minute i, the reading is valid if age - i * 60 < cadence.
+            let first = if age < cadence {
+                0
+            } else {
+                ((age - cadence) / 60 + 1) as usize
+            };
+            if first < HISTORY_SLOTS && first < minutes_ago {
+                let start = HISTORY_SLOTS.saturating_sub(minutes_ago);
+                carried[start..HISTORY_SLOTS - first].fill(Some(beat.state));
+            }
             if minutes_ago < HISTORY_SLOTS {
                 let slot = &mut minutes[HISTORY_SLOTS - 1 - minutes_ago];
                 *slot = Some(slot.map_or(beat.state, |state| worst_state(state, beat.state)));
             }
         }
-        for (state, minute) in summary.iter_mut().zip(minutes) {
-            *state = worst_state(*state, minute.unwrap_or(ServiceState::Unknown));
+        for ((state, minute), prior) in summary.iter_mut().zip(minutes).zip(carried) {
+            *state = worst_state(*state, minute.or(prior).unwrap_or(ServiceState::Unknown));
         }
     }
     summary
@@ -135,6 +163,13 @@ mod tests {
         ]);
         assert_eq!(history[..HISTORY_SLOTS - 4], [Unknown; HISTORY_SLOTS - 4]);
         assert_eq!(history[HISTORY_SLOTS - 4..], [Up, Maintenance, Down, Up]);
+        let slow = summary_history(&[service(&[(300, Up), (0, Up)])]);
+        assert_eq!(slow[HISTORY_SLOTS - 6..], [Up; 6]);
+        let missed = summary_history(&[service(&[(600, Up), (480, Up), (360, Up), (0, Up)])]);
+        assert_eq!(
+            missed[HISTORY_SLOTS - 7..],
+            [Up, Up, Unknown, Unknown, Unknown, Unknown, Up]
+        );
         let partial = summary_history(&[service(&[(60, Up), (0, Up)]), service(&[(20, Up)])]);
         assert_eq!(partial[HISTORY_SLOTS - 2..], [Unknown, Up]);
     }

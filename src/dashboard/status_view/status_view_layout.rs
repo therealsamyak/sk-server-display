@@ -358,7 +358,13 @@ impl StatusView {
             }
         }
 
-        let clock = status_clock(s, style, now, self.settings.local_offset);
+        let clock = status_clock(
+            s,
+            style,
+            now,
+            UtcOffset::from_whole_seconds(chrono::Local::now().offset().local_minus_utc())
+                .unwrap_or(UtcOffset::UTC),
+        );
         let notices = status_column().w_full().gap(s(8.)).children(alerts);
         match style.arrangement {
             StyleArrangement::Band => {

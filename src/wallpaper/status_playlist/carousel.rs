@@ -123,7 +123,14 @@ impl StatusCarousel {
         if playing_all && changed {
             self.refresh_all_playlist(&mut rand::rng());
         }
-        if self.current == WallpaperId::PLAIN || !self.available(self.current) {
+        let fallback = self.current == WallpaperId::PLAIN
+            && match self.state.playback {
+                StatusPlaybackMode::Fixed(id) => id != WallpaperId::PLAIN,
+                StatusPlaybackMode::Slideshow(_) => self
+                    .playing_playlist()
+                    .is_none_or(|list| !list.styles.contains(&WallpaperId::PLAIN)),
+            };
+        if fallback || !self.available(self.current) {
             self.select_first_available_slide();
         }
         true

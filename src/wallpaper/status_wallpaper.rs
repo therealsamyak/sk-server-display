@@ -11,20 +11,23 @@ use crate::wallpaper::status_style::StatusStyleName;
 /// such as `cyrene-bow.png`. Other files stay unused. A missing folder gives
 /// no wallpapers.
 pub fn find_style_wallpapers(folder: &Path) -> HashMap<StatusStyleName, PathBuf> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) => {
-            log::warn!("cannot read wallpaper folder {}: {error}", folder.display());
-            return HashMap::new();
-        }
-    };
+    read_style_wallpapers(folder).unwrap_or_else(|error| {
+        log::warn!("cannot read wallpaper folder {}: {error}", folder.display());
+        HashMap::new()
+    })
+}
+
+pub(crate) fn read_style_wallpapers(
+    folder: &Path,
+) -> std::io::Result<HashMap<StatusStyleName, PathBuf>> {
+    let entries = std::fs::read_dir(folder)?;
     let mut wallpapers = HashMap::new();
     let mut duplicates = HashSet::new();
-    for path in entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-    {
+    for entry in entries {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
         let extension = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -48,5 +51,5 @@ pub fn find_style_wallpapers(folder: &Path) -> HashMap<StatusStyleName, PathBuf>
             log::warn!("multiple wallpaper files for {}", style.style_name_text());
         }
     }
-    wallpapers
+    Ok(wallpapers)
 }

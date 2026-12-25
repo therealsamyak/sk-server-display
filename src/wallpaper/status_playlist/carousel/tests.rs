@@ -163,3 +163,15 @@ fn rotation_skips_missing_art_and_wraps_in_order() {
     }
     assert_eq!(list.adjacent_playlist_slide(None, true, |_| false), None);
 }
+
+#[test]
+fn preset_refresh_preserves_an_explicit_solid_slide() {
+    let mut state = StatusPlayback {
+        playback: StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites),
+        ..StatusPlayback::default()
+    };
+    state.settings.favorites.styles = vec![Preset(CyreneBow), WallpaperId::PLAIN];
+    let mut carousel = StatusCarousel::new_status_carousel(state, None, None);
+    carousel.replace_wallpaper_presets(Some(HashMap::from([(CyreneBow, "art.png".into())])));
+    assert_eq!(carousel.current, WallpaperId::PLAIN);
+}

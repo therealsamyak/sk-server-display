@@ -112,8 +112,12 @@ impl BtopWindowView {
     fn resize_to(&mut self, pointer: Point<Pixels>, viewport: Size<Pixels>) {
         let corner = pointer - self.grab;
         self.size = size(
-            (corner.x - self.origin.x).clamp(BTOP_MIN_SIZE.width, viewport.width - self.origin.x),
-            (corner.y - self.origin.y).clamp(BTOP_MIN_SIZE.height, viewport.height - self.origin.y),
+            (corner.x - self.origin.x)
+                .max(BTOP_MIN_SIZE.width)
+                .min((viewport.width - self.origin.x).max(px(0.))),
+            (corner.y - self.origin.y)
+                .max(BTOP_MIN_SIZE.height)
+                .min((viewport.height - self.origin.y).max(px(0.))),
         );
     }
 }
@@ -154,6 +158,9 @@ impl Render for BtopWindowView {
                 .child("Waiting for host metrics"),
         };
         let viewport = window.viewport_size();
+        self.size = self.size.min(&viewport);
+        self.origin.x = self.origin.x.min(viewport.width - self.size.width);
+        self.origin.y = self.origin.y.min(viewport.height - self.size.height);
         status_column()
             .id("btop-window")
             .absolute()

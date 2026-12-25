@@ -141,22 +141,20 @@ impl StatusDisplayApp {
         };
         if let Some(current) = &self.display
             && let Some(window) = self.window
+            && current.id == choice.id
+            && current.layer_shell == choice.layer_shell
         {
-            if self.layer_fullscreen && choice.layer_shell && current.id == choice.id {
-                let size = choice.bounds.size;
-                if window
-                    .update(cx, |view, window, cx| {
-                        if size != window.viewport_size() {
-                            window.resize(size);
-                        }
-                        view.update_display_label(&choice.label, cx);
-                    })
-                    .is_ok()
-                {
-                    self.display = Some(choice);
-                    return;
-                }
-            } else if *current == choice && window.update(cx, |_, _, _| ()).is_ok() {
+            let size = choice.bounds.size;
+            if window
+                .update(cx, |view, window, cx| {
+                    if self.layer_fullscreen && size != window.viewport_size() {
+                        window.resize(size);
+                    }
+                    view.update_display_label(&choice.label, cx);
+                })
+                .is_ok()
+            {
+                self.display = Some(choice);
                 return;
             }
         }

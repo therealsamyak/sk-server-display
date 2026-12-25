@@ -91,7 +91,7 @@ impl StatusView {
 
 fn tokens(count: u64) -> String {
     for (unit, suffix) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
-        if count >= unit {
+        if count >= unit - unit / 200_000 {
             return format!("{:.2}{suffix}", count as f64 / unit as f64);
         }
     }
@@ -303,6 +303,8 @@ mod tests {
     #[test]
     fn abbreviates_token_counts() {
         assert_eq!(tokens(0), "0");
+        assert_eq!(tokens(999_999), "1.00M");
+        assert_eq!(tokens(999_999_999), "1.00B");
         assert_eq!(tokens(999), "999");
         assert_eq!(tokens(1_840_000), "1.84M");
         assert_eq!(tokens(2_000_000_000), "2.00B");
