@@ -117,7 +117,7 @@ impl StatusView {
             || self.agents_expanded()
             || self.btop.is_some()
             || self.update_dialog.is_some()
-            || self.toolbar_hovered
+            || self.refresh_controls_hovered
     }
 
     /// Advance after the slide interval once the next wallpaper is ready.
