@@ -142,6 +142,7 @@ impl StatusDisplayApp {
         let presence = self.presence.clone();
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
+        let usage_proxy = self.config.usage_proxy.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
         let hide_app_icon = HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).state.hide_app_icon;
@@ -166,6 +167,7 @@ impl StatusDisplayApp {
                         can_relaunch,
                         power,
                         presence,
+                        usage_proxy,
                     },
                     board,
                     carousel,

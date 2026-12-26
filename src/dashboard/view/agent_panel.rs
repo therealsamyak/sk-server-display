@@ -1,4 +1,4 @@
-//! A user-opened, local-only view. Closing it cancels the polling task.
+//! On-demand usage from local sessions or a configured proxy.
 use std::time::Duration;
 
 use gpui::{
@@ -8,7 +8,7 @@ use gpui::{
 use super::{StatusView, ToggleAgentUsage};
 use crate::{
     fonts::{STATUS_MONO_FONT_FAMILY, STATUS_SANS_FONT_FAMILY},
-    metrics::agent_usage::{UsageReader, UsageSummary},
+    metrics::agent_usage::{UsageProxy, UsageReader, UsageReport},
 };
 
 const CYAN: u32 = 0x75e2d1;
@@ -17,9 +17,25 @@ const MUTED: u32 = 0xa4b6ca;
 const LINE: u32 = 0x2e3c50;
 
 pub(super) struct AgentPanel {
-    summary: Option<UsageSummary>,
+    report: Option<Result<UsageReport, &'static str>>,
+    source: UsageSource,
     compact: bool,
     _poll: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageSource {
+    Local,
+    Proxy,
+}
+
+impl UsageSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local sessions",
+            Self::Proxy => "Proxy usage",
+        }
+    }
 }
 
 impl StatusView {
@@ -55,38 +71,60 @@ impl StatusView {
             return;
         }
         if self.agents.take().is_none() {
-            let poll = cx.spawn(async |view, cx| {
-                let mut reader = UsageReader::default();
-                loop {
-                    let (next, summary) = cx
-                        .background_spawn(async move {
-                            let summary = reader.read();
-                            (reader, summary)
-                        })
-                        .await;
-                    reader = next;
-                    if view
-                        .update(cx, |view, cx| {
-                            if let Some(panel) = &mut view.agents {
-                                panel.summary = Some(summary);
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_secs(60))
-                        .await;
-                }
-            });
-            self.agents = Some(AgentPanel {
-                summary: None,
-                compact: false,
-                _poll: poll,
-            });
+            self.show_usage(UsageSource::Local, cx);
         }
+        cx.notify();
+    }
+
+    fn show_usage(&mut self, source: UsageSource, cx: &mut Context<Self>) {
+        let proxy = match source {
+            UsageSource::Local => None,
+            UsageSource::Proxy => {
+                let Some(config) = self.settings.usage_proxy.clone() else {
+                    return;
+                };
+                Some(UsageProxy::new(config))
+            }
+        };
+        let poll = cx.spawn(async move |view, cx| {
+            let mut reader = UsageReader::default();
+            let mut proxy = proxy;
+            loop {
+                let (next_reader, next_proxy, report) = cx
+                    .background_spawn(async move {
+                        let report = match &proxy {
+                            Some(proxy) => proxy.read(),
+                            None => Ok(reader.read().into()),
+                        };
+                        (reader, proxy, report)
+                    })
+                    .await;
+                reader = next_reader;
+                proxy = next_proxy;
+                if view
+                    .update(cx, |view, cx| {
+                        if let Some(panel) = &mut view.agents
+                            && panel.source == source
+                        {
+                            panel.report = Some(report);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+            }
+        });
+        self.agents = Some(AgentPanel {
+            report: None,
+            source,
+            compact: false,
+            _poll: poll,
+        });
         cx.notify();
     }
 }
@@ -159,7 +197,7 @@ fn chart(days: &[u64; 7], compact: bool, start: time::Date) -> Div {
 }
 
 impl AgentPanel {
-    pub(super) fn render(&self, cx: &Context<StatusView>) -> Div {
+    pub(super) fn render(&self, proxy_configured: bool, cx: &Context<StatusView>) -> Div {
         let compact = self.compact;
         let button = |id: &'static str, text: &'static str| {
             div()
@@ -215,8 +253,32 @@ impl AgentPanel {
             .border_1()
             .border_color(rgb(LINE))
             .p(px(if compact { 16. } else { 26. }))
-            .child(header);
-        if let Some(data) = &self.summary {
+            .child(header)
+            .when(proxy_configured, |panel| {
+                if compact {
+                    return panel.child(label(self.source.label()));
+                }
+                panel.child(
+                    div().flex().gap_2().children(
+                        [
+                            (UsageSource::Local, "usage-local"),
+                            (UsageSource::Proxy, "usage-proxy"),
+                        ]
+                        .map(|(source, id)| {
+                            let selected = self.source == source;
+                            button(id, source.label())
+                                .when(selected, |style| style.bg(rgb(0x334c66)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if !selected {
+                                        view.show_usage(source, cx);
+                                    }
+                                }))
+                        }),
+                    ),
+                )
+            });
+        if let Some(Ok(report)) = &self.report {
+            let data = &report.summary;
             let size = if compact { 22. } else { 36. };
             panel = panel
                 .child(
@@ -233,49 +295,56 @@ impl AgentPanel {
                         ),
                 )
                 .child(chart(&data.days, compact, data.start))
-                .child(
-                    div()
-                        .flex()
-                        .h(px(6.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(rgb(LINE))
-                        .children([(data.codex, CYAN), (data.claude, VIOLET)].map(
-                            |(count, color)| {
-                                div()
-                                    .h_full()
-                                    .bg(rgb(color))
-                                    .w(relative(count as f32 / data.today.max(1) as f32))
-                            },
-                        )),
-                )
-                .child(
-                    row()
+                .when(report.has_provider_totals, |panel| {
+                    panel
                         .child(
                             div()
-                                .text_color(rgb(CYAN))
-                                .child(format!("Codex  {}", tokens(data.codex))),
+                                .flex()
+                                .h(px(6.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgb(LINE))
+                                .children([(data.codex, CYAN), (data.claude, VIOLET)].map(
+                                    |(count, color)| {
+                                        div()
+                                            .h_full()
+                                            .bg(rgb(color))
+                                            .w(relative(count as f32 / data.today.max(1) as f32))
+                                    },
+                                )),
                         )
                         .child(
-                            div()
-                                .text_color(rgb(VIOLET))
-                                .child(format!("Claude  {}", tokens(data.claude))),
-                        ),
-                );
+                            row()
+                                .child(
+                                    div()
+                                        .text_color(rgb(CYAN))
+                                        .child(format!("Codex  {}", tokens(data.codex))),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(VIOLET))
+                                        .child(format!("Claude  {}", tokens(data.claude))),
+                                ),
+                        )
+                });
             if data.incomplete {
                 panel = panel.child(label("Partial data · Some usage records could not be read"));
             } else if data.week == 0 {
-                panel = panel.child(label("No local usage found in the last seven days"));
+                panel = panel.child(label("No usage found in the last seven days"));
             }
             if !compact {
                 panel = panel.child(
                     row()
-                        .child(label(format!("Cached today  {}", tokens(data.cached))))
-                        .child(label("Local sessions  ·  Updates every minute")),
+                        .when(report.has_cached_total, |footer| {
+                            footer.child(label(format!("Cached today  {}", tokens(data.cached))))
+                        })
+                        .child(label("Updates every minute")),
                 );
             }
+        } else if let Some(Err(message)) = &self.report {
+            panel = panel.child(label(*message));
         } else {
-            panel = panel.child(label("Reading local usage…"));
+            panel = panel.child(label("Reading usage…"));
         }
         div()
             .absolute()

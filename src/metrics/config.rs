@@ -42,6 +42,7 @@ pub struct StatusConfig {
     pub preset_wallpapers: Option<PathBuf>,
     /// Connect directly to metrics URLs with no proxy or redirects.
     pub direct_metrics_http: bool,
+    pub(crate) usage_proxy: Option<super::agent_usage::UsageProxyConfig>,
     /// Host cards, in column order. Empty: one card for this machine.
     #[serde(rename = "host")]
     pub hosts: Vec<HostConfig>,

@@ -28,7 +28,9 @@ Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F
 
 Select **Usage** or press **U** on desktop to see today's Codex and Claude Code tokens, cached reads and seven daily totals. **Pin** or **P** keeps a compact chart on the dashboard for this session. **Esc** or **Close** stops polling.
 
-While open, the panel reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. The panel keeps aggregate usage in memory and sends nothing over the network. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
+While open, the panel reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. The local view keeps aggregate usage in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
+
+With a [usage proxy configured](docs/configuration.md#usage_proxy), the Usage panel can show the proxy’s aggregate totals. Switch between the two sources in the panel. Each source has its own chart.
 
 For older Codex forks, the panel compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
 

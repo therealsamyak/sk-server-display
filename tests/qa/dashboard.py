@@ -286,7 +286,7 @@ def main() -> None:
         session = start_nested_session(f"status-qa-{os.getpid()}", WIDTH, HEIGHT)
         try:
             check_agent_usage(binary, session, helper, scratch / "agents", frames)
-            print("PASS: Open and pin local coding agent totals.")
+            print("PASS: Pin local usage and switch between local and proxy totals.")
             check_gallery_search(binary, session, helper, scratch / "gallery", frames)
             print("PASS: Filter the gallery, show no matches and clear the search.")
             home = scratch / "config"

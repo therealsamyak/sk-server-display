@@ -30,6 +30,20 @@ direct_metrics_http = true
 
 For a LAN-only display, start with the [LAN example](../config.lan.example.toml) and use addresses reachable from the display. The clock, local metrics, and local wallpapers work offline.
 
+## `usage_proxy`
+
+An optional read-only usage summary for the **Usage** panel. The panel opens on **Local sessions**. Select **Proxy usage** to fetch the server's aggregate totals, or **Local sessions** to switch back. Only the selected source is polled.
+
+```toml
+[usage_proxy]
+url = "https://usage.example.org/summary"
+token_env = "STATUS_DISPLAY_USAGE_TOKEN"
+```
+
+The app requests the exact URL with GET over HTTPS. Loopback addresses also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+
+The summary endpoint returns a JSON object with `start_date` (YYYY-MM-DD) and `days` (seven daily token totals, oldest first, including today). Optional fields are `providers_today` with `codex` and `claude` totals, `cached_today` and `incomplete`. The dates follow the proxy's reporting calendar. Daily counts include cached tokens when the proxy reports them in its total.
+
 ## Host cards
 
 Add one `[[host]]` block per card. Cards appear in file order. Without any host blocks, the app shows one local card named **This machine**.
