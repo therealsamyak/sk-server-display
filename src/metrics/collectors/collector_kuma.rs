@@ -21,33 +21,33 @@ pub struct KumaCollector {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct KumaStatusPage {
+struct KumaStatusPage {
     #[serde(rename = "publicGroupList")]
-    pub groups: Vec<KumaGroup>,
+    groups: Vec<KumaGroup>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct KumaGroup {
+struct KumaGroup {
     #[serde(rename = "monitorList")]
-    pub monitors: Vec<KumaMonitor>,
+    monitors: Vec<KumaMonitor>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct KumaMonitor {
-    pub id: u64,
-    pub name: String,
+struct KumaMonitor {
+    id: u64,
+    name: String,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct KumaHeartbeats {
+struct KumaHeartbeats {
     #[serde(rename = "heartbeatList")]
-    pub heartbeats: HashMap<String, Vec<KumaHeartbeat>>,
+    heartbeats: HashMap<String, Vec<KumaHeartbeat>>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct KumaHeartbeat {
-    pub status: u8,
-    pub time: String,
+struct KumaHeartbeat {
+    status: u8,
+    time: String,
 }
 
 impl KumaHeartbeat {
@@ -79,18 +79,15 @@ impl KumaCollector {
     pub fn fetch_kuma_services(&self) -> anyhow::Result<Vec<ServiceHealth>> {
         let page: KumaStatusPage = self.get("/api/status-page/")?;
         let heartbeats: KumaHeartbeats = self.get("/api/status-page/heartbeat/")?;
-        Ok(merge_kuma_services(&page, &heartbeats))
+        Ok(merge_kuma_services(page, &heartbeats))
     }
 }
 
 /// Joins status page monitors with their heartbeat history.
-pub(crate) fn merge_kuma_services(
-    page: &KumaStatusPage,
-    heartbeats: &KumaHeartbeats,
-) -> Vec<ServiceHealth> {
+fn merge_kuma_services(page: KumaStatusPage, heartbeats: &KumaHeartbeats) -> Vec<ServiceHealth> {
     page.groups
-        .iter()
-        .flat_map(|group| &group.monitors)
+        .into_iter()
+        .flat_map(|group| group.monitors)
         .map(|monitor| {
             let history: Vec<_> = heartbeats
                 .heartbeats
@@ -100,7 +97,7 @@ pub(crate) fn merge_kuma_services(
                 .map(KumaHeartbeat::to_service_heartbeat)
                 .collect();
             ServiceHealth {
-                name: monitor.name.clone(),
+                name: monitor.name,
                 heartbeats: history,
             }
         })
@@ -108,7 +105,7 @@ pub(crate) fn merge_kuma_services(
 }
 
 /// Parses a Kuma heartbeat time, such as `2026-11-23 19:36:12.660`, in UTC.
-pub(crate) fn parse_kuma_time(text: &str) -> Option<OffsetDateTime> {
+fn parse_kuma_time(text: &str) -> Option<OffsetDateTime> {
     let format = format_description!(
         "[year]-[month]-[day] [hour]:[minute]:[second][optional [.[subsecond]]]"
     );
@@ -138,7 +135,7 @@ mod tests {
             }, "uptimeList": {"7_24": 1, "9_24": 0.875}}"#,
         )
         .unwrap();
-        let services = merge_kuma_services(&page, &heartbeats);
+        let services = merge_kuma_services(page, &heartbeats);
         assert_eq!(services.len(), 3);
         assert_eq!(services[0].state(), ServiceState::Up);
         assert_eq!(services[0].heartbeats.len(), 2);

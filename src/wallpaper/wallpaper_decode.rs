@@ -27,13 +27,21 @@ pub(crate) fn wallpaper_decode_target(logical_size: Size<Pixels>, scale: f32) ->
     )
 }
 
+/// Decode on a background thread. The limit applies before cropping and scaling.
+pub(crate) fn load_status_wallpaper(
+    path: &Path,
+    target: Size<u32>,
+) -> anyhow::Result<Arc<RenderImage>> {
+    load_wallpaper_within(path, target, 384 * 1024 * 1024)
+}
+
 /// Decodes the image, crops its centre to the aspect ratio of `target`, and
 /// scales it down to the target with each side raised to at least 64 px.
 /// `ObjectFit::Cover` shows only that region. The result never exceeds the
 /// adjusted target or the crop.
 /// `max_decode_bytes` limits both the file and the decoded source image. A progressive JPEG can briefly need about as much again for its
 /// coefficients, so pick the budget with that in mind. This call blocks.
-pub fn load_wallpaper_within(
+fn load_wallpaper_within(
     path: &Path,
     target: Size<u32>,
     max_decode_bytes: u64,
@@ -138,7 +146,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tall.png");
         image::RgbImage::new(100, 1200).save(&path).unwrap();
-        let image = load_wallpaper_within(&path, Size::new(64, 128), 1024 * 1024).unwrap();
+        let image = crate::wallpaper::load_status_wallpaper(&path, Size::new(64, 128)).unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (64, 128));
         // 360 KB of pixels exceeds a 256 KB budget.

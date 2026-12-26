@@ -1,5 +1,4 @@
-//! Startup timing: logs how long the status display takes to reach each
-//! startup milestone. The benchmark in `bench/` reads these log lines.
+//! Startup milestones consumed by the display benchmark.
 
 use std::{
     sync::{
@@ -11,12 +10,9 @@ use std::{
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 
-/// One point in the startup of a status display app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum StartupMilestone {
-    /// The view function ran for the first time.
     FirstViewBuilt,
-    /// The window presented its first frame.
     FirstFramePresented,
     /// Every feed has its first poll result, data or error.
     AllFeedsPolled,
@@ -32,8 +28,8 @@ impl StartupMilestone {
     }
 }
 
-static LOGGED: [AtomicBool; StartupMilestone::AllFeedsPolled as usize + 1] =
-    [const { AtomicBool::new(false) }; StartupMilestone::AllFeedsPolled as usize + 1];
+const MILESTONE_COUNT: usize = StartupMilestone::AllFeedsPolled as usize + 1;
+static LOGGED: [AtomicBool; MILESTONE_COUNT] = [const { AtomicBool::new(false) }; MILESTONE_COUNT];
 
 /// Records the start of dashboard initialization, before parsing its arguments.
 pub fn record_process_start() {

@@ -6,9 +6,9 @@ use image::{Frame, RgbImage};
 use super::StatusPresence;
 
 /// Converts a preview frame to a GPUI image. GPUI images are BGRA.
-fn presence_preview_render_image(frame: RgbImage) -> Arc<RenderImage> {
+fn presence_preview_render_image(mut frame: RgbImage) -> Arc<RenderImage> {
     // Mirror the frame, as camera previews usually do.
-    let frame = image::imageops::flip_horizontal(&frame);
+    image::imageops::flip_horizontal_in_place(&mut frame);
     let mut pixels = image::DynamicImage::ImageRgb8(frame).into_rgba8();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);

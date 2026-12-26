@@ -62,25 +62,23 @@ impl DisplayOutputKind {
 
 /// Chooses the highest-ranked physical display, keeping the first tied candidate.
 ///
-/// Order: built-in panel, primary external, other external, indirect wired.
-/// A virtual display is never chosen.
+/// Prefer built-in panels, then external monitors, then indirect wired displays.
+/// Within each kind, prefer the primary display. Virtual displays are excluded.
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn rank_physical_display_candidates<T>(
     candidates: impl Iterator<Item = (DisplayOutputKind, bool, T)>,
 ) -> Option<T> {
     candidates
-        .enumerate()
-        .filter_map(|(index, (kind, is_primary, display))| {
+        .filter_map(|(kind, is_primary, display)| {
             let priority = match kind {
-                DisplayOutputKind::BuiltIn => 30,
-                DisplayOutputKind::External => 20,
-                DisplayOutputKind::IndirectWired => 10,
+                DisplayOutputKind::BuiltIn => 0,
+                DisplayOutputKind::External => 1,
+                DisplayOutputKind::IndirectWired => 2,
                 DisplayOutputKind::Virtual => return None,
             };
-            let key = (priority + u8::from(is_primary), std::cmp::Reverse(index));
-            Some((key, display))
+            Some(((priority, !is_primary), display))
         })
-        .max_by_key(|(key, _)| *key)
+        .min_by_key(|(key, _)| *key)
         .map(|(_, display)| display)
 }
 

@@ -46,7 +46,6 @@ impl HostHistory {
 }
 
 /// Status feed: one collector, its latest reading, and its last poll error.
-/// The UI crates own the poll scheduling.
 #[derive(Debug)]
 pub struct StatusFeed {
     pub spec: StatusFeedSpec,
