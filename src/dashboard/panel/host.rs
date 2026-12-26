@@ -198,7 +198,7 @@ fn presence_note(
             .child(
                 div()
                     .text_color(if dim { theme.muted() } else { theme.warn() })
-                    .child("Glances does not answer."),
+                    .child("Glances metrics unavailable."),
             )
             .child(
                 div()

@@ -261,3 +261,54 @@ fn glances_requests_processes_only_for_btop_hosts() {
     assert!(matches!(second, FeedData::Host(host) if host.processes[0].pid == 42));
     assert_eq!(process_requests.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let fixture = HttpFixture::start({
+        let probes = probes.clone();
+        move |path| {
+            macro_rules! json {
+                ($body:literal) => {
+                    concat!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", $body)
+                };
+            }
+            Some(match path {
+                "/api/4/cpu" => {
+                    probes.fetch_add(1, Ordering::Relaxed);
+                    metrics_reply("/missing")
+                }
+                "/api/5/cpu" => metrics_reply("/api/4/cpu"),
+                "/api/5/mem" => metrics_reply("/api/4/mem"),
+                "/api/5/uptime" => json!(r#"{"seconds":87342}"#),
+                "/api/5/percpu" => json!(r#"{"data":[{"cpu_number":0,"total":42}]}"#),
+                "/api/5/fs" => json!(r#"{"data":[{"size":8192,"used":2048}]}"#),
+                "/api/5/network" => json!(
+                    r#"{"data":[{"interface_name":"eth0","bytes_recv_cumul":42,"bytes_sent_cumul":10,"bytes_recv":12.5,"bytes_sent":2}]}"#
+                ),
+                "/api/5/processlist/top/16" => json!(
+                    r#"[{"pid":42,"name":"example","cpu_percent":4,"memory_info":{"rss":1024}}]"#
+                ),
+                _ => metrics_reply("/missing"),
+            })
+        }
+    });
+    let mut config = fixture_config(&fixture, &fixture);
+    let HostConfig::Glances { show_btop, .. } = &mut config.hosts[1] else {
+        unreachable!()
+    };
+    *show_btop = true;
+    let feeds = build_status_feeds(&config).unwrap();
+    for _ in 0..2 {
+        let FeedData::Host(host) = feeds[1].collector.clone().collect_status_reading().unwrap()
+        else {
+            panic!("missing v5 host")
+        };
+        assert_eq!(host.uptime_seconds, Some(87342));
+        assert_eq!(host.disk_used_bytes, Some(2048));
+        assert_eq!(host.core_percents, [42.0]);
+        assert_eq!(host.network_receive_rate, Some(12.5));
+        assert_eq!(host.processes[0].memory_bytes, 1024);
+    }
+    assert_eq!(probes.load(Ordering::Relaxed), 1);
+}

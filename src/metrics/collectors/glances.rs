@@ -1,4 +1,9 @@
-//! Glances collector: host metrics from the Glances REST API version 4.
+//! Glances collector: host metrics from the Glances REST APIs v4 and v5.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::Context as _;
 use serde::Deserialize;
@@ -16,6 +21,7 @@ use super::request_metrics;
 pub struct GlancesCollector {
     pub base_url: String,
     pub agent: ureq::Agent,
+    pub use_v5: Arc<AtomicBool>,
     /// Whether the host offers the btop view and needs process readings.
     pub show_btop: bool,
     /// Tailscale presence for the card when Glances does not answer.
@@ -81,16 +87,68 @@ pub(crate) struct GlancesFilesystem {
     pub used: u64,
 }
 
-impl GlancesCollector {
+#[derive(Deserialize)]
+struct Rows<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Uptime {
+    seconds: u64,
+}
+
+#[derive(Deserialize)]
+struct NetworkV5 {
+    interface_name: String,
+    bytes_recv_cumul: u64,
+    bytes_sent_cumul: u64,
+    bytes_recv: Option<f64>,
+    bytes_sent: Option<f64>,
+}
+
+struct Api<'a> {
+    collector: &'a GlancesCollector,
+    v5: bool,
+}
+
+impl Api<'_> {
+    fn rows<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> Vec<T> {
+        if self.v5 {
+            self.get::<Rows<T>>(plugin)
+                .map(|rows| rows.data)
+                .unwrap_or_default()
+        } else {
+            self.get(plugin).unwrap_or_default()
+        }
+    }
+
+    fn interfaces(&self) -> Vec<GlancesInterface> {
+        if !self.v5 {
+            return self.rows("network");
+        }
+        self.rows::<NetworkV5>("network")
+            .into_iter()
+            .map(|row| GlancesInterface {
+                interface_name: row.interface_name,
+                bytes_all_gauge: row.bytes_recv_cumul.saturating_add(row.bytes_sent_cumul),
+                bytes_recv_rate_per_sec: row.bytes_recv,
+                bytes_sent_rate_per_sec: row.bytes_sent,
+            })
+            .collect()
+    }
+
     fn get<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> anyhow::Result<T> {
-        let url = format!("{}/api/4/{plugin}", self.base_url);
-        request_metrics(&self.agent, &url)
+        let version = if self.v5 { 5 } else { 4 };
+        let url = format!("{}/api/{version}/{plugin}", self.collector.base_url);
+        request_metrics(&self.collector.agent, &url)
             .with_context(|| format!("Glances request failed: {plugin}"))?
             .body_mut()
             .read_json()
             .with_context(|| format!("Glances response is not valid: {plugin}"))
     }
+}
 
+impl GlancesCollector {
     /// Reads host metrics. When Glances does not answer and Tailscale knows
     /// the host, reads its presence instead: a laptop that sleeps, or a host
     /// without Glances yet, is a normal state and not a failed feed. This
@@ -114,20 +172,45 @@ impl GlancesCollector {
     }
 
     fn fetch_glances_metrics(&self) -> anyhow::Result<HostMetrics> {
-        let cpu: GlancesCpu = self.get("cpu")?;
-        let memory: GlancesMemory = self.get("mem")?;
-        let load: Option<GlancesLoad> = self.get("load").ok();
-        let sensors: Vec<GlancesSensor> = self.get("sensors").unwrap_or_default();
-        let filesystems: Vec<GlancesFilesystem> = self.get("fs").unwrap_or_default();
-        let uptime: String = self.get("uptime").unwrap_or_default();
-        let mut cores: Vec<GlancesCoreCpu> = self.get("percpu").unwrap_or_default();
+        // Remember the working version across poll-worker clones. Only a missing
+        // CPU endpoint signals a version change, not auth or transport failures.
+        let mut api = Api {
+            collector: self,
+            v5: self.use_v5.load(Ordering::Relaxed),
+        };
+        let cpu: GlancesCpu = match api.get("cpu") {
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::StatusCode(404))
+                ) =>
+            {
+                api.v5 = !api.v5;
+                let cpu = api.get("cpu")?;
+                self.use_v5.store(api.v5, Ordering::Relaxed);
+                cpu
+            }
+            result => result?,
+        };
+        let memory: GlancesMemory = api.get("mem")?;
+        let load: Option<GlancesLoad> = api.get("load").ok();
+        let sensors = api.rows("sensors");
+        let filesystems = api.rows("fs");
+        let uptime_seconds = if api.v5 {
+            api.get::<Uptime>("uptime").ok().map(|u| u.seconds)
+        } else {
+            api.get::<String>("uptime")
+                .ok()
+                .and_then(|text| parse_glances_uptime(&text))
+        };
+        let mut cores = api.rows::<GlancesCoreCpu>("percpu");
         cores.sort_by_key(|core| core.cpu_number);
-        let interfaces: Vec<GlancesInterface> = self.get("network").unwrap_or_default();
+        let interfaces = api.interfaces();
         let interface = main_network_interface(&interfaces);
         // Glances caps this sample using its own process sort order. The
         // CPU sort below only ranks those returned rows.
         let mut processes: Vec<HostProcess> = if self.show_btop {
-            self.get::<Vec<GlancesProcess>>(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
+            api.get::<Vec<GlancesProcess>>(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
                 .unwrap_or_default()
                 .into_iter()
                 .map(|process| HostProcess {
@@ -157,7 +240,7 @@ impl GlancesCollector {
             disk_total_bytes: disk.map(|fs| fs.size),
             temperature_celsius: cpu_temperature(&sensors),
             load_1m: load.map(|load| load.min1),
-            uptime_seconds: parse_glances_uptime(&uptime),
+            uptime_seconds,
             network_receive_rate: interface.and_then(|i| i.bytes_recv_rate_per_sec),
             network_send_rate: interface.and_then(|i| i.bytes_sent_rate_per_sec),
             processes,
@@ -212,6 +295,7 @@ mod tests {
         };
         let collector = |presence| GlancesCollector {
             show_btop: false,
+            use_v5: Default::default(),
             // Port 9 on the loopback address refuses the connection.
             base_url: "http://127.0.0.1:9".into(),
             agent: ureq::Agent::new_with_defaults(),
