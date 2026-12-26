@@ -37,7 +37,7 @@ pub struct StatusBoard {
 
 impl StatusBoard {
     /// Creates the status board entity and starts the poll loop.
-    pub fn new_status_board(specs: Vec<StatusFeedSpec>, cx: &mut App) -> Entity<Self> {
+    pub fn start(specs: Vec<StatusFeedSpec>, cx: &mut App) -> Entity<Self> {
         let board = cx.new(|cx: &mut Context<Self>| {
             let started_at = Instant::now();
             let wake_subscription = cx.on_system_wake({
@@ -55,7 +55,7 @@ impl StatusBoard {
                         task: None,
                     })
                     .collect(),
-                feeds: specs.into_iter().map(StatusFeed::new_status_feed).collect(),
+                feeds: specs.into_iter().map(StatusFeed::new).collect(),
                 started_at,
                 poll_timer: None,
                 _wake_subscription: wake_subscription,

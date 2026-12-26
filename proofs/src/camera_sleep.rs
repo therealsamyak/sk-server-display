@@ -58,7 +58,7 @@ mod proofs {
         fn new() -> Self {
             Self {
                 sleep: DisplaySleep::default(),
-                tracker: Some(PresenceTracker::new_presence_tracker(TIMEOUT, Millis(0))),
+                tracker: Some(PresenceTracker::new(TIMEOUT, Millis(0))),
                 now: Millis(0),
                 running: None,
                 dark: false,
@@ -274,7 +274,7 @@ mod tracker_proofs {
     fn absence_timer_sleeps_after_the_timeout_and_wakes_for_a_person() {
         // Times in steps of 100 ms keep the search small without losing orderings.
         let timeout = Duration::from_millis(u64::from(kani::any::<u8>()) * 100);
-        let mut tracker = PresenceTracker::new_presence_tracker(timeout, Millis(0));
+        let mut tracker = PresenceTracker::new(timeout, Millis(0));
         let mut now = 0u64;
         let mut last_reset = 0u64;
         let mut asleep = false;

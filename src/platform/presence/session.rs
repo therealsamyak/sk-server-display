@@ -136,10 +136,7 @@ impl StatusPresence {
             PresenceSignal::CameraReady { name } => {
                 self.phase = PresencePhase::Watching;
                 log::info!("camera sleep is watching {name}");
-                self.tracker = Some(PresenceTracker::new_presence_tracker(
-                    self.settings.absence_timeout(),
-                    now,
-                ));
+                self.tracker = Some(PresenceTracker::new(self.settings.absence_timeout(), now));
                 self.last_frame_at = Some(now);
                 self.set_power_hold(PresenceHold::Awake, cx);
                 true

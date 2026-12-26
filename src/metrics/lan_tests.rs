@@ -137,7 +137,7 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     let mut feeds = build_status_feeds(&config).unwrap().into_iter();
     let [local, server, workstation, remote, services, disks, tailnet] =
         std::array::from_fn(|_| {
-            let mut feed = StatusFeed::new_status_feed(feeds.next().unwrap());
+            let mut feed = StatusFeed::new(feeds.next().unwrap());
             feed.record_feed_poll(feed.spec.collector.collect_status_reading());
             feed
         });
@@ -203,7 +203,7 @@ fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
         }
     });
     let mut feeds = build_status_feeds(&fixture_config(&server, &workstation)).unwrap();
-    let mut glances = StatusFeed::new_status_feed(feeds.remove(2));
+    let mut glances = StatusFeed::new(feeds.remove(2));
 
     glances.record_feed_poll(glances.spec.collector.collect_status_reading());
     assert!(glances.last_poll_error().is_some());

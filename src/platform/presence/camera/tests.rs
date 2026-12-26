@@ -39,7 +39,7 @@ fn fixture_frames_report_presence_until_the_camera_disconnects() {
         Ok(empty.clone()),
         Ok(person),
     ]));
-    let detector = PersonDetector::new_person_detector().unwrap();
+    let detector = PersonDetector::new().unwrap();
     let preview = PresencePreview::default();
     preview.set_preview_wanted(true);
     let (_stop_sender, stop) = mpsc::channel();
@@ -84,7 +84,7 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
         Ok(RgbImage::new(64, 48)),
         Ok(RgbImage::new(64, 48)),
     ]));
-    let detector = PersonDetector::new_person_detector().unwrap();
+    let detector = PersonDetector::new().unwrap();
     let preview = PresencePreview::default();
     let (stop_sender, stop) = mpsc::channel::<()>();
     drop(stop_sender);
@@ -114,7 +114,7 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
 #[test]
 fn closed_controller_ends_the_loop() {
     let mut camera = FixtureCamera(VecDeque::from([Ok(RgbImage::new(64, 48))]));
-    let detector = PersonDetector::new_person_detector().unwrap();
+    let detector = PersonDetector::new().unwrap();
     let (_stop_sender, stop) = mpsc::channel();
     let mut sent = 0;
     let preview = PresencePreview::default();

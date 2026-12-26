@@ -214,8 +214,7 @@ pub(super) fn run_presence_camera(
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
         // Load the detector first, so a detector failure never turns on the camera.
-        let detector =
-            PersonDetector::new_person_detector().map_err(PresenceFailure::DetectorError)?;
+        let detector = PersonDetector::new().map_err(PresenceFailure::DetectorError)?;
         // Detection can stop while the model loads. Do not open the camera then.
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);

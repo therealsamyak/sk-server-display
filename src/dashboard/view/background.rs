@@ -388,9 +388,7 @@ impl StatusView {
         let presets = carousel.presets.clone();
         let state = carousel.state.clone();
         let presence = self.settings.presence.clone();
-        let picker = cx.new(|cx| {
-            StatusPicker::new_status_picker(active, presets, state, presence, window, cx)
-        });
+        let picker = cx.new(|cx| StatusPicker::new(active, presets, state, presence, window, cx));
         let subscription = cx.subscribe_in(&picker, window, Self::handle_picker_event);
         self.picker = Some(PickerSession {
             view: picker,

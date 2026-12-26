@@ -87,8 +87,7 @@ fn imported_layout_stays_with_its_id_after_edit_and_restart() {
     use crate::wallpaper::style::StyleArrangement;
 
     let (directory, state) = temporary_playlist_state();
-    let mut carousel =
-        StatusCarousel::new_status_carousel(StatusPlayback::default(), Some(state.clone()), None);
+    let mut carousel = StatusCarousel::new(StatusPlayback::default(), Some(state.clone()), None);
     let id = NonZeroU32::MIN;
     let imported = WallpaperId::Imported(id);
     let path = directory.path().join("photo.jpg");
@@ -110,7 +109,7 @@ fn imported_layout_stays_with_its_id_after_edit_and_restart() {
     wallpaper.appearance = PanelAppearance::Opaque;
     carousel.apply_imported_wallpaper(wallpaper).unwrap();
     let persisted = StatusPlayback::load_status_playback(Some(&state)).unwrap();
-    let restarted = StatusCarousel::new_status_carousel(persisted, Some(state), None);
+    let restarted = StatusCarousel::new(persisted, Some(state), None);
 
     assert_eq!(restarted.state.imports.len(), 1);
     assert_eq!(restarted.state.settings.favorites.styles, [imported]);
@@ -130,8 +129,7 @@ fn failed_import_yields_solid_background_and_preserves_saved_selection() {
     let (directory, state) = temporary_playlist_state();
     let id = NonZeroU32::MIN;
     let imported = WallpaperId::Imported(id);
-    let mut carousel =
-        StatusCarousel::new_status_carousel(StatusPlayback::default(), Some(state), None);
+    let mut carousel = StatusCarousel::new(StatusPlayback::default(), Some(state), None);
     carousel
         .apply_imported_wallpaper(ImportedWallpaper {
             id,

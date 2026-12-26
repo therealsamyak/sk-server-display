@@ -25,7 +25,7 @@ pub(super) struct PickerInput {
 }
 
 impl PickerInput {
-    pub(super) fn new_picker_input(
+    pub(super) fn new(
         label: &'static str,
         placeholder: &'static str,
         numeric: bool,

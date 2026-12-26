@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn btop_light_presets_keep_text_and_plot_marks_readable() {
-        let carousel = StatusCarousel::new_status_carousel(StatusPlayback::default(), None, None);
+        let carousel = StatusCarousel::new(StatusPlayback::default(), None, None);
         for name in ["focalors-blossom", "yolanda-nahida"] {
             let id: WallpaperId = serde_json::from_value(name.into()).unwrap();
             let style = carousel.wallpaper_style(id);

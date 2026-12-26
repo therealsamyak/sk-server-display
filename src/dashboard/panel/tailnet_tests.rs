@@ -58,7 +58,7 @@ fn fixture_feeds(local_card: bool, named_device: &str) -> Vec<StatusFeed> {
     let mut feeds = build_status_feeds(&config)
         .unwrap()
         .into_iter()
-        .map(StatusFeed::new_status_feed)
+        .map(StatusFeed::new)
         .collect::<Vec<_>>();
     feeds
         .last_mut()

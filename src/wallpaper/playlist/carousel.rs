@@ -31,7 +31,7 @@ pub struct StatusCarousel {
 
 impl StatusCarousel {
     /// Open the saved slideshow at its first available wallpaper.
-    pub fn new_status_carousel(
+    pub fn new(
         state: StatusPlayback,
         state_path: Option<PathBuf>,
         presets: Option<HashMap<StatusStyleName, PathBuf>>,
