@@ -637,3 +637,34 @@ fn unchanged_transcript_prunes_events_as_the_window_advances() {
     assert!(reader.files[&key].events.is_empty());
     assert_eq!(reader.files[&key].parser.snapshots.len(), 1);
 }
+
+#[test]
+fn fork_skips_parent_snapshot_covered_by_request_before_final_newline() {
+    let today = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let parent = transcript(
+        root,
+        "sessions/parent.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"parent"}}),
+            json!({"type":"token_usage_record","timestamp":at(today, 0),
+                "payload":{"thread_id":"parent","response_id":"request",
+                    "usage":{"input_tokens":100,"output_tokens":15}}}),
+        ],
+    );
+    append(&parent, &codex(today, 1, 1).to_string());
+    transcript(
+        root,
+        "sessions/child.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(today, 2),"payload":{"id":"child","forked_from_id":"parent"}}),
+            codex(today, 3, 1),
+            codex(today, 4, 2),
+        ],
+    );
+    let mut reader = UsageReader::default();
+    assert_eq!(read_codex(&mut reader, root, today).days[6], 230);
+    append(&parent, "\n");
+    assert_eq!(read_codex(&mut reader, root, today).days[6], 230);
+}

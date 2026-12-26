@@ -431,6 +431,8 @@ struct Transcript {
     parser: Parser,
     events: Vec<Event>,
     tail: Option<Event>,
+    // A request can cover the tokens while its snapshot still identifies fork history.
+    tail_snapshot: Option<(OffsetDateTime, u64)>,
     /// A committed line could not be read.
     incomplete: bool,
     /// The finalized file ends in a cut-off record. A later complete copy clears it.
@@ -440,10 +442,8 @@ struct Transcript {
 impl Transcript {
     fn history(&self) -> History<'_> {
         let mut history = Cow::Borrowed(&self.parser.snapshots[..]);
-        if let Some(Key::CodexSnapshot(_, time, _, fingerprint)) =
-            self.tail.and_then(|event| event.key)
-        {
-            history.to_mut().push((time, fingerprint));
+        if let Some(snapshot) = self.tail_snapshot {
+            history.to_mut().push(snapshot);
         }
         history
     }
@@ -469,6 +469,7 @@ impl Transcript {
         let mut reader = BufReader::new(&mut file);
         let mut line = Vec::new();
         self.tail = None;
+        self.tail_snapshot = None;
         self.truncated_tail = false;
         loop {
             if self.discarding_oversized_line {
@@ -508,7 +509,12 @@ impl Transcript {
                 self.discarding_oversized_line = true;
             } else {
                 // Count a valid final JSON record; keep its state provisional until the newline arrives.
-                let tail = self.parser.clone().parse(provider, &line);
+                let mut provisional = self.parser.clone();
+                let tail = provisional.parse(provider, &line);
+                self.tail_snapshot = provisional
+                    .snapshots
+                    .get(self.parser.snapshots.len())
+                    .copied();
                 // A finalized archive gets no more writes, so a tail that is not
                 // complete JSON means truncation, even before any usage marker.
                 self.truncated_tail = finalized
