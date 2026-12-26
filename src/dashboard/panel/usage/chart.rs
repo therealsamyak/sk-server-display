@@ -39,7 +39,7 @@ fn axis_ticks(peak: u64) -> Vec<f64> {
     if peak == 0 {
         return vec![0.];
     }
-    let raw = peak as f64 / TICK_COUNT;
+    let raw = (peak as f64 / TICK_COUNT).max(1.);
     let magnitude = 10f64.powf(raw.log10().floor());
     let step = [1., 2., 5., 10.]
         .into_iter()
@@ -326,6 +326,8 @@ mod tests {
     #[test]
     fn axis_uses_round_steps_that_cover_the_peak() {
         assert_eq!(axis_ticks(0), [0.]);
+        assert_eq!(axis_ticks(1), [0., 1.]);
+        assert_eq!(axis_ticks(2), [0., 1., 2.]);
         assert_eq!(axis_ticks(4), [0., 1., 2., 3., 4.]);
         assert_eq!(
             axis_ticks(1_820_000),
