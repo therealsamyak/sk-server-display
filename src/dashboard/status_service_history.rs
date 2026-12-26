@@ -37,7 +37,7 @@ pub(super) fn service_history_strip(
     heartbeat_strip(s, theme, states, dim)
 }
 
-/// A compact strip that combines all monitor results by minute.
+/// A compact strip that shows the worst known monitor result of each minute.
 pub(super) fn service_summary_strip(
     s: Scale,
     theme: StatusTheme,
@@ -80,7 +80,9 @@ fn summary_history(services: &[ServiceHealth]) -> [ServiceState; HISTORY_SLOTS] 
         return [ServiceState::Unknown; HISTORY_SLOTS];
     };
 
-    let mut summary = [ServiceState::Up; HISTORY_SLOTS];
+    // A minute stays unknown only when no monitor has a result for it, so one
+    // paused or new monitor does not hide the others.
+    let mut summary = [ServiceState::Unknown; HISTORY_SLOTS];
     for service in services {
         let mut minutes = [None; HISTORY_SLOTS];
         // Carry a result only until the next expected check. Never fill
@@ -131,8 +133,8 @@ fn worst_state(left: ServiceState, right: ServiceState) -> ServiceState {
         ServiceState::Down => 4,
         ServiceState::Pending => 3,
         ServiceState::Maintenance => 2,
-        ServiceState::Unknown => 1,
-        ServiceState::Up => 0,
+        ServiceState::Up => 1,
+        ServiceState::Unknown => 0,
     })
 }
 
@@ -177,7 +179,11 @@ mod tests {
         );
         let partial =
             summary_history(&[service(&[(60_000, Up), (0, Up)]), service(&[(20_000, Up)])]);
-        assert_eq!(partial[HISTORY_SLOTS - 2..], [Unknown, Up]);
+        assert_eq!(partial[HISTORY_SLOTS - 3..], [Unknown, Up, Up]);
+
+        let paused = service(&[(518_460_000, Up), (518_400_000, Up)]);
+        let with_paused = summary_history(&[service(&[(60_000, Down), (0, Up)]), paused]);
+        assert_eq!(with_paused[HISTORY_SLOTS - 3..], [Unknown, Down, Up]);
 
         let fractional =
             summary_history(&[service(&[(120_700, Up), (60_200, Up)]), service(&[(0, Up)])]);
