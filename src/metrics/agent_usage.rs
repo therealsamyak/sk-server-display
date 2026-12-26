@@ -1,20 +1,24 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::fmt;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
 mod proxy;
-pub(crate) use proxy::{UsageProxy, UsageProxyConfig, UsageReport};
+use proxy::UsageProxy;
+pub(crate) use proxy::UsageProxyConfig;
 
 mod records;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use records::Tokens;
 use records::{Event, Key, Parser, Provider};
 
 type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
@@ -22,25 +26,104 @@ type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const GUARD_BYTES: usize = 256;
 
+/// Token totals for seven days, oldest first and ending today.
+pub(crate) type DailyTokens = [u64; 7];
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsageSummary {
-    pub today: u64,
-    pub week: u64,
     pub start: Date,
-    pub days: [u64; 7],
-    pub codex: u64,
-    pub claude: u64,
-    pub cached: u64,
+    /// All providers. A proxy can count more than `codex` and `claude` together.
+    pub days: DailyTokens,
+    pub codex: DailyTokens,
+    pub claude: DailyTokens,
+    /// The week by token type, when the source reports it.
+    pub tokens: Option<Tokens>,
     pub incomplete: bool,
 }
 
+/// Where a usage total comes from. The same request can appear in both, so the
+/// two are never added together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageSource {
+    Local,
+    Proxy,
+}
+
+/// One poll of the local sessions and of the usage proxy, if configured.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct UsageReading {
+    pub local: UsageSummary,
+    pub proxy: Option<Result<UsageSummary, &'static str>>,
+}
+
+impl UsageReading {
+    /// The source to show: the user's choice, or the proxy while it answers.
+    pub fn shown_source(&self, chosen: Option<UsageSource>) -> UsageSource {
+        match (chosen, &self.proxy) {
+            (_, None) | (None, Some(Err(_))) => UsageSource::Local,
+            (Some(source), Some(_)) => source,
+            (None, Some(Ok(_))) => UsageSource::Proxy,
+        }
+    }
+
+    pub fn summary(&self, source: UsageSource) -> Result<&UsageSummary, &'static str> {
+        match (source, &self.proxy) {
+            (UsageSource::Proxy, Some(proxy)) => proxy.as_ref().map_err(|error| *error),
+            _ => Ok(&self.local),
+        }
+    }
+
+    /// Whether the collapsed card has anything to show.
+    pub fn is_empty(&self) -> bool {
+        self.proxy.is_none() && week_total(&self.local.days) == 0 && !self.local.incomplete
+    }
+}
+
+/// Usage collector. Its clones share one reader, so each poll reads only the
+/// new part of the session logs.
+#[derive(Clone)]
+pub(crate) struct UsageCollector {
+    reader: Arc<Mutex<UsageReader>>,
+    proxy: Option<Arc<UsageProxy>>,
+}
+
+impl fmt::Debug for UsageCollector {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UsageCollector")
+            .field("proxy", &self.proxy.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl UsageCollector {
+    pub fn new(proxy: Option<UsageProxyConfig>) -> Self {
+        Self {
+            reader: Arc::default(),
+            proxy: proxy.map(|config| Arc::new(UsageProxy::new(config))),
+        }
+    }
+
+    pub fn read_usage(&self) -> UsageReading {
+        UsageReading {
+            local: self
+                .reader
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .read(),
+            proxy: self.proxy.as_ref().map(|proxy| proxy.read()),
+        }
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct UsageReader {
+struct UsageReader {
     headers: HashMap<PathBuf, CachedHeader>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
 
 impl UsageReader {
-    pub(crate) fn read(&mut self) -> UsageSummary {
+    fn read(&mut self) -> UsageSummary {
         let home = dirs::home_dir();
         let codex = transcript_root("CODEX_HOME", home.as_deref(), ".codex");
         let claude = transcript_root("CLAUDE_CONFIG_DIR", home.as_deref(), ".claude")
@@ -63,12 +146,10 @@ impl UsageReader {
         let modified_since = SystemTime::from((start - Duration::DAY).midnight().assume_utc());
         let mut summary = UsageSummary {
             start,
-            today: 0,
-            week: 0,
             days: [0; 7],
-            codex: 0,
-            claude: 0,
-            cached: 0,
+            codex: [0; 7],
+            claude: [0; 7],
+            tokens: Some(Tokens::default()),
             incomplete: false,
         };
         let mut older = Vec::new();
@@ -114,8 +195,6 @@ impl UsageReader {
 
         self.load_parents(older, old_files, &mut summary);
         self.aggregate(&mut summary);
-        summary.today = summary.days[6];
-        summary.week = summary.days.iter().copied().fold(0, u64::saturating_add);
         summary
     }
 
@@ -238,22 +317,26 @@ impl UsageReader {
     }
 }
 
+pub(crate) fn week_total(days: &DailyTokens) -> u64 {
+    days.iter().copied().fold(0, u64::saturating_add)
+}
+
 impl UsageSummary {
     fn add(&mut self, provider: Provider, event: Event) {
         let index = (event.day - self.start).whole_days();
         if !(0..7).contains(&index) {
             return;
         }
+        let provider_days = match provider {
+            Provider::Codex => &mut self.codex,
+            Provider::Claude => &mut self.claude,
+        };
         let total = event.tokens.total();
-        self.days[index as usize] = self.days[index as usize].saturating_add(total);
-        if index == 6 {
-            let provider_total = match provider {
-                Provider::Codex => &mut self.codex,
-                Provider::Claude => &mut self.claude,
-            };
-            *provider_total = provider_total.saturating_add(total);
-            self.cached = self.cached.saturating_add(event.tokens.cached);
+        for days in [&mut self.days, provider_days] {
+            let day = &mut days[index as usize];
+            *day = day.saturating_add(total);
         }
+        self.tokens.get_or_insert_default().add(event.tokens);
     }
 }
 

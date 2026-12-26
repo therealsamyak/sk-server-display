@@ -27,6 +27,7 @@ mod metrics;
 mod tailnet_rows;
 #[cfg(test)]
 mod tailnet_tests;
+mod usage;
 
 pub(super) use tailnet_rows::CardedTailnetDevices;
 
@@ -35,6 +36,7 @@ use host::{HostSummary, host_panel, presence_panel};
 use layout::list_panel_height;
 pub use layout::{expanded_panel_height, side_panel_height};
 use lists::{disks_panel, services_panel, tailnet_panel};
+use usage::usage_panel;
 
 /// Line height of panel text, as a part of the text size.
 pub const PANEL_LINE_HEIGHT: f32 = 1.25;
@@ -48,6 +50,8 @@ pub struct FeedPanelView {
     carded: CardedTailnetDevices,
     last_live_summary: Option<HostSummary>,
     battery: Option<Entity<LocalBatteryStatus>>,
+    /// Day under the pointer in the expanded usage chart.
+    usage_day: Option<usize>,
     redraw: StatusRedrawTimer,
     _subscription: Subscription,
     _battery_subscription: Option<Subscription>,
@@ -89,6 +93,7 @@ impl FeedPanelView {
             carded,
             last_live_summary: None,
             battery,
+            usage_day: None,
             redraw: StatusRedrawTimer::default(),
             _subscription: subscription,
             _battery_subscription: battery_subscription,
@@ -203,6 +208,9 @@ impl Render for FeedPanelView {
                 StatusCollector::Kuma(_) => services_panel(s, &view),
                 StatusCollector::Scrutiny(_) => disks_panel(s, &view),
                 StatusCollector::Tailscale(_) => tailnet_panel(s, &view, &self.carded),
+                StatusCollector::Usage(_) => {
+                    usage_panel(s, &view, board.chosen_usage_source(), self.usage_day)
+                }
             }
         };
         self.redraw.schedule_status_redraw(cx);

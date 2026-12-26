@@ -32,7 +32,7 @@ For a LAN-only display, start with the [LAN example](../config.lan.example.toml)
 
 ## `usage_proxy`
 
-An optional read-only usage summary for the **Usage** panel. The panel opens on **Local sessions**. Select **Proxy usage** to fetch the server's aggregate totals, or **Local sessions** to switch back. Only the selected source is polled.
+An optional read-only usage summary for the **Usage** card. The app requests it every minute. The card shows the proxy's totals while the proxy answers, and local totals otherwise. Choose **Local** or **Proxy** in the expanded card to keep one source until the app restarts.
 
 ```toml
 [usage_proxy]
@@ -40,9 +40,24 @@ url = "https://usage.example.org/summary"
 token_env = "STATUS_DISPLAY_USAGE_TOKEN"
 ```
 
-The app requests the exact URL with GET over HTTPS. Loopback addresses also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+The app requests the exact URL with GET over HTTPS. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
 
-The summary endpoint returns a JSON object with `start_date` (YYYY-MM-DD) and `days` (seven daily token totals, oldest first, including today). Optional fields are `providers_today` with `codex` and `claude` totals, `cached_today` and `incomplete`. The dates follow the proxy's reporting calendar. Daily counts include cached tokens when the proxy reports them in its total.
+The endpoint returns a JSON object of at most 16 KB:
+
+```json
+{
+  "start_date": "2026-12-19",
+  "days": [10, 20, 30, 40, 50, 60, 70],
+  "providers": {
+    "codex": [4, 8, 12, 16, 20, 24, 28],
+    "claude": [6, 12, 18, 24, 30, 36, 42]
+  },
+  "tokens": { "input": 40, "cache_read": 200, "cache_write": 10, "output": 30 },
+  "incomplete": false
+}
+```
+
+Only `start_date` and `days` are required. `days` holds the total tokens of seven consecutive days in the proxy's reporting calendar, oldest first and ending today. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the whole week by type, and its `input` leaves out cached tokens.
 
 ## Host cards
 

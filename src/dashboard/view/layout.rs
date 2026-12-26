@@ -19,7 +19,7 @@ use crate::{
         redraw::StatusRedrawTimer,
         theme::{HOST_CARD_HEIGHT, PANEL_GAP, Scale, StatusLayout, StatusTheme},
     },
-    metrics::{FeedFreshness, StatusCollector, StatusFeed},
+    metrics::{FeedData, FeedFreshness, StatusCollector, StatusFeed},
     wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, WallpaperId},
 };
 
@@ -201,6 +201,14 @@ impl StatusControls<'_> {
 }
 
 impl StatusView {
+    /// A computer without agent sessions or a usage proxy shows no usage card
+    /// until the user opens it.
+    fn hides_empty_usage(&self, index: usize, feed: &StatusFeed) -> bool {
+        matches!(feed.spec.collector, StatusCollector::Usage(_))
+            && self.details.expanded_session(index).is_none()
+            && !matches!(feed.latest_reading(), Some(FeedData::Usage(usage)) if !usage.is_empty())
+    }
+
     fn feed_card(
         &self,
         index: usize,
@@ -223,11 +231,18 @@ impl StatusView {
         }
         let detail = panels.expanded_panel(index).filter(|_| expandable);
         let height = if detail.is_some() {
-            expanded_panel_height(feed, layout)
+            let usage_source = self.board.read(cx).chosen_usage_source();
+            expanded_panel_height(feed, usage_source, layout)
         } else {
             side_panel_height(feed, &self.carded)
         };
-        let card = div().occlude().w_full().h(layout.scale(height)).flex_none();
+        let card = div()
+            .occlude()
+            .w_full()
+            .h(layout.scale(height))
+            .flex_none()
+            // An expanded card scrolls, so it can leave room for the other cards.
+            .when(detail.is_some(), |card| card.flex_shrink(1.).min_h_0());
         let panel = detail
             .unwrap_or(panel)
             .clone()
@@ -407,12 +422,15 @@ impl StatusView {
             .take(panels.regular.len())
             .enumerate()
         {
+            if self.hides_empty_usage(index, feed) {
+                continue;
+            }
             let panel = self.feed_card(index, feed, panels, true, layout, cx);
             match &feed.spec.collector {
                 StatusCollector::Glances(_)
                 | StatusCollector::Local(_)
                 | StatusCollector::TailnetHost(_) => host_panels.push(panel),
-                StatusCollector::Kuma(_) => service_panels.push(panel),
+                StatusCollector::Kuma(_) | StatusCollector::Usage(_) => service_panels.push(panel),
                 StatusCollector::Scrutiny(_) | StatusCollector::Tailscale(_) => {
                     side_panels.push(panel)
                 }
@@ -465,6 +483,9 @@ impl StatusView {
             .take(panels.regular.len())
             .enumerate()
         {
+            if self.hides_empty_usage(index, feed) {
+                continue;
+            }
             let panel = self.feed_card(index, feed, panels, false, layout, cx);
             if feed.spec.collector.is_host_collector() {
                 hosts.push(panel);

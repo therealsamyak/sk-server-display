@@ -1,4 +1,4 @@
-"""Exercise both agent views using isolated, synthetic provider transcripts."""
+"""Exercise the usage card with synthetic transcripts and a usage proxy that fails after one reply."""
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,8 +16,11 @@ def usage_proxy(start):
     payload = json.dumps({
         "start_date": start.isoformat(),
         "days": [0, 0, 0, 0, 0, 6_000_000, 5_000_000],
-        "providers_today": {"codex": 1_000_000, "claude": 3_000_000},
-        "cached_today": 2_000_000,
+        "providers": {
+            "codex": [0, 0, 0, 0, 0, 2_000_000, 1_000_000],
+            "claude": [0, 0, 0, 0, 0, 3_000_000, 3_000_000],
+        },
+        "tokens": {"input": 1_500_000, "cache_read": 8_000_000, "output": 1_500_000},
     }).encode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -47,9 +50,9 @@ def usage_proxy(start):
             worker.join()
 
 
-
 def check_agent_usage(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    size: tuple[int, int],
 ) -> None:
     sessions = home / "codex" / "sessions"
     projects = home / "claude" / "projects"
@@ -75,7 +78,6 @@ def check_agent_usage(
         }},
     }) + "\n")
     config = home / "config.toml"
-    panel_region = (620, 265, 680, 550)
     with usage_proxy(now.date() - timedelta(days=6)) as (port, requests):
         config.write_text(
             '[[host]]\nname = "Studio"\nsource = "local"\n'
@@ -89,37 +91,43 @@ def check_agent_usage(
             "SSD_QA_USAGE_TOKEN": "fixture-token",
         })
         try:
-            wait_for_qa_frame(session, frames / "studio.png", "studio")
-            send_qa_input(helper, session, "type", "u")
-            words = wait_for_qa_frame(session, frames / "usage.png", "1.84m", "8.72m", "pin")
-            click_qa_word(helper, session, words, "Pin")
-            wait_for_qa_frame(session, frames / "pinned.png", "expand", "1.84m")
-            send_qa_input(helper, session, "type", "p")
+            # The collapsed card shows the proxy's total for today.
+            words = wait_for_qa_frame(session, frames / "usage-card.png", "studio", "usage", "5m today")
+            # KWin drops a click that arrives together with the pointer in a new window.
+            send_qa_input(helper, session, "move", str(size[0] // 2), str(size[1] // 2))
+            click_qa_word(helper, session, words, "Usage")
             words = wait_for_qa_frame(
-                session, frames / "expanded.png", "cached today", "8.72m", "proxy usage",
-                absent="expand", region=panel_region,
+                session, frames / "usage-proxy.png", "11m", "5m today", "claude code", "codex",
+                "other", "cache read", "done",
             )
-            if requests:
-                raise AssertionError("The local view requested proxy usage")
+            click_qa_word(helper, session, words, "Local")
+            words = wait_for_qa_frame(
+                session, frames / "usage-local.png", "8.72m", "1.84m today", "claude code",
+                absent="11m",
+            )
+            codex = next(word for word in words if word["text"].casefold() == "codex")
+            chart_x = int(codex["left"]) + 130
+            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 110))
+            words = wait_for_qa_frame(session, frames / "usage-day.png", "total", "8.72m")
             click_qa_word(helper, session, words, "Proxy")
-            words = wait_for_qa_frame(
-                session, frames / "proxy-usage.png", "5.00m", "11.00m", "cached today 2.00m",
-                absent="8.72m", region=panel_region,
-            )
+            wait_for_qa_frame(session, frames / "usage-proxy-again.png", "11m", absent="8.72m")
             if requests != ["/summary"]:
-                raise AssertionError("Expected one usage summary request")
+                raise AssertionError("Switching the source must not request the summary again")
+            send_qa_input(helper, session, "type", "r")
+            words = wait_for_qa_frame(session, frames / "usage-denied.png", "denied access")
             click_qa_word(helper, session, words, "Local")
-            words = wait_for_qa_frame(
-                session, frames / "local-usage.png", "1.84m", "8.72m",
-                absent="11.00m", region=panel_region,
-            )
-            click_qa_word(helper, session, words, "Proxy")
-            words = wait_for_qa_frame(
-                session, frames / "proxy-denied.png", "proxy denied access", region=panel_region,
-            )
-            click_qa_word(helper, session, words, "Local")
+            words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
+            click_qa_word(helper, session, words, "Done")
+            # Text recognition reads the graph beside the caption as letters, so leave it out.
+            caption = (size[0] - 172, size[1] - 100, 130, 56)
             wait_for_qa_frame(
-                session, frames / "local-recovered.png", "1.84m", "8.72m", region=panel_region,
+                session, frames / "usage-collapsed.png", "1.84m today", region=caption,
+            )
+            send_qa_input(helper, session, "type", "u")
+            wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", "done")
+            send_qa_input(helper, session, "type", "u")
+            wait_for_qa_frame(
+                session, frames / "usage-key-closed.png", "1.84m today", region=caption,
             )
         finally:
             stop_process(running)

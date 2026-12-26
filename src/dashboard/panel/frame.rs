@@ -19,6 +19,25 @@ pub(super) fn feed_panel(
     body: AnyElement,
     compact: bool,
 ) -> Div {
+    let history = match view.reading() {
+        Some(FeedData::Services(services)) if compact && !services.is_empty() => {
+            let theme = StatusTheme(view.style.palette);
+            Some(service_summary_strip(s, theme, services, view.dim()))
+        }
+        _ => None,
+    };
+    summary_panel(s, view, history, header_fact, body, compact)
+}
+
+/// Panel frame with a small graph between the title and the header fact.
+pub(super) fn summary_panel(
+    s: Scale,
+    view: &FeedView,
+    history: Option<Div>,
+    header_fact: Option<String>,
+    body: AnyElement,
+    compact: bool,
+) -> Div {
     let theme = StatusTheme(view.style.palette);
     let (padding, gap) = if compact {
         (12., 8.)
@@ -43,14 +62,11 @@ pub(super) fn feed_panel(
         _ => theme.panel_border(),
     };
     let spec = &view.feed.spec;
-    let show_source =
-        view.close_details.is_some() && !matches!(spec.collector, StatusCollector::Kuma(_));
-    let history = match view.reading() {
-        Some(FeedData::Services(services)) if compact && !services.is_empty() => {
-            Some(service_summary_strip(s, theme, services, view.dim()))
-        }
-        _ => None,
-    };
+    let show_source = view.close_details.is_some()
+        && !matches!(
+            spec.collector,
+            StatusCollector::Kuma(_) | StatusCollector::Usage(_)
+        );
     let open_btop = view
         .close_details
         .as_ref()

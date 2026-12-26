@@ -1,12 +1,14 @@
+use super::usage::usage_detail_height;
 use super::{CardedTailnetDevices, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{HOST_CARD_HEIGHT, StatusLayout};
+use crate::metrics::agent_usage::UsageSource;
 use crate::metrics::{FeedData, StatusCollector, StatusFeed};
 
 /// Height of the card title row. Header buttons match it, so a button
 /// does not make the row taller than its title text.
 pub(super) const TITLE_ROW_HEIGHT: f32 = 17. * PANEL_LINE_HEIGHT;
 
-/// Height of the collapsed Services header, including the inline history strip.
+/// Height of the collapsed Services and Usage headers, including the inline graph.
 const SERVICE_SUMMARY_HEIGHT: f32 = 56.;
 pub(super) const DETAIL_FRAME_PADDING: f32 = 16.;
 pub(super) const DETAIL_FRAME_GAP: f32 = 12.;
@@ -28,12 +30,23 @@ const HOST_DETAIL_BASE_HEIGHT: f32 = 2.
     + 5. * HOST_DETAIL_GAP;
 
 /// Height of an expanded feed card within its column.
-pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
+pub fn expanded_panel_height(
+    feed: &StatusFeed,
+    usage_source: Option<UsageSource>,
+    layout: StatusLayout,
+) -> f32 {
     let height = match (&feed.spec.collector, feed.latest_reading()) {
         (StatusCollector::Kuma(_), Some(FeedData::Services(services))) => {
             list_panel_height(services.len())
         }
         (StatusCollector::Kuma(_), _) => 144.,
+        (StatusCollector::Usage(_), Some(FeedData::Usage(reading))) => {
+            2. + 2. * DETAIL_FRAME_PADDING
+                + TITLE_ROW_HEIGHT
+                + DETAIL_FRAME_GAP
+                + usage_detail_height(reading, usage_source)
+        }
+        (StatusCollector::Usage(_), _) => 144.,
         (
             collector @ (StatusCollector::Local(_) | StatusCollector::Glances(_)),
             Some(FeedData::Host(host)),
@@ -77,7 +90,9 @@ pub(super) fn list_panel_height(rows: usize) -> f32 {
 pub fn side_panel_height(feed: &StatusFeed, carded: &CardedTailnetDevices) -> f32 {
     let rows = match (&feed.spec.collector, feed.latest_reading()) {
         (collector, _) if collector.is_host_collector() => return HOST_CARD_HEIGHT,
-        (StatusCollector::Kuma(_), _) => return SERVICE_SUMMARY_HEIGHT,
+        (StatusCollector::Kuma(_) | StatusCollector::Usage(_), _) => {
+            return SERVICE_SUMMARY_HEIGHT;
+        }
         (_, Some(FeedData::Disks(disks))) => disks.len(),
         (_, Some(FeedData::Tailnet(devices))) => carded.visible_devices(devices).count(),
         _ => 0,

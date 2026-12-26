@@ -1,15 +1,30 @@
-use super::{BtopSession, FeedDetailsSession, StatusView};
+use super::{BtopSession, FeedDetailsSession, StatusView, ToggleAgentUsage};
 use crate::dashboard::{
     btop::{BtopWindowClosed, BtopWindowView},
     panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
 };
-use crate::{metrics::StatusCollector, platform::LocalBatteryStatus, wallpaper::StatusStyle};
+use crate::{
+    metrics::{StatusCollector, StatusFeedUpdated},
+    platform::LocalBatteryStatus,
+    wallpaper::StatusStyle,
+};
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 
 impl StatusView {
     pub(super) fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
         let feeds = self.board.read(cx).status_feeds();
         self.carded = CardedTailnetDevices::from_status_feeds(feeds);
+        let usage = feeds
+            .iter()
+            .position(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)));
+        self.usage_updates = usage.map(|usage| {
+            cx.subscribe(&self.board, move |_, _, event: &StatusFeedUpdated, cx| {
+                if event.index == usage {
+                    cx.notify();
+                }
+            })
+        });
+        let feeds = self.board.read(cx).status_feeds();
         self.panels = (0..feeds.len())
             .map(|index| self.create_feed_panel(index, self.wallpaper.style, cx))
             .collect();
@@ -80,6 +95,31 @@ impl StatusView {
             },
         );
         cx.notify();
+    }
+
+    pub(super) fn toggle_agent_usage(
+        &mut self,
+        _: &ToggleAgentUsage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() || self.update_dialog.is_some() {
+            return;
+        }
+        let feeds = self.board.read(cx).status_feeds();
+        let Some(index) = feeds
+            .iter()
+            .position(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)))
+        else {
+            return;
+        };
+        if self.details.expanded_session(index).is_some() && self.btop.is_none() {
+            self.details.collapse_feed_card(index);
+            cx.notify();
+        } else {
+            self.btop = None;
+            self.open_feed_details(index, window, cx);
+        }
     }
 
     pub(super) fn subscribe_status_btop(

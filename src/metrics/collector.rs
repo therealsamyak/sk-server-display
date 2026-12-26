@@ -1,6 +1,7 @@
 //! Status collector: one source of readings for one status feed.
 
 use crate::{
+    metrics::agent_usage::UsageCollector,
     metrics::collectors::glances::GlancesCollector,
     metrics::collectors::kuma::KumaCollector,
     metrics::collectors::local::LocalCollector,
@@ -10,7 +11,7 @@ use crate::{
 };
 
 /// Status collector: Glances, this machine, Uptime Kuma, Scrutiny, the
-/// tailnet, or one tailnet host.
+/// tailnet, one tailnet host, or coding agent usage.
 #[derive(Clone, Debug)]
 pub enum StatusCollector {
     Glances(GlancesCollector),
@@ -19,6 +20,7 @@ pub enum StatusCollector {
     Scrutiny(ScrutinyCollector),
     Tailscale(TailscaleStatusReader),
     TailnetHost(TailnetHostCollector),
+    Usage(UsageCollector),
 }
 
 /// Feed expansion group: Devices or Services. Each group holds at most one
@@ -34,7 +36,7 @@ impl StatusCollector {
     pub fn feed_expansion_group(&self) -> Option<FeedExpansionGroup> {
         match self {
             Self::Local(_) | Self::Glances(_) => Some(FeedExpansionGroup::Devices),
-            Self::Kuma(_) => Some(FeedExpansionGroup::Services),
+            Self::Kuma(_) | Self::Usage(_) => Some(FeedExpansionGroup::Services),
             Self::Scrutiny(_) | Self::Tailscale(_) | Self::TailnetHost(_) => None,
         }
     }
@@ -58,7 +60,11 @@ impl StatusCollector {
         match self {
             Self::Glances(glances) => glances.presence.as_ref().map(|host| host.name.as_str()),
             Self::TailnetHost(host) => Some(&host.name),
-            Self::Local(_) | Self::Kuma(_) | Self::Scrutiny(_) | Self::Tailscale(_) => None,
+            Self::Local(_)
+            | Self::Kuma(_)
+            | Self::Scrutiny(_)
+            | Self::Tailscale(_)
+            | Self::Usage(_) => None,
         }
     }
 
@@ -74,6 +80,7 @@ impl StatusCollector {
                 device: collector.fetch_tailnet_host()?,
                 metrics_error: None,
             }),
+            Self::Usage(collector) => FeedData::Usage(Box::new(collector.read_usage())),
         })
     }
 }

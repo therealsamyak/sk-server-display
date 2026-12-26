@@ -29,6 +29,8 @@ def start_app(
 ) -> subprocess.Popen:
     env = session.session_env()
     env["RUST_LOG"] = "info"
+    # Keep the tester's own agent sessions off the screenshots.
+    env["CODEX_HOME"] = env["CLAUDE_CONFIG_DIR"] = "/nonexistent"
     if env_overrides is not None:
         env.update(env_overrides)
     command = [str(binary)]
