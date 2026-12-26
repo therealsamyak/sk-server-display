@@ -18,6 +18,12 @@ A fullscreen dashboard for the clock, system metrics, and service status.
 
 See the [configuration reference](docs/configuration.md) for all settings and the [LAN example](config.lan.example.toml) for a LAN-only setup. Select **Settings** in the app to change the background. Select **Settings** > **Advanced** to let a camera [sleep the display](docs/configuration.md#sleep) when no one is around, or to [hide the app icon](docs/configuration.md#app-icon).
 
+## Desktop controls
+
+Tap the top-right edge or move the pointer there to reveal the toolbar. **Local btop** opens this computer’s CPU, memory, network and process view. To inspect a remote host, expand its card and select **btop**. Remote hosts need [Glances and `show_btop`](docs/configuration.md#hostfallback_device-and-hostshow_btop).
+
+Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F11), and **Quit** (Ctrl+Q or Command+Q). **Back** (Esc) dismisses the current overlay or expanded cards. Dialogs have their own close buttons.
+
 ## Coding agent usage
 
 Select **Usage** or press **U** on desktop to see today's Codex and Claude Code tokens, cached reads and seven daily totals. **Pin** or **P** keeps a compact chart on the dashboard for this session. **Esc** or **Close** stops polling.

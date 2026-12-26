@@ -50,7 +50,7 @@ source = "local"
 
 ### `host.url`
 
-Glances v4 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
+Glances v4 or v5 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
 
 ```toml
 [[host]]
@@ -61,7 +61,9 @@ url = "http://glances.example.com:61208"
 
 ### `host.fallback_device` and `host.show_btop`
 
-Optional Glances settings. `fallback_device` shows the named Tailscale device's presence when Glances is unavailable. `show_btop` adds a **btop** button to the expanded card. Its default is `false`.
+Local cards always offer **btop**. The app samples local processes only while that view is open.
+
+For Glances hosts, both settings are optional. `fallback_device` shows the named Tailscale device's presence when Glances is unavailable. `show_btop` adds a **btop** button to the expanded card. Its default is `false`.
 
 ```toml
 [[host]]
