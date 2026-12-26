@@ -8,6 +8,9 @@ use std::time::SystemTime;
 
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
+mod proxy;
+pub(crate) use proxy::{UsageProxy, UsageProxyConfig, UsageReport};
+
 mod records;
 #[cfg(test)]
 mod tests;

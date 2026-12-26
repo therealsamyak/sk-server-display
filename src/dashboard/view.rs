@@ -23,7 +23,7 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     fonts::STATUS_MONO_FONT_FAMILY,
-    metrics::StatusBoard,
+    metrics::{StatusBoard, agent_usage::UsageProxyConfig},
     platform::{
         IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence, update::finish_app_update,
     },
@@ -95,6 +95,7 @@ pub struct StatusViewSettings {
     pub power: Entity<StatusPower>,
     /// Camera sleep from the Settings menu.
     pub presence: Entity<StatusPresence>,
+    pub(super) usage_proxy: Option<UsageProxyConfig>,
 }
 
 /// Status view: clock, alerts, host panels, services, disks, and tailnet.
@@ -289,9 +290,14 @@ impl StatusView {
         &mut self,
         board: Option<Entity<StatusBoard>>,
         presets_changed: bool,
+        usage_proxy: Option<UsageProxyConfig>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings.usage_proxy != usage_proxy {
+            self.settings.usage_proxy = usage_proxy;
+            self.agents = None;
+        }
         if let Some(board) = board {
             self.board = board;
             self.details.collapse_all_feed_cards();
@@ -413,7 +419,11 @@ impl Render for StatusView {
                     .map(|btop| btop.view.clone()),
             )
             .when(self.agent_usage_available(), |root| {
-                root.children(self.agents.as_ref().map(|panel| panel.render(cx)))
+                root.children(
+                    self.agents
+                        .as_ref()
+                        .map(|panel| panel.render(self.settings.usage_proxy.is_some(), cx)),
+                )
             })
             .children(
                 self.picker
