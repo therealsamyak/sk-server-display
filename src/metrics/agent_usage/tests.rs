@@ -411,7 +411,7 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
     reader.load_parents(
         vec![OlderTranscript {
             path: archive,
-            metadata,
+            size: metadata.len(),
             modified,
             finalized: true,
         }],

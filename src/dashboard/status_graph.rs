@@ -22,13 +22,11 @@ const NETWORK_SCALE_FLOOR: f64 = 4.0 * 1024.0;
 /// Round the 90th percentile of CPU history up to the next ten-point step.
 fn cpu_history_scale(samples: &VecDeque<f32>) -> f32 {
     let mut values = [0.0; HOST_HISTORY_SAMPLES];
-    let count = samples
-        .iter()
-        .copied()
-        .filter(|percent| percent.is_finite())
-        .zip(values.iter_mut())
-        .map(|(percent, slot)| *slot = percent.clamp(0.0, 100.0))
-        .count();
+    let mut count = 0;
+    for percent in samples.iter().filter(|p| p.is_finite()).take(values.len()) {
+        values[count] = percent.clamp(0.0, 100.0);
+        count += 1;
+    }
     if count == 0 {
         return CPU_SCALE_STEP;
     }
@@ -260,7 +258,16 @@ mod tests {
     #[test]
     fn cpu_scale_handles_idle_short_spiky_sustained_and_overfull_histories() {
         let saturated = [95.0; HOST_HISTORY_SAMPLES];
+        let overfull = VecDeque::from_iter(
+            [f32::NAN]
+                .into_iter()
+                .chain([15.0; HOST_HISTORY_SAMPLES])
+                .chain([100.0; HOST_HISTORY_SAMPLES]),
+        );
+        assert_eq!(cpu_history_scale(&overfull), 20.0);
+
         for (label, samples, expected) in [
+            ("empty", &[][..], 10.0),
             ("idle", &[0.0, -1.0, f32::NAN, f32::INFINITY][..], 10.0),
             ("short", &[2.0, 23.0, 5.0][..], 30.0),
             (
@@ -269,7 +276,7 @@ mod tests {
                 10.0,
             ),
             ("sustained", &saturated[..], 100.0),
-            ("overfull", &[105.0][..], 100.0),
+            ("above 100 percent", &[105.0][..], 100.0),
         ] {
             let samples = VecDeque::from(samples.to_vec());
             assert!(

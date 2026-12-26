@@ -13,8 +13,7 @@ use crate::{
     },
     platform::DisplaySelector,
     profile::{export_profile, import_profile},
-    wallpaper::find_style_wallpapers,
-    wallpaper::{StatusCarousel, StatusPlayback},
+    wallpaper::{StatusCarousel, StatusPlayback, find_style_wallpapers},
 };
 use clap::Parser;
 use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
@@ -107,12 +106,13 @@ pub(crate) fn replace_status_dashboard(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let previous = cx.global::<StatusDisplayRoot>().0.clone();
+    let dashboard = previous.read(cx);
     // Keep the camera choice from memory. A failed save can leave an older
     // choice on disk, such as detection still on after the user turned it off.
-    profile.carousel.state.presence = previous.read(cx).status_presence_settings(cx);
+    profile.carousel.state.presence = dashboard.status_presence_settings(cx);
     // Keep camera sleep running with its display power queue and any wake
     // that a sleeping display is owed.
-    let controls = previous.read(cx).status_power_controls();
+    let controls = dashboard.status_power_controls();
     let replacement = profile.open_dashboard(Some(controls), cx);
     anyhow::ensure!(
         replacement.read(cx).has_status_window(),
@@ -123,8 +123,7 @@ pub(crate) fn replace_status_dashboard(
     Ok(())
 }
 
-/// Starts the status display process.
-pub(super) fn run_status_display() {
+pub(super) fn run() {
     if let Some(result) = crate::platform::status_update::handle_app_update_worker() {
         if let Err(error) = result {
             eprintln!("{error:#}");
@@ -175,9 +174,7 @@ pub(super) fn run_status_display() {
             }
         }
     }
-    // No AccessKit adapter, as in Zed by default: a screen reader cannot
-    // read the status display. The adapter adds a platform accessibility
-    // connection to each window, and a wall display has no use for it.
+    // Wall displays skip the per-window AccessKit connection.
     let application = Application::new_inaccessible(gpui_platform::current_platform(false))
         .with_quit_mode(QuitMode::Explicit);
     application.run(move |cx: &mut App| {

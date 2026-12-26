@@ -84,11 +84,12 @@ impl UsageReader {
             };
             summary.incomplete |= !visit_transcripts(root, &mut |path, metadata| {
                 let modified = metadata.modified().ok();
+                let size = metadata.len();
                 if let Some(time) = modified.filter(|time| *time < modified_since) {
                     if provider == Provider::Codex {
                         older.push(OlderTranscript {
                             path,
-                            metadata,
+                            size,
                             modified: time,
                             finalized,
                         });
@@ -98,7 +99,7 @@ impl UsageReader {
                 let key = (provider, path);
                 let mut transcript = old_files.remove(&key).unwrap_or_default();
                 if let Err(error) =
-                    transcript.refresh(&key.1, provider, &metadata, modified, start, finalized)
+                    transcript.refresh(&key.1, provider, size, modified, start, finalized)
                 {
                     summary.incomplete |= error.kind() != io::ErrorKind::NotFound;
                     return;
@@ -133,7 +134,7 @@ impl UsageReader {
         let old_headers = std::mem::take(&mut self.headers);
         for OlderTranscript {
             path,
-            metadata,
+            size,
             modified: time,
             finalized,
         } in older
@@ -141,7 +142,6 @@ impl UsageReader {
             if needed.is_empty() {
                 break;
             }
-            let size = metadata.len();
             let Ok(session) = old_headers
                 .get(&path)
                 .filter(|header| header.modified == time && header.size == size)
@@ -164,7 +164,7 @@ impl UsageReader {
             let key = (Provider::Codex, path);
             let mut file = old_files.remove(&key).unwrap_or_default();
             if file
-                .refresh(&key.1, key.0, &metadata, Some(time), start, finalized)
+                .refresh(&key.1, key.0, size, Some(time), start, finalized)
                 .is_ok()
             {
                 summary.incomplete |= file.incomplete || file.truncated_tail;
@@ -324,7 +324,7 @@ fn visit_transcripts(root: &Path, visit: &mut impl FnMut(PathBuf, Metadata)) -> 
 /// A Codex transcript last modified before the chart window, read only if a fork needs it.
 struct OlderTranscript {
     path: PathBuf,
-    metadata: Metadata,
+    size: u64,
     modified: SystemTime,
     finalized: bool,
 }
@@ -366,19 +366,17 @@ impl Transcript {
         &mut self,
         path: &Path,
         provider: Provider,
-        metadata: &Metadata,
+        size: u64,
         modified: Option<SystemTime>,
         start: Date,
         finalized: bool,
     ) -> io::Result<()> {
         self.events.retain(|event| event.day >= start);
-        if self.modified.is_some() && self.modified == modified && self.size == metadata.len() {
+        if self.modified.is_some() && self.modified == modified && self.size == size {
             return Ok(());
         }
         let mut file = File::open(path)?;
-        if self.offset != 0
-            && (metadata.len() <= self.size || guard(&mut file, self.offset)? != self.guard)
-        {
+        if self.offset != 0 && (size <= self.size || guard(&mut file, self.offset)? != self.guard) {
             *self = Self::default();
         }
         file.seek(SeekFrom::Start(self.offset))?;
@@ -435,7 +433,7 @@ impl Transcript {
             }
         }
         self.guard = guard(&mut file, self.offset)?;
-        self.size = metadata.len();
+        self.size = size;
         self.modified = modified;
         Ok(())
     }

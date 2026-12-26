@@ -25,5 +25,5 @@ fn main() {
         println!("camera-fixture-supported");
         return;
     }
-    app::run_status_display();
+    app::run();
 }
