@@ -31,7 +31,7 @@ pub(super) struct PersonDetector {
 
 impl PersonDetector {
     /// Loads the bundled person detection model.
-    pub(super) fn new_person_detector() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let model = Model::load_static_slice(YOLOX_NANO_MODEL)
             .map_err(|error| format!("could not load the person detector: {error}"))?;
         // One thread keeps detection light next to the dashboard.
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn detects_a_person_and_an_empty_room() {
-        let detector = PersonDetector::new_person_detector().unwrap();
+        let detector = PersonDetector::new().unwrap();
         let person = fixture_frame(include_bytes!("fixtures/person-silhouette.jpg"));
         let empty = fixture_frame(include_bytes!("fixtures/empty-room.jpg"));
         let person_score = detector.person_score(&person).unwrap();
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn blank_frames_have_no_person() {
-        let detector = PersonDetector::new_person_detector().unwrap();
+        let detector = PersonDetector::new().unwrap();
         for frame in [RgbImage::new(640, 480), RgbImage::new(1, 1)] {
             assert!(detector.person_score(&frame).unwrap() < PERSON_SCORE_THRESHOLD);
         }

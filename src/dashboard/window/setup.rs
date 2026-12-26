@@ -158,7 +158,7 @@ impl StatusDisplayApp {
                 return view;
             }
             cx.new(|cx| {
-                StatusView::new_status_view(
+                StatusView::new(
                     StatusViewSettings {
                         release_check,
                         display_label: label,

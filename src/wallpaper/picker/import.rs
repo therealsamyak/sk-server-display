@@ -64,9 +64,7 @@ impl StatusPicker {
             ("Image file", "/path/to/image.jpg"),
             ("Wallpaper name", "Display name"),
         ]
-        .map(|(label, placeholder)| {
-            cx.new(|cx| PickerInput::new_picker_input(label, placeholder, false, cx))
-        });
+        .map(|(label, placeholder)| cx.new(|cx| PickerInput::new(label, placeholder, false, cx)));
         if let Some(entry) = &existing {
             for (field, text) in [
                 (&path, entry.path.to_string_lossy().into_owned()),

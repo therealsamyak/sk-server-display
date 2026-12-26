@@ -30,7 +30,7 @@ pub(super) struct PresenceTracker<T = Instant> {
 
 impl<T: PresenceTime> PresenceTracker<T> {
     /// Starts the timer as if a person was seen now.
-    pub(super) fn new_presence_tracker(timeout: Duration, now: T) -> Self {
+    pub(super) fn new(timeout: Duration, now: T) -> Self {
         Self {
             timeout,
             last_seen: now,
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn camera_check_counts_down_to_sleep() {
         let start = Instant::now();
-        let tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
+        let tracker = PresenceTracker::new(TIMEOUT, start);
         for (elapsed, remaining) in [(0, TIMEOUT.as_secs()), (25, 5), (TIMEOUT.as_secs() * 2, 0)] {
             assert_eq!(
                 tracker.time_until_sleep(start + Duration::from_secs(elapsed)),
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn display_sleeps_after_the_absence_timeout() {
         let start = Instant::now();
-        let mut tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
+        let mut tracker = PresenceTracker::new(TIMEOUT, start);
         assert_eq!(
             tracker.observe_frame(false, start + Duration::from_secs(29)),
             None
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     fn a_person_resets_the_timer_and_wakes_the_display() {
         let start = Instant::now();
-        let mut tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
+        let mut tracker = PresenceTracker::new(TIMEOUT, start);
         let seen = start + Duration::from_secs(20);
         assert_eq!(tracker.observe_frame(true, seen), None);
         assert_eq!(tracker.observe_frame(false, start + TIMEOUT), None);
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn cancelled_sleep_starts_a_new_absence_period() {
         let start = Instant::now();
-        let mut tracker = PresenceTracker::new_presence_tracker(TIMEOUT, start);
+        let mut tracker = PresenceTracker::new(TIMEOUT, start);
         assert_eq!(
             tracker.observe_frame(false, start + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)

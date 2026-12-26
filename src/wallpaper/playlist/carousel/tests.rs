@@ -22,8 +22,7 @@ fn all_slideshow_shuffles_and_loops_the_preset_gallery() {
         .map(|style| (style, directory.path().join(style.style_name_text())))
         .collect();
     let state = StatusPlayback::default();
-    let mut carousel =
-        StatusCarousel::new_status_carousel(state.clone(), Some(path.clone()), Some(presets));
+    let mut carousel = StatusCarousel::new(state.clone(), Some(path.clone()), Some(presets));
     carousel
         .play_status_playlist(PlaylistChoice::All, state.settings.clone())
         .unwrap();
@@ -69,7 +68,7 @@ fn all_slideshow_tracks_preset_source_changes_after_restart() {
         ..StatusPlayback::default()
     };
     state.save_status_playback(&path).unwrap();
-    let mut restarted = StatusCarousel::new_status_carousel(
+    let mut restarted = StatusCarousel::new(
         StatusPlayback::load_status_playback(Some(&path)).unwrap(),
         Some(path),
         Some(HashMap::from([(
@@ -103,7 +102,7 @@ fn all_slideshow_skips_lost_art_and_retries_when_refreshed() {
         playback: StatusPlaybackMode::Slideshow(PlaylistChoice::All),
         ..StatusPlayback::default()
     };
-    let mut carousel = StatusCarousel::new_status_carousel(state, None, Some(presets.clone()));
+    let mut carousel = StatusCarousel::new(state, None, Some(presets.clone()));
 
     carousel.skip_failed_wallpaper(Preset(FurinaDeep));
     assert_eq!(carousel.current, Preset(CyreneBow));
@@ -134,7 +133,7 @@ fn refresh_retries_failed_presets_in_fixed_and_saved_slideshows() {
         };
         state.settings.favorites.styles.push(preset);
         state.settings.slideshows.push(list.clone());
-        let mut carousel = StatusCarousel::new_status_carousel(state, None, Some(presets.clone()));
+        let mut carousel = StatusCarousel::new(state, None, Some(presets.clone()));
         carousel.skip_failed_wallpaper(preset);
         assert_eq!(carousel.current, WallpaperId::PLAIN);
 
@@ -150,7 +149,7 @@ fn preset_refresh_preserves_an_explicit_solid_slide() {
         ..StatusPlayback::default()
     };
     state.settings.favorites.styles = vec![Preset(CyreneBow), WallpaperId::PLAIN];
-    let mut carousel = StatusCarousel::new_status_carousel(state, None, None);
+    let mut carousel = StatusCarousel::new(state, None, None);
     carousel.replace_wallpaper_presets(Some(HashMap::from([(CyreneBow, "art.png".into())])));
     assert_eq!(carousel.current, WallpaperId::PLAIN);
 }
@@ -167,8 +166,7 @@ fn editing_the_running_slideshow_replaces_a_removed_slide() {
         ..StatusPlayback::default()
     };
     state.settings.favorites.styles = vec![Preset(CyreneBow), Preset(FurinaDeep)];
-    let mut carousel =
-        StatusCarousel::new_status_carousel(state.clone(), Some(path), Some(presets));
+    let mut carousel = StatusCarousel::new(state.clone(), Some(path), Some(presets));
 
     // A reorder keeps the current slide and its timer.
     let started = carousel.last_switch;

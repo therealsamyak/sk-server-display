@@ -126,7 +126,7 @@ impl EventEmitter<StatusPickerEvent> for StatusPicker {}
 
 impl StatusPicker {
     /// Opens the style picker and starts decoding wallpaper thumbnails on a background thread.
-    pub fn new_status_picker(
+    pub fn new(
         active: WallpaperId,
         presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
         state: StatusPlayback,
@@ -148,9 +148,8 @@ impl StatusPicker {
         } else {
             PickerPage::Styles
         };
-        let search = cx.new(|cx| {
-            PickerInput::new_picker_input("Search wallpapers", "Search wallpapers…", false, cx)
-        });
+        let search =
+            cx.new(|cx| PickerInput::new("Search wallpapers", "Search wallpapers…", false, cx));
         let search_changes = cx.observe(&search, |picker, input, cx| {
             let query = input.read(cx).picker_input_text().trim().to_lowercase();
             if picker.search_query != query {
@@ -173,7 +172,7 @@ impl StatusPicker {
             playlist: PlaylistChoice::Favorites,
             name_form: None,
             focus,
-            name: cx.new(|cx| PickerInput::new_picker_input("Slideshow name", "Name", false, cx)),
+            name: cx.new(|cx| PickerInput::new("Slideshow name", "Name", false, cx)),
             interval: numeric_inputs(INTERVAL_FIELDS, cx),
             presence,
             presence_timeout: numeric_inputs(advanced::PRESENCE_TIMEOUT_FIELDS, cx),

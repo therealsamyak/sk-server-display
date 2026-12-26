@@ -124,9 +124,7 @@ impl StatusDisplayApp {
         let StatusPowerControls { power, presence } = controls.unwrap_or_else(|| {
             let power = cx.new(|_| StatusPower::default());
             let presence_settings = carousel.read(cx).state.presence.clone();
-            let presence = cx.new(|cx| {
-                StatusPresence::new_status_presence(presence_settings, power.clone(), cx)
-            });
+            let presence = cx.new(|cx| StatusPresence::new(presence_settings, power.clone(), cx));
             StatusPowerControls { power, presence }
         });
         cx.set_global(super::StatusExitPresence(presence.downgrade()));
@@ -192,7 +190,7 @@ impl StatusDisplayApp {
                                 .update(cx, |board, cx| board.refresh_all_feeds(cx));
                             None
                         } else {
-                            app.board = StatusBoard::new_status_board(feeds, cx);
+                            app.board = StatusBoard::start(feeds, cx);
                             Some(app.board.clone())
                         };
                         app.settings.config_file = config_file;

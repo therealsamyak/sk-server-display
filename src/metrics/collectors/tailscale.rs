@@ -40,7 +40,7 @@ pub struct TailscaleStatusReader {
 }
 
 impl TailscaleStatusReader {
-    pub fn new_tailscale_reader(command: String) -> Self {
+    pub fn new(command: String) -> Self {
         Self {
             command,
             last: Arc::default(),
@@ -50,7 +50,7 @@ impl TailscaleStatusReader {
     /// Test reader with a fresh result that holds these devices.
     #[cfg(test)]
     pub fn tailscale_reader_with_devices(devices: Vec<TailnetDevice>) -> Self {
-        let reader = Self::new_tailscale_reader("tailscale".into());
+        let reader = Self::new("tailscale".into());
         *reader.last.lock().unwrap() = Some((Instant::now(), Ok(Arc::new(devices))));
         reader
     }
@@ -329,9 +329,7 @@ mod tests {
     fn tailscale_reader_shares_one_result() {
         // A missing command fails. The second read gets the same error from
         // the shared result instead of a second run.
-        let reader = TailscaleStatusReader::new_tailscale_reader(
-            "server-status-display-missing-tailscale".into(),
-        );
+        let reader = TailscaleStatusReader::new("server-status-display-missing-tailscale".into());
         let first = reader
             .read_tailnet_devices(TAILSCALE_STATUS_REUSE)
             .unwrap_err()

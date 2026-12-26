@@ -41,7 +41,7 @@ impl BatteryReading {
 
 impl LocalBatteryStatus {
     /// Reads local battery status on the background executor.
-    pub(crate) fn new_local_battery_status(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async |status, cx| {
             let executor = cx.background_executor().clone();
             let mut reader = BatteryReader::default();

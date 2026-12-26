@@ -55,7 +55,7 @@ pub struct FeedPanelView {
 
 impl FeedPanelView {
     /// Create a collapsed panel for a feed in the board.
-    pub fn new_feed_panel(
+    pub fn new(
         board: Entity<StatusBoard>,
         index: usize,
         style: StatusStyle,
@@ -109,7 +109,7 @@ impl FeedPanelView {
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut panel = Self::new_feed_panel(
+        let mut panel = Self::new(
             board,
             index,
             style,

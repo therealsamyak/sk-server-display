@@ -120,7 +120,7 @@ pub(super) fn numeric_inputs<const N: usize>(
     fields: [(&'static str, u32); N],
     cx: &mut Context<StatusPicker>,
 ) -> [Entity<PickerInput>; N] {
-    fields.map(|(label, _)| cx.new(|cx| PickerInput::new_picker_input(label, "0", true, cx)))
+    fields.map(|(label, _)| cx.new(|cx| PickerInput::new(label, "0", true, cx)))
 }
 
 pub(super) fn write_numeric_inputs<const N: usize>(

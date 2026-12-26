@@ -7,6 +7,8 @@
 mod agent_panel;
 mod background;
 mod feed_expansion;
+mod feeds;
+mod fullscreen;
 mod layout;
 mod slideshow_swipe;
 mod toolbar;
@@ -14,25 +16,25 @@ mod update_dialog;
 
 use chrono::TimeZone as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels,
+    Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
     fonts::STATUS_MONO_FONT_FAMILY,
-    metrics::{StatusBoard, StatusCollector},
+    metrics::StatusBoard,
     platform::{
         IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence, update::finish_app_update,
     },
     startup::{StartupMilestone, log_startup_milestone},
-    wallpaper::{StatusCarousel, StatusPicker, StatusStyle},
+    wallpaper::StatusCarousel,
 };
 
 use super::{
-    btop::{BtopWindowClosed, BtopWindowView},
+    btop::BtopWindowView,
     format::status_clock_text_valid_for,
-    panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
+    panel::{CardedTailnetDevices, FeedPanelView},
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
@@ -146,7 +148,7 @@ struct BtopSession {
 }
 
 impl StatusView {
-    pub fn new_status_view(
+    pub fn new(
         settings: StatusViewSettings,
         board: Entity<StatusBoard>,
         carousel: Entity<StatusCarousel>,
@@ -158,7 +160,7 @@ impl StatusView {
         focus_handle.focus(window, cx);
         // The board emits events and does not notify, so the root view draws
         // again only for its own changes and for panel changes.
-        let battery = cx.new(LocalBatteryStatus::new_local_battery_status);
+        let battery = cx.new(LocalBatteryStatus::new);
         let subscriptions = vec![
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
@@ -259,41 +261,6 @@ impl StatusView {
         cx.notify();
     }
 
-    fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
-        let feeds = self.board.read(cx).status_feeds();
-        self.carded = CardedTailnetDevices::from_status_feeds(feeds);
-        self.panels = (0..feeds.len())
-            .map(|index| self.create_feed_panel(index, self.wallpaper.style, cx))
-            .collect();
-    }
-
-    fn create_feed_panel(
-        &self,
-        index: usize,
-        style: StatusStyle,
-        cx: &mut Context<Self>,
-    ) -> Entity<FeedPanelView> {
-        let battery = self.feed_battery(index, cx);
-        cx.new(|cx| {
-            FeedPanelView::new_feed_panel(
-                self.board.clone(),
-                index,
-                style,
-                self.carded.clone(),
-                battery,
-                cx,
-            )
-        })
-    }
-
-    fn feed_battery(&self, index: usize, cx: &App) -> Option<Entity<LocalBatteryStatus>> {
-        matches!(
-            self.board.read(cx).status_feeds()[index].spec.collector,
-            StatusCollector::Local(_)
-        )
-        .then(|| self.battery.clone())
-    }
-
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         let keep_awake = matches!(
             self.settings.power.read(cx).idle_power_state(),
@@ -302,180 +269,6 @@ impl StatusView {
         self.settings
             .power
             .update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
-    }
-
-    fn open_feed_details(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self
-            .board
-            .read(cx)
-            .status_feeds()
-            .get(index)
-            .and_then(|feed| feed.spec.collector.feed_expansion_group())
-        else {
-            return;
-        };
-        let board = self.board.clone();
-        let battery = self.feed_battery(index, cx);
-        let panel = cx.new(|cx| {
-            FeedPanelView::new_expanded_panel(board, index, self.wallpaper.style, battery, cx)
-        });
-        let close = cx.subscribe(&panel, move |view, _, _: &FeedDetailsClosed, cx| {
-            if !view.swipe_consumed && !view.swipe_in_motion() {
-                view.details.collapse_feed_card(index);
-                cx.notify();
-            }
-        });
-        let btop = Self::subscribe_status_btop(index, &panel, window, cx);
-        self.details.expand_feed_card(
-            index,
-            group,
-            FeedDetailsSession {
-                panel,
-                incoming: None,
-                _close: close,
-                _btop: btop,
-            },
-        );
-        cx.notify();
-    }
-
-    fn subscribe_status_btop(
-        index: usize,
-        panel: &Entity<FeedPanelView>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
-        cx.subscribe_in(
-            panel,
-            window,
-            move |view, _, _: &FeedBtopRequested, window, cx| {
-                if !view.swipe_consumed && !view.swipe_in_motion() {
-                    view.open_btop_window(index, window, cx);
-                }
-            },
-        )
-    }
-
-    /// Opens the btop window of a host, or brings an open one to that host.
-    fn open_btop_window(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .btop
-            .as_ref()
-            .is_some_and(|btop| btop.view.read(cx).btop_feed_index() == index)
-        {
-            return;
-        }
-        let board = self.board.clone();
-        let style = self.wallpaper.style;
-        let view = cx.new(|cx| BtopWindowView::new_btop_window(board, index, style, window, cx));
-        let close = cx.subscribe(&view, |view, _, _: &BtopWindowClosed, cx| {
-            view.btop = None;
-            cx.notify();
-        });
-        self.btop = Some(BtopSession {
-            view,
-            _close: close,
-        });
-        cx.notify();
-    }
-
-    /// Whether the status window covers its display, as a fullscreen
-    /// window or as a layer-shell surface.
-    pub(crate) fn status_is_fullscreen(&self, window: &Window) -> bool {
-        self.settings.layer_fullscreen || window.is_fullscreen()
-    }
-
-    fn wallpaper_browse_pending(&self, cx: &App) -> bool {
-        self.controller
-            .read_with(cx, |controller, _| controller.wallpaper_browse_pending())
-            .unwrap_or(false)
-    }
-
-    fn toggle_fullscreen(
-        &mut self,
-        _: &ToggleFullscreen,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.wallpaper_browse_pending(cx) {
-            return;
-        }
-        // A layer-shell surface cannot become a normal window, and a Wayland
-        // toplevel cannot choose its fullscreen output. The app opens a new
-        // status window in place of this one on the chosen display.
-        let reopen = self.settings.layer_fullscreen
-            || (!window.is_fullscreen() && cx.compositor_name() == "Wayland");
-        if !reopen {
-            window.toggle_fullscreen();
-            cx.notify();
-            return;
-        }
-        self.replace_wayland_window(!self.status_is_fullscreen(window), None, window, cx);
-    }
-
-    fn replace_wayland_window(
-        &self,
-        fullscreen: bool,
-        browse: Option<(WeakEntity<StatusPicker>, EntityId)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let controller = self.controller.clone();
-        let view = cx.entity();
-        let focus = window.focused(cx);
-        window.defer(cx, move |window, cx| {
-            match controller.update(cx, |controller, cx| {
-                controller.reopen_status_window(fullscreen, view, focus, cx)
-            }) {
-                Ok(true) => {
-                    window.remove_window();
-                    if let Some((picker, form)) = browse {
-                        // Start the portal after GPUI drops the old layer surface.
-                        cx.defer(move |cx| {
-                            if let Err(error) = controller
-                                .update(cx, |app, cx| app.browse_wallpaper_file(picker, form, cx))
-                            {
-                                log::debug!("cannot start the wallpaper chooser: {error:#}");
-                            }
-                        });
-                    }
-                }
-                Ok(false) if fullscreen => window.toggle_fullscreen(),
-                Ok(false) => {
-                    if let Some((picker, _)) = browse {
-                        let _ = picker.update(cx, |picker, cx| {
-                            picker.set_save_error(
-                                Some(
-                                    "Could not open the file chooser. Enter the image path.".into(),
-                                ),
-                                cx,
-                            )
-                        });
-                    }
-                }
-                Err(error) => log::debug!("status display closed: {error:#}"),
-            }
-        });
-    }
-
-    fn exit_fullscreen(&mut self, _: &ExitFullscreen, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_dialog.is_some() {
-            self.close_update_dialog(cx);
-        } else if self.preview.is_some() {
-            self.cancel_preview(window, cx);
-        } else if self.picker.is_some() {
-            self.close_picker(window, cx);
-        } else if self.agents_expanded() {
-            self.agents = None;
-            cx.notify();
-        } else if self.btop.take().is_some() || self.agents.take().is_some() {
-            cx.notify();
-        } else if !self.details.is_empty() {
-            self.details.collapse_all_feed_cards();
-            cx.notify();
-        } else if self.status_is_fullscreen(window) {
-            self.toggle_fullscreen(&ToggleFullscreen, window, cx);
-        }
     }
 
     fn quit(&mut self, _: &QuitStatusDisplay, _: &mut Window, cx: &mut Context<Self>) {

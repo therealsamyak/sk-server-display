@@ -124,7 +124,7 @@ struct PresenceCheck {
 
 impl StatusPresence {
     /// Applies the saved settings. The camera opens only when the user turned it on.
-    pub(crate) fn new_status_presence(
+    pub(crate) fn new(
         settings: PresenceSettings,
         power: Entity<StatusPower>,
         cx: &mut Context<Self>,

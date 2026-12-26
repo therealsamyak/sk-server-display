@@ -58,7 +58,7 @@ pub struct StatusFeed {
 
 impl StatusFeed {
     /// Creates a status feed with no reading yet.
-    pub fn new_status_feed(spec: StatusFeedSpec) -> Self {
+    pub fn new(spec: StatusFeedSpec) -> Self {
         Self {
             policy: FreshnessPolicy::from_poll_interval(spec.poll_interval),
             spec,
@@ -136,7 +136,7 @@ mod tests {
     use crate::metrics::{collector::StatusCollector, collectors::local::LocalCollector};
 
     fn host_feed() -> StatusFeed {
-        StatusFeed::new_status_feed(StatusFeedSpec {
+        StatusFeed::new(StatusFeedSpec {
             title: "server".into(),
             source: "local",
             collector: StatusCollector::Local(LocalCollector::default()),

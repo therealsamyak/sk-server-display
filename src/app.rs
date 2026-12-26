@@ -75,7 +75,7 @@ impl StatusDashboardProfile {
             settings,
             config,
             feeds,
-            carousel: StatusCarousel::new_status_carousel(playback, state_path, wallpapers),
+            carousel: StatusCarousel::new(playback, state_path, wallpapers),
         })
     }
 
@@ -84,7 +84,7 @@ impl StatusDashboardProfile {
         controls: Option<StatusPowerControls>,
         cx: &mut App,
     ) -> Entity<StatusDisplayApp> {
-        let board = StatusBoard::new_status_board(self.feeds, cx);
+        let board = StatusBoard::start(self.feeds, cx);
         let carousel = cx.new(|_| self.carousel);
         StatusDisplayApp::start_status_display(
             board,

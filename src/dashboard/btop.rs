@@ -54,7 +54,7 @@ struct BtopResizeDrag;
 
 impl BtopWindowView {
     /// Opens a centered btop window for the host feed at `index`.
-    pub fn new_btop_window(
+    pub fn new(
         board: Entity<StatusBoard>,
         index: usize,
         style: StatusStyle,
