@@ -100,12 +100,7 @@ impl StatusView {
     }
 
     /// Opens the btop window of a host, or brings an open one to that host.
-    pub(super) fn open_btop_window(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_btop_window(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .btop
             .as_ref()

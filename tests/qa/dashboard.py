@@ -71,13 +71,13 @@ def check_controls_with_expanded_card(
         # KWin drops a click that arrives together with the pointer in a new window.
         send_qa_input(helper, session, "move", str(WIDTH // 2), str(HEIGHT // 2))
         click_qa_word(helper, session, words, "Updated")
-        wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done")
+        card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
         send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
-        controls = wait_for_qa_frame(
-            session, frames / "card-expanded-controls.png", "windowed", "refresh", "quit", "local btop", "back",
-            region=(0, 20, WIDTH, 105),
+        wait_for_qa_frame(
+            session, frames / "card-expanded-controls.png", "windowed", "usage", "refresh", "quit",
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
-        click_qa_word(helper, session, controls, "btop")
+        click_qa_word(helper, session, card, "btop")
         wait_for_qa_frame(session, frames / "local-btop.png", "program", "close", "cpu", absent="no process data")
     finally:
         stop_process(running)
@@ -99,7 +99,7 @@ def check_unavailable_idle_inhibition(
         toolbar_labels = ("display", "windowed", "stay awake", "usage", "refresh", "quit", "settings")
         words = wait_for_qa_frame(
             session, frames / "idle-control.png", *toolbar_labels,
-            region=(0, 20, WIDTH, 105),
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         control_words = {"stay" if label == "stay awake" else label for label in toolbar_labels}
         tops = [int(word["top"]) for word in words if word["text"].lower() in control_words]

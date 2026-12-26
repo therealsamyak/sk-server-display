@@ -20,9 +20,9 @@ See the [configuration reference](docs/configuration.md) for all settings and th
 
 ## Desktop controls
 
-Tap the top-right edge or move the pointer there to reveal the toolbar. **Local btop** opens this computer’s CPU, memory, network and process view. To inspect a remote host, expand its card and select **btop**. Remote hosts need [Glances and `show_btop`](docs/configuration.md#hostfallback_device-and-hostshow_btop).
+Tap the top-right edge or move the pointer there to reveal the toolbar. Expand a local or remote host card and select **btop** to see CPU, memory, network and processes. Remote hosts need [Glances and `show_btop`](docs/configuration.md#hostfallback_device-and-hostshow_btop).
 
-Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F11), and **Quit** (Ctrl+Q or Command+Q). **Back** (Esc) dismisses the current overlay or expanded cards. Dialogs have their own close buttons.
+Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F11), and **Quit** (Ctrl+Q or Command+Q). Press **Esc** to dismiss the current overlay or expanded cards. Dialogs have their own close buttons.
 
 ## Coding agent usage
 
