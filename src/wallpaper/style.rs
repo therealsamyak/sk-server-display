@@ -106,6 +106,23 @@ impl StyleTone {
     pub fn status_color(self) -> Hsla {
         Hsla::from(rgb(self.0)).opacity(self.1)
     }
+
+    /// Mix each red, green, blue and opacity value, from `self` at 0 to `to` at 1.
+    fn blend(self, to: Self, progress: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * progress;
+        let [_, red, green, blue] = self.0.to_be_bytes();
+        let [_, to_red, to_green, to_blue] = to.0.to_be_bytes();
+        let channel = |from: u8, to: u8| mix(from.into(), to.into()).round() as u8;
+        Self(
+            u32::from_be_bytes([
+                0,
+                channel(red, to_red),
+                channel(green, to_green),
+                channel(blue, to_blue),
+            ]),
+            mix(self.1, to.1),
+        )
+    }
 }
 
 /// Opaque tone from a hex color.
@@ -200,6 +217,35 @@ impl PaletteColors {
 }
 
 impl StylePalette {
+    /// Colors between two palettes, for controls that stay in place while the wallpaper slides.
+    pub fn blend(self, to: Self, progress: f32) -> Self {
+        let progress = progress.clamp(0., 1.);
+        macro_rules! blend_tones {
+            ($($tone:ident),+ $(,)?) => {
+                Self { $($tone: self.$tone.blend(to.$tone, progress)),+ }
+            };
+        }
+        blend_tones!(
+            background,
+            scrim,
+            shade,
+            panel,
+            panel_border,
+            track,
+            text,
+            muted,
+            faint,
+            ok,
+            warn,
+            bad,
+            info,
+            receive,
+            send,
+            clock,
+            date,
+        )
+    }
+
     const fn with_clock(mut self, clock: u32) -> Self {
         self.clock = solid(clock);
         self

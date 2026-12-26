@@ -354,6 +354,18 @@ impl StatusView {
         }
     }
 
+    /// Colors of the fixed controls. They follow a slide from one wallpaper to the next.
+    pub(super) fn fixed_controls_theme(&self, window: &Window, cx: &Context<Self>) -> StatusTheme {
+        let palette = self.wallpaper.style.palette;
+        StatusTheme(match self.slide_positions(window, cx) {
+            Some((offset, _, id)) => palette.blend(
+                self.carousel.read(cx).wallpaper_style(id).palette,
+                offset.abs() / window.viewport_size().width,
+            ),
+            None => palette,
+        })
+    }
+
     /// Move each wallpaper, shade, clock, and set of feed cards as one page.
     pub(super) fn slideshow_pages(
         &self,
@@ -376,6 +388,8 @@ impl StatusView {
                 .size_full()
                 .overflow_hidden()
                 .bg(theme.background())
+                // Cards inherit this color, so each page needs its own.
+                .text_color(theme.text())
                 .children(image.map(|image| {
                     img(image)
                         .absolute()

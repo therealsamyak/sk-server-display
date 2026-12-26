@@ -56,3 +56,16 @@ fn parses_style_names_in_kebab_case() {
     assert_eq!(holder.style, StatusStyleName::YolandaEvernight);
     assert!(toml::from_str::<Holder>("style = \"unknown\"").is_err());
 }
+
+#[test]
+fn blended_palettes_start_and_end_at_their_wallpapers() {
+    let tone = |red_green_blue, opacity| StyleTone(red_green_blue, opacity);
+    let middle = tone(0x000000, 0.0).blend(tone(0xff8040, 1.0), 0.5);
+    assert_eq!((middle.0, middle.1), (0x804020, 0.5));
+
+    let [from, to] =
+        [ALL_STATUS_STYLES[0], ALL_STATUS_STYLES[1]].map(|name| status_style_by_name(name).palette);
+    assert_eq!(from.blend(to, 0.).text.0, from.text.0);
+    assert_eq!(from.blend(to, 1.).panel.0, to.panel.0);
+    assert_eq!(from.blend(to, 7.).text.0, to.text.0);
+}

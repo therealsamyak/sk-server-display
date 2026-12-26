@@ -402,6 +402,7 @@ impl Render for StatusView {
                 root.child(self.slideshow_drag_surface(cx))
             })
             .when(toolbar_present, |root| {
+                let theme = self.fixed_controls_theme(window, cx);
                 root.child(self.toolbar(s, theme, window, show_window_controls, cx))
             })
             .children(
