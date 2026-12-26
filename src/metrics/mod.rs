@@ -1,25 +1,25 @@
 pub(crate) mod agent_usage;
+mod board;
+mod collector;
 mod collectors;
-mod status_board;
-mod status_collector;
-mod status_config;
-mod status_feed;
-mod status_freshness;
+mod config;
+mod feed;
+mod freshness;
 #[cfg(test)]
-mod status_lan_tests;
-mod status_model;
+mod lan_tests;
+mod model;
 
-pub(crate) use status_board::{StatusBoard, StatusFeedUpdated};
-pub(crate) use status_collector::{FeedExpansionGroup, StatusCollector};
-pub(crate) use status_config::{
+pub(crate) use board::{StatusBoard, StatusFeedUpdated};
+pub(crate) use collector::{FeedExpansionGroup, StatusCollector};
+pub(crate) use config::{
     StatusConfig, StatusConfigFile, StatusFeedSpec, build_status_feeds, default_status_config_path,
     load_status_config, status_state_path,
 };
-pub(crate) use status_feed::{HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
-pub(crate) use status_freshness::FeedFreshness;
+pub(crate) use feed::{HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
+pub(crate) use freshness::FeedFreshness;
 #[cfg(test)]
-pub(crate) use status_model::ServiceHeartbeat;
-pub(crate) use status_model::{
+pub(crate) use model::ServiceHeartbeat;
+pub(crate) use model::{
     DiskHealth, DiskState, FeedData, HostMetrics, HostPresence, ServiceHealth, ServiceState,
     TailnetDevice,
 };

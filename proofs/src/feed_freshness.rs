@@ -1,7 +1,7 @@
 //! Feed freshness: the state only moves forward as data ages, and the reported
 //! wait ends exactly when the state changes.
 
-#[path = "../../src/metrics/status_freshness.rs"]
+#[path = "../../src/metrics/freshness.rs"]
 mod freshness;
 
 #[cfg(kani)]

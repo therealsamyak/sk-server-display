@@ -5,9 +5,9 @@
 //! order `StatusPresence` does (see `display_hold.rs`, `display_power.rs` and
 //! `session.rs`), and models the physical display beside them.
 
-#[path = "../../src/platform/status_presence/display_sleep.rs"]
+#[path = "../../src/platform/presence/display_sleep.rs"]
 mod display_sleep;
-#[path = "../../src/platform/status_presence/tracker.rs"]
+#[path = "../../src/platform/presence/tracker.rs"]
 mod tracker;
 
 #[cfg(kani)]
