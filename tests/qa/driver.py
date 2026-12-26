@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from status_display_bench import NestedSession
+from session import NestedSession
 
 
 class DashboardCheckFailed(RuntimeError):
@@ -29,7 +29,7 @@ def build_qa_input(output: Path) -> None:
     subprocess.run(
         [
             "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I/usr/include/KWayland",
-            str(Path(__file__).with_name("status_display_qa_input.cpp")),
+            str(Path(__file__).with_name("input.cpp")),
             "-o", str(output), *shlex.split(flags), "-lKWaylandClient",
         ],
         check=True,

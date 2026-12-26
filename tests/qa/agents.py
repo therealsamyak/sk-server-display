@@ -3,8 +3,8 @@ from datetime import datetime, time, timedelta, timezone
 import json
 from pathlib import Path
 
-from status_display_bench import NestedSession, start_app
-from status_display_qa_driver import click_qa_word, send_qa_input, wait_for_qa_frame
+from session import NestedSession, stop_process, start_app
+from driver import click_qa_word, send_qa_input, wait_for_qa_frame
 
 
 def check_agent_usage(
@@ -48,4 +48,4 @@ def check_agent_usage(
         send_qa_input(helper, session, "type", "p")
         wait_for_qa_frame(session, frames / "expanded.png", "cached today", "8.72m", absent="expand")
     finally:
-        running.stop()
+        stop_process(running)
