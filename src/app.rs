@@ -84,7 +84,7 @@ impl StatusDashboardProfile {
         controls: Option<StatusPowerControls>,
         cx: &mut App,
     ) -> Entity<StatusDisplayApp> {
-        let board = StatusBoard::start(self.feeds, cx);
+        let board = StatusBoard::start(self.feeds, None, cx);
         let carousel = cx.new(|_| self.carousel);
         StatusDisplayApp::start_status_display(
             board,

@@ -115,6 +115,14 @@ def check_agent_usage(
                 raise AssertionError("Switching the source must not request the summary again")
             send_qa_input(helper, session, "type", "r")
             words = wait_for_qa_frame(session, frames / "usage-denied.png", "denied access")
+            # Changing a host rebuilds the board. A pinned proxy must stay selected.
+            config.write_text(config.read_text().replace("Studio", "Office"), encoding="utf-8")
+            send_qa_input(helper, session, "type", "r")
+            wait_for_qa_frame(session, frames / "usage-refresh.png", "office", "usage")
+            send_qa_input(helper, session, "type", "u")
+            words = wait_for_qa_frame(
+                session, frames / "usage-pinned.png", "denied access", absent="8.72m",
+            )
             click_qa_word(helper, session, words, "Local")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
             click_qa_word(helper, session, words, "Done")
