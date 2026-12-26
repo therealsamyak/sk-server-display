@@ -156,6 +156,8 @@ pub struct StatusPlayback {
     /// Hide the Dock icon on macOS or the taskbar button on Windows. Off when absent.
     #[serde(default)]
     pub hide_app_icon: bool,
+    #[serde(default)]
+    pub usage_range: crate::metrics::agent_usage::UsageRange,
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
@@ -168,6 +170,7 @@ impl Default for StatusPlayback {
     fn default() -> Self {
         Self {
             hide_app_icon: false,
+            usage_range: Default::default(),
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),
             imports: Vec::new(),

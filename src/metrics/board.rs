@@ -9,7 +9,9 @@ use crate::{
     metrics::config::StatusFeedSpec,
     metrics::feed::StatusFeed,
     metrics::freshness::FeedFreshness,
+    metrics::{StatusCollector, agent_usage::UsageRange},
     startup::{StartupMilestone, log_startup_milestone},
+    wallpaper::StatusCarousel,
 };
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 
@@ -28,6 +30,7 @@ struct FeedPoll {
 
 /// Status board model: all feeds and the poll loop.
 pub struct StatusBoard {
+    carousel: Entity<StatusCarousel>,
     feeds: Vec<StatusFeed>,
     polls: Vec<FeedPoll>,
     started_at: Instant,
@@ -37,7 +40,16 @@ pub struct StatusBoard {
 
 impl StatusBoard {
     /// Creates the status board entity and starts the poll loop.
-    pub fn start(specs: Vec<StatusFeedSpec>, cx: &mut App) -> Entity<Self> {
+    pub fn start(
+        mut specs: Vec<StatusFeedSpec>,
+        carousel: Entity<StatusCarousel>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        for spec in &mut specs {
+            if let StatusCollector::Usage(usage) = &mut spec.collector {
+                usage.range = carousel.read(cx).state.usage_range;
+            }
+        }
         let board = cx.new(|cx: &mut Context<Self>| {
             let started_at = Instant::now();
             let wake_subscription = cx.on_system_wake({
@@ -48,6 +60,7 @@ impl StatusBoard {
                 }
             });
             Self {
+                carousel,
                 polls: specs
                     .iter()
                     .map(|_| FeedPoll {
@@ -63,6 +76,31 @@ impl StatusBoard {
         });
         board.update(cx, |board, cx| board.poll_feeds(false, cx));
         board
+    }
+
+    pub fn choose_usage_range(&mut self, index: usize, range: UsageRange, cx: &mut Context<Self>) {
+        let feed = &mut self.feeds[index];
+        let StatusCollector::Usage(collector) = &mut feed.spec.collector else {
+            return;
+        };
+        if collector.range == range {
+            return;
+        }
+        self.carousel.update(cx, |carousel, _| {
+            let mut next = carousel.state.clone();
+            next.usage_range = range;
+            if let Err(error) = carousel.update_status_playback(next) {
+                log::warn!("could not save usage range: {error}");
+                carousel.state.usage_range = range;
+            }
+        });
+        collector.range = range;
+        feed.clear_reading();
+        // Cancel the old completion so a slow response cannot replace the selected range.
+        self.polls[index].task = None;
+        self.start_feed_poll(index, Instant::now(), cx);
+        self.schedule_next_poll(cx);
+        cx.emit(StatusFeedUpdated { index });
     }
 
     /// Starts a poll of every feed now, unless one is already running.

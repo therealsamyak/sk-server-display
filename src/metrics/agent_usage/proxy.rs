@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::{Date, macros::format_description};
 use ureq::http::Uri;
 
-use super::{DailyTokens, Tokens, UsageSummary};
+use super::{TokenBuckets, Tokens, UsageRange, UsageSummary};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +32,23 @@ impl UsageProxy {
         Self { config, agent }
     }
 
-    pub fn read(&self) -> Result<UsageSummary, &'static str> {
+    pub fn read(&self, range: UsageRange) -> Result<UsageSummary, &'static str> {
         let url = self
             .config
             .endpoint()
             .map_err(|_| "Check the usage proxy URL in the profile.")?;
         let mut request = self.agent.get(url).header("Accept", "application/json");
+        if range != UsageRange::Week {
+            request = request.query(
+                "range",
+                match range {
+                    UsageRange::Hours => "24h",
+                    UsageRange::Month => "30d",
+                    UsageRange::Quarter => "90d",
+                    UsageRange::Week => unreachable!(),
+                },
+            );
+        }
         if let Some(name) = &self.config.token_env {
             let token = env::var(name)
                 .ok()
@@ -60,8 +71,11 @@ impl UsageProxy {
             .map_err(|_| "Could not read the usage summary.")?;
         let payload: ProxySummary = serde_json::from_slice(&bytes)
             .map_err(|_| "The proxy returned an invalid usage summary.")?;
+        if payload.days.len() != range.count() {
+            return Err("This proxy does not provide the selected range.");
+        }
         payload
-            .try_into()
+            .into_summary(range)
             .map_err(|_| "The proxy returned an invalid usage summary.")
     }
 }
@@ -101,8 +115,9 @@ fn is_tailscale_address(ip: IpAddr) -> bool {
 
 #[derive(Deserialize)]
 struct ProxySummary {
-    start_date: String,
-    days: DailyTokens,
+    start_date: Option<String>,
+    start_time: Option<String>,
+    days: TokenBuckets,
     #[serde(default)]
     providers: ProviderDays,
     tokens: Option<Tokens>,
@@ -113,31 +128,54 @@ struct ProxySummary {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ProviderDays {
-    codex: DailyTokens,
-    claude: DailyTokens,
+    codex: Option<TokenBuckets>,
+    claude: Option<TokenBuckets>,
 }
 
-impl TryFrom<ProxySummary> for UsageSummary {
-    type Error = anyhow::Error;
-
-    fn try_from(payload: ProxySummary) -> anyhow::Result<Self> {
-        let start = Date::parse(
-            &payload.start_date,
-            format_description!("[year]-[month]-[day]"),
-        )?;
-        ensure!(start.checked_add(time::Duration::days(6)).is_some());
-        let ProviderDays { codex, claude } = payload.providers;
-        for ((total, codex), claude) in payload.days.iter().zip(codex).zip(claude) {
+impl ProxySummary {
+    fn into_summary(self, range: UsageRange) -> anyhow::Result<UsageSummary> {
+        let payload = self;
+        let count = range.count();
+        ensure!(payload.days.len() == count);
+        let (start, hourly_start) = if range == UsageRange::Hours {
+            let time = time::OffsetDateTime::parse(
+                payload
+                    .start_time
+                    .as_deref()
+                    .context("missing start_time")?,
+                &time::format_description::well_known::Rfc3339,
+            )?;
+            ensure!(time.checked_add(time::Duration::DAY).is_some());
+            (time.date(), Some(time))
+        } else {
+            let date = Date::parse(
+                payload
+                    .start_date
+                    .as_deref()
+                    .context("missing start_date")?,
+                format_description!("[year]-[month]-[day]"),
+            )?;
+            ensure!(
+                date.checked_add(time::Duration::days(count as i64 - 1))
+                    .is_some()
+            );
+            (date, None)
+        };
+        let codex = payload.providers.codex.unwrap_or_else(|| vec![0; count]);
+        let claude = payload.providers.claude.unwrap_or_else(|| vec![0; count]);
+        ensure!(codex.len() == count && claude.len() == count);
+        for ((total, &codex), &claude) in payload.days.iter().zip(&codex).zip(&claude) {
             ensure!(codex.checked_add(claude).is_some_and(|sum| sum <= *total));
         }
-        let week = payload
+        let total = payload
             .days
             .iter()
             .try_fold(0u64, |sum, count| sum.checked_add(*count))
-            .context("weekly token total overflow")?;
-        ensure!(payload.tokens.is_none_or(|tokens| tokens.total() <= week));
-        Ok(Self {
+            .context("token total overflow")?;
+        ensure!(payload.tokens.is_none_or(|tokens| tokens.total() <= total));
+        Ok(UsageSummary {
             start,
+            hourly_start,
             days: payload.days,
             codex,
             claude,
@@ -152,7 +190,7 @@ mod tests {
     use super::*;
 
     fn read(wire: &str) -> anyhow::Result<UsageSummary> {
-        serde_json::from_str::<ProxySummary>(wire)?.try_into()
+        serde_json::from_str::<ProxySummary>(wire)?.into_summary(UsageRange::Week)
     }
 
     #[test]

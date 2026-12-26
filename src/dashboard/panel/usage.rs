@@ -3,12 +3,12 @@
 
 use gpui::{AnyElement, Div, FontWeight, Hsla, WeakEntity, div, prelude::*, relative, rgb};
 
-use super::frame::{empty_body, feed_panel, status_dot, summary_panel};
+use super::frame::{feed_panel, status_dot, summary_panel};
 use super::{FeedPanelView, FeedView, PANEL_LINE_HEIGHT};
-use crate::dashboard::elements::{centered_row, status_column, status_text};
+use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::FeedData;
-use crate::metrics::agent_usage::{Tokens, UsageReading, UsageSummary, week_total};
+use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
 use chart::{CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -59,22 +59,22 @@ fn percent(count: u64, total: u64) -> String {
 /// Providers with usage, largest first. Tokens that a proxy does not assign to
 /// Codex or Claude Code form their own series.
 fn provider_series(codex: Hsla, data: &UsageSummary) -> Vec<Series> {
-    let mut other = data.days;
-    for ((other, codex), claude) in other.iter_mut().zip(data.codex).zip(data.claude) {
-        *other = other.saturating_sub(codex.saturating_add(claude));
+    let mut other = data.days.clone();
+    for ((other, codex), claude) in other.iter_mut().zip(&data.codex).zip(&data.claude) {
+        *other = other.saturating_sub(codex.saturating_add(*claude));
     }
-    let known = week_total(&data.codex) > 0 || week_total(&data.claude) > 0;
+    let known = range_total(&data.codex) > 0 || range_total(&data.claude) > 0;
     let other_name = if known { "Other" } else { "All models" };
     let mut series: Vec<Series> = [
-        ("Codex", codex, data.codex),
-        ("Claude Code", rgb(CLAUDE_COLOR).into(), data.claude),
+        ("Codex", codex, data.codex.clone()),
+        ("Claude Code", rgb(CLAUDE_COLOR).into(), data.claude.clone()),
         (other_name, rgb(OTHER_COLOR).into(), other),
     ]
     .into_iter()
     .map(|(name, color, days)| Series { name, color, days })
-    .filter(|series| week_total(&series.days) > 0)
+    .filter(|series| range_total(&series.days) > 0)
     .collect();
-    series.sort_by_key(|series| std::cmp::Reverse(week_total(&series.days)));
+    series.sort_by_key(|series| std::cmp::Reverse(range_total(&series.days)));
     series
 }
 
@@ -94,8 +94,8 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
     let data = reading.summary().ok()?;
     if matches!(reading, UsageReading::Local(_)) && data.incomplete {
         Some("Some local session records could not be verified.")
-    } else if week_total(&data.days) == 0 {
-        Some("No usage in the last seven days")
+    } else if range_total(&data.days) == 0 {
+        Some("No usage in this range")
     } else {
         None
     }
@@ -105,16 +105,17 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
 pub(super) fn usage_detail_height(reading: &UsageReading) -> f32 {
     let label = LABEL_SIZE * PANEL_LINE_HEIGHT;
     let total = TOTAL_SIZE * TOTAL_LINE_HEIGHT + label;
+    let controls = 30. + SECTION_GAP;
     let Ok(data) = reading.summary() else {
-        return 2. * label;
+        return controls + 2. * label;
     };
-    let mut height = total;
-    let providers = [data.codex, data.claude]
+    let mut height = total + controls;
+    let providers = [&data.codex, &data.claude]
         .iter()
-        .filter(|days| week_total(days) > 0)
+        .filter(|days| range_total(days) > 0)
         .count();
-    let known = week_total(&data.codex).saturating_add(week_total(&data.claude));
-    let providers = providers + usize::from(week_total(&data.days) > known);
+    let known = range_total(&data.codex).saturating_add(range_total(&data.claude));
+    let providers = providers + usize::from(range_total(&data.days) > known);
     if providers > 0 {
         height += SECTION_GAP
             + providers as f32 * PROVIDER_SIZE * PANEL_LINE_HEIGHT
@@ -136,7 +137,12 @@ pub(super) fn usage_detail_height(reading: &UsageReading) -> f32 {
     height
 }
 
-pub(super) fn usage_panel(s: Scale, view: &FeedView, selected_day: Option<usize>) -> Div {
+pub(super) fn usage_panel(
+    s: Scale,
+    view: &FeedView,
+    range: UsageRange,
+    selected_day: Option<usize>,
+) -> Div {
     let theme = StatusTheme(view.style.palette);
     let reading = match view.reading() {
         Some(FeedData::Usage(reading)) => Some(reading),
@@ -144,20 +150,51 @@ pub(super) fn usage_panel(s: Scale, view: &FeedView, selected_day: Option<usize>
     };
     let (Some(scroll), Some(panel)) = (view.detail_scroll, view.close_details.as_ref()) else {
         let data = reading.and_then(|reading| reading.summary().ok());
-        let fact = data.map(|data| format!("{} today", tokens(data.days[6])));
+        let fact = Some(data.map_or_else(
+            || range.label().to_owned(),
+            |data| format!("{} · {}", tokens(range_total(&data.days)), range.label()),
+        ));
         let graph =
             data.map(|data| usage_sparkline(s, provider_series(theme.text(), data), view.dim()));
         return summary_panel(s, view, graph, fact, div().into_any_element(), true)
             .justify_center()
             .gap_0();
     };
-    let Some(reading) = reading else {
-        return feed_panel(s, view, None, empty_body(s, view, false), false);
-    };
-    let content = match reading.summary() {
-        Ok(data) => usage_details(s, theme, data, usage_note(reading), selected_day, panel),
-        Err(message) => {
-            status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(message))
+    let switch = centered_row()
+        .flex_none()
+        .gap(s(2.))
+        .p(s(2.))
+        .rounded(s(8.))
+        .bg(theme.track())
+        .children(UsageRange::ALL.map(|choice| {
+            let panel = panel.clone();
+            panel_button(s, choice.label(), 26.)
+                .rounded(s(6.))
+                .aria_label(choice.label())
+                .text_color(theme.muted())
+                .hover(move |button| button.text_color(theme.text()))
+                .when(choice == range, |button| {
+                    button.bg(theme.panel()).text_color(theme.text())
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.usage_day = None;
+                        panel.board.update(cx, |board, cx| {
+                            board.choose_usage_range(panel.index, choice, cx)
+                        });
+                    });
+                })
+                .child(choice.label())
+        }));
+    let content = match reading {
+        Some(reading) => match reading.summary() {
+            Ok(data) => usage_details(s, theme, data, usage_note(reading), selected_day, panel),
+            Err(message) => {
+                status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(message))
+            }
+        },
+        None => {
+            status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child("Loading usage…"))
         }
     };
     let body = div()
@@ -166,7 +203,12 @@ pub(super) fn usage_panel(s: Scale, view: &FeedView, selected_day: Option<usize>
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .child(content);
+        .child(
+            status_column()
+                .gap(s(SECTION_GAP))
+                .child(centered_row().child(switch))
+                .child(content),
+        );
     feed_panel(s, view, None, body.into_any_element(), false)
 }
 
@@ -178,7 +220,7 @@ fn usage_details(
     selected_day: Option<usize>,
     panel: &WeakEntity<FeedPanelView>,
 ) -> Div {
-    let week = week_total(&data.days);
+    let total_tokens = range_total(&data.days);
     let series = provider_series(theme.text(), data);
     let label = |text: String| status_text(s(LABEL_SIZE), theme.muted()).child(text);
     let total = div().flex().items_start().justify_between().child(
@@ -188,24 +230,29 @@ fn usage_details(
                     .text_size(s(TOTAL_SIZE))
                     .line_height(relative(TOTAL_LINE_HEIGHT))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tokens(week)),
+                    .child(tokens(total_tokens)),
             )
-            .child(label(format!(
-                "Last 7 days · {} today",
-                tokens(data.days[6])
-            ))),
+            .child(label(if data.hourly_start.is_some() {
+                "Past 24 hours".to_string()
+            } else {
+                format!(
+                    "Last {} days · {} today",
+                    data.days.len(),
+                    tokens(*data.days.last().unwrap())
+                )
+            })),
     );
     let providers = (!series.is_empty()).then(|| {
         status_column()
             .gap(s(ROW_GAP))
             .children(series.iter().map(|series| {
-                let count = week_total(&series.days);
+                let count = range_total(&series.days);
                 centered_row()
                     .gap(s(10.))
                     .text_size(s(PROVIDER_SIZE))
                     .child(status_dot(s, series.color))
                     .child(div().flex_1().min_w_0().truncate().child(series.name))
-                    .child(label(percent(count, week)))
+                    .child(label(percent(count, total_tokens)))
                     .child(
                         div()
                             .min_w(s(56.))
@@ -292,10 +339,11 @@ mod tests {
     #[test]
     fn only_local_read_errors_warn_about_unreadable_sessions() {
         let summary = UsageSummary {
+            hourly_start: None,
             start: time::macros::date!(2026 - 12 - 19),
-            days: [1; 7],
-            codex: [1; 7],
-            claude: [0; 7],
+            days: vec![1; 7],
+            codex: vec![1; 7],
+            claude: vec![0; 7],
             tokens: None,
             incomplete: true,
         };
@@ -327,10 +375,11 @@ mod tests {
     #[test]
     fn proxy_tokens_without_a_known_provider_get_their_own_series() {
         let data = |codex, claude| UsageSummary {
+            hourly_start: None,
             start: time::macros::date!(2026 - 12 - 19),
-            days: [10; 7],
-            codex: [codex; 7],
-            claude: [claude; 7],
+            days: vec![10; 7],
+            codex: vec![codex; 7],
+            claude: vec![claude; 7],
             tokens: None,
             incomplete: false,
         };

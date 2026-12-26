@@ -74,6 +74,12 @@ impl StatusFeed {
         self.data.is_some() || self.last_error.is_some()
     }
 
+    pub(super) fn clear_reading(&mut self) {
+        self.data = None;
+        self.last_success_at = None;
+        self.last_error = None;
+    }
+
     /// Stores a poll result and reports whether its data, history, or error changed.
     pub fn record_feed_poll(&mut self, result: anyhow::Result<FeedData>) -> bool {
         match result {

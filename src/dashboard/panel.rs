@@ -208,7 +208,7 @@ impl Render for FeedPanelView {
                 StatusCollector::Kuma(_) => services_panel(s, &view),
                 StatusCollector::Scrutiny(_) => disks_panel(s, &view),
                 StatusCollector::Tailscale(_) => tailnet_panel(s, &view, &self.carded),
-                StatusCollector::Usage(_) => usage_panel(s, &view, self.usage_day),
+                StatusCollector::Usage(usage) => usage_panel(s, &view, usage.range, self.usage_day),
             }
         };
         self.redraw.schedule_status_redraw(cx);

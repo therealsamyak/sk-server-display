@@ -26,17 +26,53 @@ type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const GUARD_BYTES: usize = 256;
 
-/// Token totals for seven days, oldest first and ending today.
-pub(crate) type DailyTokens = [u64; 7];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum UsageRange {
+    #[serde(rename = "24h")]
+    Hours,
+    #[default]
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    #[serde(rename = "90d")]
+    Quarter,
+}
+
+impl UsageRange {
+    pub const ALL: [Self; 4] = [Self::Hours, Self::Week, Self::Month, Self::Quarter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hours => "Past 24h",
+            Self::Week => "7 days",
+            Self::Month => "30 days",
+            Self::Quarter => "90 days",
+        }
+    }
+
+    fn count(self) -> usize {
+        match self {
+            Self::Hours => 24,
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Quarter => 90,
+        }
+    }
+}
+
+/// Hourly or daily totals, oldest first.
+pub(crate) type TokenBuckets = Vec<u64>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsageSummary {
     pub start: Date,
+    pub hourly_start: Option<OffsetDateTime>,
     /// All providers. A proxy can count more than `codex` and `claude` together.
-    pub days: DailyTokens,
-    pub codex: DailyTokens,
-    pub claude: DailyTokens,
-    /// The week by token type, when the source reports it.
+    pub days: TokenBuckets,
+    pub codex: TokenBuckets,
+    pub claude: TokenBuckets,
+    /// The selected range by token type, when the source reports it.
     pub tokens: Option<Tokens>,
     pub incomplete: bool,
 }
@@ -57,12 +93,15 @@ impl UsageReading {
     }
 
     pub fn is_empty(&self) -> bool {
-        matches!(self, Self::Local(data) if week_total(&data.days) == 0 && !data.incomplete)
+        matches!(self, Self::Local(data) if range_total(&data.days) == 0 && !data.incomplete)
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct UsageCollector(Source);
+pub(crate) struct UsageCollector {
+    source: Source,
+    pub range: UsageRange,
+}
 
 #[derive(Clone)]
 enum Source {
@@ -74,62 +113,102 @@ impl fmt::Debug for UsageCollector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UsageCollector")
-            .field("proxy", &matches!(self.0, Source::Proxy(_)))
+            .field("proxy", &matches!(self.source, Source::Proxy(_)))
             .finish_non_exhaustive()
     }
 }
 
 impl UsageCollector {
     pub fn new(proxy: Option<UsageProxyConfig>) -> Self {
-        Self(match proxy {
-            Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config))),
-            None => Source::Local(Arc::default()),
-        })
+        Self {
+            range: UsageRange::default(),
+            source: match proxy {
+                Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config))),
+                None => Source::Local(Arc::default()),
+            },
+        }
     }
 
     pub fn read_usage(&self) -> UsageReading {
-        match &self.0 {
-            Source::Local(reader) => {
-                UsageReading::Local(reader.lock().unwrap_or_else(PoisonError::into_inner).read())
-            }
-            Source::Proxy(proxy) => UsageReading::Proxy(proxy.read()),
+        match &self.source {
+            Source::Local(reader) => UsageReading::Local(
+                reader
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .read(self.range),
+            ),
+            Source::Proxy(proxy) => UsageReading::Proxy(proxy.read(self.range)),
         }
     }
 }
 
 #[derive(Default)]
 struct UsageReader {
+    cached_start: Option<Date>,
     headers: HashMap<PathBuf, CachedHeader>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
 
 impl UsageReader {
-    fn read(&mut self) -> UsageSummary {
+    fn read(&mut self, range: UsageRange) -> UsageSummary {
         let home = dirs::home_dir();
         let codex = transcript_root("CODEX_HOME", home.as_deref(), ".codex");
         let claude = transcript_root("CLAUDE_CONFIG_DIR", home.as_deref(), ".claude")
             .map(|home| home.join("projects"));
-        self.read_roots(
+        let now = OffsetDateTime::now_utc();
+        self.read_range(
             codex.as_deref(),
             claude.as_deref(),
-            local_date(OffsetDateTime::now_utc()),
+            local_date(now),
+            range,
+            now,
         )
     }
 
+    #[cfg(test)]
     fn read_roots(
         &mut self,
         codex: Option<&Path>,
         claude: Option<&Path>,
         today: Date,
     ) -> UsageSummary {
-        let start = today - Duration::days(6);
+        self.read_range(
+            codex,
+            claude,
+            today,
+            UsageRange::Week,
+            OffsetDateTime::now_utc(),
+        )
+    }
+
+    fn read_range(
+        &mut self,
+        codex: Option<&Path>,
+        claude: Option<&Path>,
+        today: Date,
+        range: UsageRange,
+        now: OffsetDateTime,
+    ) -> UsageSummary {
+        let hourly_start = (range == UsageRange::Hours).then(|| {
+            let start = now - Duration::DAY;
+            start.to_offset(UtcOffset::local_offset_at(start).unwrap_or(UtcOffset::UTC))
+        });
+        let start = hourly_start
+            .map(local_date)
+            .unwrap_or_else(|| today - Duration::days(range.count() as i64 - 1));
+        // Previously pruned records must be read again when widening the range.
+        if self.cached_start.is_some_and(|old| start < old) {
+            self.files.clear();
+        }
+        self.cached_start = Some(start);
         // Allow for the full range of timezone offsets when using filesystem timestamps.
         let modified_since = SystemTime::from((start - Duration::DAY).midnight().assume_utc());
         let mut summary = UsageSummary {
             start,
-            days: [0; 7],
-            codex: [0; 7],
-            claude: [0; 7],
+            hourly_start,
+            days: vec![0; range.count()],
+            codex: vec![0; range.count()],
+            claude: vec![0; range.count()],
             tokens: Some(Tokens::default()),
             incomplete: false,
         };
@@ -298,14 +377,22 @@ impl UsageReader {
     }
 }
 
-pub(crate) fn week_total(days: &DailyTokens) -> u64 {
+pub(crate) fn range_total(days: &[u64]) -> u64 {
     days.iter().copied().fold(0, u64::saturating_add)
 }
 
 impl UsageSummary {
     fn add(&mut self, provider: Provider, event: Event) {
-        let index = (event.day - self.start).whole_days();
-        if !(0..7).contains(&index) {
+        let index = if let Some(start) = self.hourly_start {
+            let elapsed = event.timestamp - start;
+            if elapsed.is_negative() || elapsed > Duration::DAY {
+                return;
+            }
+            elapsed.whole_hours().min(23)
+        } else {
+            (event.day - self.start).whole_days()
+        };
+        if !(0..self.days.len() as i64).contains(&index) {
             return;
         }
         let provider_days = match provider {

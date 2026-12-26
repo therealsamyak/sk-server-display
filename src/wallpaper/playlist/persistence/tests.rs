@@ -36,6 +36,9 @@ selection = "plain"
     assert_eq!(state.presence, PresenceSettings::default());
     assert!(!state.presence.enabled);
     assert!(!state.hide_app_icon);
+    use crate::metrics::agent_usage::UsageRange;
+    assert_eq!(state.usage_range, UsageRange::Week);
+    state.usage_range = UsageRange::Quarter;
 
     state.presence = PresenceSettings {
         enabled: true,
@@ -47,6 +50,7 @@ selection = "plain"
     let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
     assert_eq!(saved.presence, state.presence);
     assert!(saved.hide_app_icon);
+    assert_eq!(saved.usage_range, UsageRange::Quarter);
 
     state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
     assert!(state.save_status_playback(&path).is_err());

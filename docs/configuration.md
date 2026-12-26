@@ -40,7 +40,7 @@ url = "https://usage.example.org/summary"
 token_env = "STATUS_DISPLAY_USAGE_TOKEN"
 ```
 
-The app requests the exact URL with GET over HTTPS. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+The app requests the configured URL with GET over HTTPS for the default seven days. It adds `?range=24h`, `?range=30d` or `?range=90d` for other selections. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
 
 The endpoint returns a JSON object of at most 16 KB:
 
@@ -57,7 +57,7 @@ The endpoint returns a JSON object of at most 16 KB:
 }
 ```
 
-Only `start_date` and `days` are required. `days` holds the total tokens of seven consecutive days in the proxy's reporting calendar, oldest first and ending today. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the whole week by type, and its `input` leaves out cached tokens.
+For daily ranges, return `start_date` and 7, 30 or 90 entries in `days`, oldest first and ending today in the proxy's reporting calendar. For the rolling 24 hours, return `start_time` as an RFC 3339 timestamp with an offset and 24 hourly entries in `days`. Each supplied provider array must match the length of `days`. A seven-day-only proxy still works for the default range. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the selected range by type, and its `input` leaves out cached tokens.
 
 ## Host cards
 

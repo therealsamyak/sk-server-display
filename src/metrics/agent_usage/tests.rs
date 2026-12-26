@@ -109,10 +109,10 @@ fn sums_local_calendar_days_and_deduplicates_usage() {
 
     let summary = UsageReader::default().read_roots(Some(&codex_dir), Some(&claude_dir), today);
     assert_eq!(summary.days, [115, 0, 0, 0, 0, 0, 395]);
-    assert_eq!((summary.days[6], week_total(&summary.days)), (395, 510));
+    assert_eq!((summary.days[6], range_total(&summary.days)), (395, 510));
     assert_eq!(
         (summary.codex, summary.claude),
-        ([115, 0, 0, 0, 0, 0, 230], [0, 0, 0, 0, 0, 0, 165])
+        (vec![115, 0, 0, 0, 0, 0, 230], vec![0, 0, 0, 0, 0, 0, 165])
     );
     let tokens = summary.tokens.unwrap();
     assert_eq!((tokens.cached, tokens.total()), (130, 510));
@@ -158,12 +158,12 @@ fn resumes_append_and_handles_partial_tail_replacement_and_deletion() {
     let tomorrow = today.next_day().unwrap();
     let summary = read_codex(&mut reader, temp.path(), tomorrow);
     assert_eq!(
-        (summary.days[6], week_total(&summary.days), summary.days[5]),
+        (summary.days[6], range_total(&summary.days), summary.days[5]),
         (0, 115, 115)
     );
     fs::remove_file(path).unwrap();
     assert_eq!(
-        week_total(&read_codex(&mut reader, temp.path(), today).days),
+        range_total(&read_codex(&mut reader, temp.path(), today).days),
         0
     );
 }
@@ -227,7 +227,7 @@ fn archiving_preserves_usage_and_fast_forks_keep_child_requests() {
     fs::create_dir(root.join("archived_sessions")).unwrap();
     fs::rename(path, root.join("archived_sessions/child.jsonl")).unwrap();
     let summary = read();
-    assert_eq!((summary.days[6], week_total(&summary.days)), (115, 115));
+    assert_eq!((summary.days[6], range_total(&summary.days)), (115, 115));
     assert_eq!(summary.start, date!(2026 - 01 - 01));
 }
 
@@ -341,7 +341,7 @@ fn old_archived_history_is_used_only_for_fork_matching() {
     let mut reader = UsageReader::default();
     for _ in 0..2 {
         let summary = read_codex(&mut reader, root, today);
-        assert_eq!((summary.days[6], week_total(&summary.days)), (115, 115));
+        assert_eq!((summary.days[6], range_total(&summary.days)), (115, 115));
         assert!(!summary.incomplete);
     }
 }
@@ -406,7 +406,7 @@ fn complete_archive_extends_recent_parent_and_same_time_child_counts() {
     );
     let mut reader = UsageReader::default();
     let mut summary = read_codex(&mut reader, root, today);
-    assert_eq!((summary.days[6], week_total(&summary.days)), (170, 170));
+    assert_eq!((summary.days[6], range_total(&summary.days)), (170, 170));
     assert!(!summary.incomplete);
 
     // Simulate removal after the scan cached the header and stat result.
@@ -629,11 +629,14 @@ fn unchanged_transcript_prunes_events_as_the_window_advances() {
     let path = transcript(root, "sessions/session.jsonl", &[codex(start, 0, 1)]);
     let key = (Provider::Codex, path);
     let mut reader = UsageReader::default();
-    assert_eq!(week_total(&read_codex(&mut reader, root, today).days), 115);
+    assert_eq!(range_total(&read_codex(&mut reader, root, today).days), 115);
     assert_eq!(reader.files[&key].events.len(), 1);
 
     let tomorrow = today.next_day().unwrap();
-    assert_eq!(week_total(&read_codex(&mut reader, root, tomorrow).days), 0);
+    assert_eq!(
+        range_total(&read_codex(&mut reader, root, tomorrow).days),
+        0
+    );
     assert!(reader.files[&key].events.is_empty());
     assert_eq!(reader.files[&key].parser.snapshots.len(), 1);
 }
@@ -667,4 +670,41 @@ fn fork_skips_parent_snapshot_covered_by_request_before_final_newline() {
     assert_eq!(read_codex(&mut reader, root, today).days[6], 230);
     append(&parent, "\n");
     assert_eq!(read_codex(&mut reader, root, today).days[6], 230);
+}
+
+#[test]
+fn changing_ranges_restores_pruned_records_and_counts_rolling_hours() {
+    let today = date!(2026 - 01 - 07);
+    let now = OffsetDateTime::parse(&at(today, 0), &Rfc3339).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let records: Vec<_> = [0, 23, 25, 24 * 10, 24 * 60, 24 * 91]
+        .into_iter()
+        .enumerate()
+        .map(|(i, hours)| {
+            let mut row = codex(today, 0, i as u64 + 1);
+            row["timestamp"] = json!((now - Duration::hours(hours)).format(&Rfc3339).unwrap());
+            row
+        })
+        .collect();
+    transcript(temp.path(), "sessions/history.jsonl", &records);
+    let mut reader = UsageReader::default();
+    let mut read = |range| {
+        reader.read_range(
+            Some(temp.path()),
+            Some(&temp.path().join("missing")),
+            today,
+            range,
+            now,
+        )
+    };
+    assert_eq!(range_total(&read(UsageRange::Week).days), 345);
+    let hours = read(UsageRange::Hours);
+    assert_eq!(hours.days.len(), 24);
+    assert_eq!(
+        (hours.days[1], hours.days[23], range_total(&hours.days)),
+        (115, 115, 230)
+    );
+    assert_eq!(range_total(&read(UsageRange::Month).days), 460);
+    assert_eq!(range_total(&read(UsageRange::Quarter).days), 575);
+    assert_eq!(range_total(&read(UsageRange::Week).days), 345);
 }

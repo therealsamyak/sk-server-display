@@ -33,6 +33,7 @@ impl Key {
 pub(super) struct Event {
     pub key: Option<Key>,
     pub day: Date,
+    pub timestamp: OffsetDateTime,
     pub tokens: Tokens,
 }
 
@@ -41,12 +42,14 @@ impl Event {
         Self {
             key,
             day: local_date(timestamp),
+            timestamp,
             tokens,
         }
     }
 
     pub(super) fn merge(&mut self, copy: Self, key: Key) {
         self.day = self.day.min(copy.day);
+        self.timestamp = self.timestamp.min(copy.timestamp);
         self.tokens = self.tokens.merge(copy.tokens, key);
     }
 }
