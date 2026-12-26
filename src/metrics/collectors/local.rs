@@ -6,9 +6,14 @@ use std::{
     time::Instant,
 };
 
-use sysinfo::{Components, DiskRefreshKind, Disks, Networks, System};
+use sysinfo::{
+    Components, DiskRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System,
+};
 
-use crate::metrics::{collector::is_virtual_network_interface, model::HostMetrics};
+use crate::metrics::{
+    collector::is_virtual_network_interface,
+    model::{HOST_PROCESS_LIMIT, HostMetrics, HostProcess},
+};
 
 /// Local collector state. CPU usage and network rates need the previous
 /// reading for a time delta. The disk and sensor lists stay loaded, so each
@@ -25,6 +30,7 @@ struct LocalSampler {
 #[derive(Clone, Default)]
 pub struct LocalCollector {
     sampler: Arc<Mutex<Option<LocalSampler>>>,
+    process_watch: Arc<()>,
 }
 
 impl std::fmt::Debug for LocalCollector {
@@ -50,6 +56,11 @@ impl LocalSampler {
 }
 
 impl LocalCollector {
+    /// The btop view holds a weak reference while it needs process samples.
+    pub(crate) fn watch_processes(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.process_watch)
+    }
+
     /// Reads local host metrics. This call blocks; run it on a background thread.
     pub fn fetch_local_metrics(&self) -> anyhow::Result<HostMetrics> {
         let mut sampler = self
@@ -97,6 +108,11 @@ impl LocalCollector {
                 .filter_map(|c| c.temperature())
                 .reduce(f32::max)
         });
+        let processes = if Arc::weak_count(&self.process_watch) > 0 {
+            top_processes(&mut sampler.system)
+        } else {
+            Vec::new()
+        };
         let system = &sampler.system;
 
         Ok(HostMetrics {
@@ -111,7 +127,60 @@ impl LocalCollector {
             uptime_seconds: System::uptime().ok(),
             network_receive_rate: interface.map(|data| data.received() as f64 / seconds),
             network_send_rate: interface.map(|data| data.transmitted() as f64 / seconds),
-            processes: Vec::new(),
+            processes,
         })
+    }
+}
+
+fn top_processes(system: &mut System) -> Vec<HostProcess> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .without_tasks(),
+    );
+    let mut processes: Vec<_> = system
+        .processes()
+        .values()
+        .filter(|p| p.pid().as_u32() != 0)
+        .collect();
+    processes.sort_unstable_by(|a, b| {
+        b.cpu_usage()
+            .total_cmp(&a.cpu_usage())
+            .then(b.memory().cmp(&a.memory()))
+            .then(a.pid().cmp(&b.pid()))
+    });
+    processes
+        .into_iter()
+        .take(HOST_PROCESS_LIMIT)
+        .map(|p| HostProcess {
+            pid: p.pid().as_u32(),
+            name: p.name().to_string_lossy().into_owned(),
+            cpu_percent: p.cpu_usage(),
+            memory_bytes: p.memory(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_sampling_follows_the_btop_view_across_poll_clones() {
+        let local = LocalCollector::default();
+        let worker = local.clone();
+        assert!(worker.fetch_local_metrics().unwrap().processes.is_empty());
+        let watch = local.watch_processes();
+        let rows = worker.fetch_local_metrics().unwrap().processes;
+        assert!(!rows.is_empty() && rows.len() <= HOST_PROCESS_LIMIT);
+        assert!(
+            rows.windows(2)
+                .all(|p| p[0].cpu_percent >= p[1].cpu_percent)
+        );
+        drop(watch);
+        assert!(worker.fetch_local_metrics().unwrap().processes.is_empty());
     }
 }

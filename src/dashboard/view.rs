@@ -123,7 +123,6 @@ pub struct StatusView {
     swipe_consumed: bool,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
-    refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
     first_frame_requested: bool,
     refresh_failed: bool,
@@ -186,7 +185,6 @@ impl StatusView {
             swipe_consumed: false,
             toolbar_hovered: false,
             toolbar_bounds: None,
-            refresh_controls_hovered: false,
             battery,
             first_frame_requested: false,
             refresh_failed: false,
@@ -219,7 +217,7 @@ impl StatusView {
                 if !window.is_window_active() {
                     view.pointer_pressed = false;
                     view.swipe = None;
-                    view.refresh_controls_hovered = false;
+                    view.toolbar_hovered = false;
                 }
                 cx.notify();
             }),
@@ -249,7 +247,6 @@ impl StatusView {
         self.swipe_consumed = false;
         self.toolbar_hovered = false;
         self.toolbar_bounds = None;
-        self.refresh_controls_hovered = false;
         for (index, details) in self.details.indexed_sessions_mut() {
             details._btop = Self::subscribe_status_btop(index, &details.panel, window, cx);
         }
@@ -373,9 +370,7 @@ impl Render for StatusView {
         }
         let show_window_controls =
             self.preview.is_some() || !modal && !self.automatic_slide_in_motion();
-        if !show_window_controls {
-            self.refresh_controls_hovered = false;
-        }
+
         let root = div()
             .id("status-root")
             .when(self.picker.is_none() || self.preview.is_some(), |root| {

@@ -41,7 +41,8 @@ impl StatusCollector {
 
     /// Reports whether the feed offers a btop process view.
     pub fn shows_host_btop(&self) -> bool {
-        matches!(self, Self::Glances(collector) if collector.show_btop)
+        matches!(self, Self::Local(_))
+            || matches!(self, Self::Glances(collector) if collector.show_btop)
     }
 
     /// `true` for collectors that fill a host card in the host column.
