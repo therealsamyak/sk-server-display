@@ -30,6 +30,6 @@ For older Codex forks, the panel compares the opening token records with the par
 
 Run `cargo run --release --locked`. On Linux, install the system libraries from the [Zed build guide](https://zed.dev/docs/development/linux) first.
 
-The [Kani proofs](proofs/README.md) check wallpaper crop bounds and explore bounded sequences for camera sleep and slideshow navigation.
+See the [development guide](docs/development.md) for tests, Kani proofs, desktop UI checks and Cargo benchmarks.
 
 [License](LICENSE.md) · [Wallpaper credits](WALLPAPERS.md) · [Model credits](assets/models/README.md)

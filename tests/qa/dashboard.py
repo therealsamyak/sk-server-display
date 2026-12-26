@@ -13,9 +13,9 @@ import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from status_agent_qa import check_agent_usage
-from status_display_bench import AppProcess, NestedSession, start_app, start_nested_session
-from status_display_qa_driver import (
+from agents import check_agent_usage
+from session import NestedSession, stop_process, start_app, start_nested_session
+from driver import (
     GALLERY_REGION,
     PICKER_REGION,
     DashboardCheckFailed,
@@ -58,7 +58,7 @@ def check_profile_refresh(
             session, frames / "recovered-config.png", "updated display", absent=RELOAD_ERROR,
         )
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def check_controls_with_expanded_card(
@@ -78,7 +78,7 @@ def check_controls_with_expanded_card(
             region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def check_unavailable_idle_inhibition(
@@ -110,7 +110,7 @@ def check_unavailable_idle_inhibition(
         if abs(qa_word_left(words, "windowed") - qa_word_left(failed, "windowed")) > 3:
             raise DashboardCheckFailed("The stay awake label change moved the toolbar")
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def check_gallery_search(
@@ -149,13 +149,13 @@ def check_gallery_search(
             session, frames / "gallery-reset.png", "kokomi", "nilou", region=GALLERY_REGION,
         )
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def open_advanced_tab(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
     name: str, env: dict[str, str],
-) -> tuple[AppProcess, list[dict[str, str]]]:
+) -> tuple[subprocess.Popen, list[dict[str, str]]]:
     running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
     # The caller owns the app only after setup succeeds.
     try:
@@ -174,7 +174,7 @@ def open_advanced_tab(
         if "dock" in text or "taskbar" in text:
             raise DashboardCheckFailed("The Advanced page offers to hide the app icon on Linux")
     except BaseException:
-        running.stop()
+        stop_process(running)
         raise
     return running, words
 
@@ -211,7 +211,7 @@ def check_sleep_without_camera(
             session, frames / "sleep-no-camera.png", "sleep after", "minutes", "no camera found",
         )
         wait_for_qa_state(state, "enabled", True, "The camera detection choice was not saved")
-        if running.process.poll() is not None:
+        if running.poll() is not None:
             raise DashboardCheckFailed("The app stopped without a camera")
         click_camera_detection_switch(helper, session, words)
         wait_for_qa_frame(
@@ -220,7 +220,7 @@ def check_sleep_without_camera(
         )
         wait_for_qa_state(state, "enabled", False, "Turning off camera detection was not saved")
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def click_sleep_time(helper: Path, session: NestedSession, minutes: dict[str, str]) -> None:
@@ -263,7 +263,7 @@ def check_sleep_camera_choice(
         if minutes_value["text"] != "6":
             raise DashboardCheckFailed(f"The Minutes field shows {minutes_value['text']!r}, not 6")
     finally:
-        running.stop()
+        stop_process(running)
 
 
 def main() -> None:

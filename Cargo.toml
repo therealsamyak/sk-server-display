@@ -13,9 +13,11 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
-[[bin]]
-name = "server-status-display"
-path = "src/main.rs"
+[[bench]]
+name = "display"
+path = "bench/main.rs"
+harness = false
+test = false
 
 [dependencies]
 anyhow = "1.0.86"
