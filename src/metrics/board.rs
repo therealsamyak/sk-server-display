@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    metrics::agent_usage::UsageSource,
     metrics::config::StatusFeedSpec,
     metrics::feed::StatusFeed,
     metrics::freshness::FeedFreshness,
@@ -33,17 +32,12 @@ pub struct StatusBoard {
     polls: Vec<FeedPoll>,
     started_at: Instant,
     poll_timer: Option<(Instant, Task<()>)>,
-    usage_source: Option<UsageSource>,
     _wake_subscription: Subscription,
 }
 
 impl StatusBoard {
     /// Creates the status board entity and starts the poll loop.
-    pub fn start(
-        specs: Vec<StatusFeedSpec>,
-        usage_source: Option<UsageSource>,
-        cx: &mut App,
-    ) -> Entity<Self> {
+    pub fn start(specs: Vec<StatusFeedSpec>, cx: &mut App) -> Entity<Self> {
         let board = cx.new(|cx: &mut Context<Self>| {
             let started_at = Instant::now();
             let wake_subscription = cx.on_system_wake({
@@ -64,7 +58,6 @@ impl StatusBoard {
                 feeds: specs.into_iter().map(StatusFeed::new).collect(),
                 started_at,
                 poll_timer: None,
-                usage_source,
                 _wake_subscription: wake_subscription,
             }
         });
@@ -143,21 +136,6 @@ impl StatusBoard {
     /// All feeds in display order.
     pub fn status_feeds(&self) -> &[StatusFeed] {
         &self.feeds
-    }
-
-    /// Usage source that the user chose on the card at `index`, on every page and window.
-    pub fn choose_usage_source(
-        &mut self,
-        index: usize,
-        source: UsageSource,
-        cx: &mut Context<Self>,
-    ) {
-        self.usage_source = Some(source);
-        cx.emit(StatusFeedUpdated { index });
-    }
-
-    pub fn chosen_usage_source(&self) -> Option<UsageSource> {
-        self.usage_source
     }
 
     /// Current freshness of one feed and the time until it changes without a poll.

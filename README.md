@@ -28,9 +28,9 @@ Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F
 
 The **Usage** card shows today's Codex and Claude Code tokens with a small graph of the last seven days. Select the card, press **U** or use **Usage** in the toolbar to expand it. The expanded card shows the weekly total, each provider's share, daily lines and token types. Point at or tap the chart to see one day. The card stays hidden until this computer has usage or a proxy is configured.
 
-The app reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. Totals stay in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
+In local mode, the app reads JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. Totals stay in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
 
-With a [usage proxy configured](docs/configuration.md#usage_proxy), the card shows the proxy's totals while the proxy answers. Switch between **Local** and **Proxy** in the expanded card. The two are never added together, because the same request can appear in both.
+By default, Usage reads local sessions only. Configure a [usage proxy](docs/configuration.md#usage_proxy) to read only its totals. If the proxy is unavailable, the card shows the error without switching to local sessions.
 
 For older Codex forks, the app compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
 

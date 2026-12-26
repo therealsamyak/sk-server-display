@@ -41,77 +41,58 @@ pub(crate) struct UsageSummary {
     pub incomplete: bool,
 }
 
-/// Where a usage total comes from. The same request can appear in both, so the
-/// two are never added together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UsageSource {
-    Local,
-    Proxy,
-}
-
-/// One poll of the local sessions and of the usage proxy, if configured.
+/// Only the configured source is polled. A failed proxy stays visible.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct UsageReading {
-    pub local: UsageSummary,
-    pub proxy: Option<Result<UsageSummary, &'static str>>,
+pub(crate) enum UsageReading {
+    Local(UsageSummary),
+    Proxy(Result<UsageSummary, &'static str>),
 }
 
 impl UsageReading {
-    /// The source to show: the user's choice, or the proxy while it answers.
-    pub fn shown_source(&self, chosen: Option<UsageSource>) -> UsageSource {
-        match (chosen, &self.proxy) {
-            (_, None) | (None, Some(Err(_))) => UsageSource::Local,
-            (Some(source), Some(_)) => source,
-            (None, Some(Ok(_))) => UsageSource::Proxy,
+    pub fn summary(&self) -> Result<&UsageSummary, &'static str> {
+        match self {
+            Self::Local(summary) => Ok(summary),
+            Self::Proxy(result) => result.as_ref().map_err(|error| *error),
         }
     }
 
-    pub fn summary(&self, source: UsageSource) -> Result<&UsageSummary, &'static str> {
-        match (source, &self.proxy) {
-            (UsageSource::Proxy, Some(proxy)) => proxy.as_ref().map_err(|error| *error),
-            _ => Ok(&self.local),
-        }
-    }
-
-    /// Whether the collapsed card has anything to show.
     pub fn is_empty(&self) -> bool {
-        self.proxy.is_none() && week_total(&self.local.days) == 0 && !self.local.incomplete
+        matches!(self, Self::Local(data) if week_total(&data.days) == 0 && !data.incomplete)
     }
 }
 
-/// Usage collector. Its clones share one reader, so each poll reads only the
-/// new part of the session logs.
 #[derive(Clone)]
-pub(crate) struct UsageCollector {
-    reader: Arc<Mutex<UsageReader>>,
-    proxy: Option<Arc<UsageProxy>>,
+pub(crate) struct UsageCollector(Source);
+
+#[derive(Clone)]
+enum Source {
+    Local(Arc<Mutex<UsageReader>>),
+    Proxy(Arc<UsageProxy>),
 }
 
 impl fmt::Debug for UsageCollector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UsageCollector")
-            .field("proxy", &self.proxy.is_some())
+            .field("proxy", &matches!(self.0, Source::Proxy(_)))
             .finish_non_exhaustive()
     }
 }
 
 impl UsageCollector {
     pub fn new(proxy: Option<UsageProxyConfig>) -> Self {
-        Self {
-            reader: Arc::default(),
-            proxy: proxy.map(|config| Arc::new(UsageProxy::new(config))),
-        }
+        Self(match proxy {
+            Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config))),
+            None => Source::Local(Arc::default()),
+        })
     }
 
     pub fn read_usage(&self) -> UsageReading {
-        UsageReading {
-            local: self
-                .reader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .read(),
-            proxy: self.proxy.as_ref().map(|proxy| proxy.read()),
+        match &self.0 {
+            Source::Local(reader) => {
+                UsageReading::Local(reader.lock().unwrap_or_else(PoisonError::into_inner).read())
+            }
+            Source::Proxy(proxy) => UsageReading::Proxy(proxy.read()),
         }
     }
 }

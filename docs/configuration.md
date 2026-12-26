@@ -32,7 +32,7 @@ For a LAN-only display, start with the [LAN example](../config.lan.example.toml)
 
 ## `usage_proxy`
 
-An optional read-only usage summary for the **Usage** card. The app requests it every minute. The card shows the proxy's totals while the proxy answers, and local totals otherwise. Choose **Local** or **Proxy** in the expanded card to keep one source until the app restarts.
+Omit `[usage_proxy]` to read only local sessions. Add it to read only the proxy summary, once a minute. The app skips local sessions in proxy mode and shows an error if the proxy fails. Refresh the configuration to change sources.
 
 ```toml
 [usage_proxy]

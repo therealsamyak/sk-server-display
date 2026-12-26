@@ -286,7 +286,7 @@ def main() -> None:
         session = start_nested_session(f"status-qa-{os.getpid()}", WIDTH, HEIGHT)
         try:
             check_agent_usage(binary, session, helper, scratch / "agents", frames, (WIDTH, HEIGHT))
-            print("PASS: Expand the usage card, switch its source and recover from a denied proxy.")
+            print("PASS: Verify proxy-only usage, denial and a profile refresh to local usage.")
             check_gallery_search(binary, session, helper, scratch / "gallery", frames)
             print("PASS: Filter the gallery, show no matches and clear the search.")
             home = scratch / "config"

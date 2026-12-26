@@ -190,8 +190,7 @@ impl StatusDisplayApp {
                                 .update(cx, |board, cx| board.refresh_all_feeds(cx));
                             None
                         } else {
-                            let source = app.board.read(cx).chosen_usage_source();
-                            app.board = StatusBoard::start(feeds, source, cx);
+                            app.board = StatusBoard::start(feeds, cx);
                             Some(app.board.clone())
                         };
                         app.settings.config_file = config_file;

@@ -231,8 +231,7 @@ impl StatusView {
         }
         let detail = panels.expanded_panel(index).filter(|_| expandable);
         let height = if detail.is_some() {
-            let usage_source = self.board.read(cx).chosen_usage_source();
-            expanded_panel_height(feed, usage_source, layout)
+            expanded_panel_height(feed, layout)
         } else {
             side_panel_height(feed, &self.carded)
         };

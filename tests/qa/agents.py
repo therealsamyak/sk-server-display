@@ -20,6 +20,7 @@ def usage_proxy(start):
             "codex": [0, 0, 0, 0, 0, 2_000_000, 1_000_000],
             "claude": [0, 0, 0, 0, 0, 3_000_000, 3_000_000],
         },
+        "incomplete": True,
         "tokens": {"input": 1_500_000, "cache_read": 8_000_000, "output": 1_500_000},
     }).encode()
 
@@ -98,9 +99,18 @@ def check_agent_usage(
             click_qa_word(helper, session, words, "Usage")
             words = wait_for_qa_frame(
                 session, frames / "usage-proxy.png", "11m", "5m today", "claude code", "codex",
-                "other", "cache read", "done",
+                "other", "cache read", "done", region=(size[0] - 600, size[1] - 620, 600, 620),
             )
-            click_qa_word(helper, session, words, "Local")
+            labels = {word["text"].casefold() for word in words}
+            if labels.intersection({"local", "proxy", "partial", "unreadable", "verified."}):
+                raise AssertionError("Proxy totals must stand alone without local controls or warnings")
+            send_qa_input(helper, session, "type", "r")
+            wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
+            # Removing the proxy from the profile selects local sessions on refresh.
+            config.write_text('[[host]]\nname = "Office"\nsource = "local"\n', encoding="utf-8")
+            send_qa_input(helper, session, "type", "r")
+            wait_for_qa_frame(session, frames / "usage-refresh.png", "office", "usage")
+            send_qa_input(helper, session, "type", "u")
             words = wait_for_qa_frame(
                 session, frames / "usage-local.png", "8.72m", "1.84m today", "claude code",
                 absent="11m",
@@ -109,22 +119,10 @@ def check_agent_usage(
             chart_x = int(codex["left"]) + 130
             send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 110))
             words = wait_for_qa_frame(session, frames / "usage-day.png", "total", "8.72m")
-            click_qa_word(helper, session, words, "Proxy")
-            wait_for_qa_frame(session, frames / "usage-proxy-again.png", "11m", absent="8.72m")
-            if requests != ["/summary"]:
-                raise AssertionError("Switching the source must not request the summary again")
             send_qa_input(helper, session, "type", "r")
-            words = wait_for_qa_frame(session, frames / "usage-denied.png", "denied access")
-            # Changing a host rebuilds the board. A pinned proxy must stay selected.
-            config.write_text(config.read_text().replace("Studio", "Office"), encoding="utf-8")
-            send_qa_input(helper, session, "type", "r")
-            wait_for_qa_frame(session, frames / "usage-refresh.png", "office", "usage")
-            send_qa_input(helper, session, "type", "u")
-            words = wait_for_qa_frame(
-                session, frames / "usage-pinned.png", "denied access", absent="8.72m",
-            )
-            click_qa_word(helper, session, words, "Local")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
+            if requests != ["/summary", "/summary"]:
+                raise AssertionError("Local mode must not request the proxy")
             click_qa_word(helper, session, words, "Done")
             # Text recognition reads the graph beside the caption as letters, so leave it out.
             caption = (size[0] - 172, size[1] - 100, 130, 56)

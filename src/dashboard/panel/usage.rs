@@ -5,10 +5,10 @@ use gpui::{AnyElement, Div, FontWeight, Hsla, WeakEntity, div, prelude::*, relat
 
 use super::frame::{empty_body, feed_panel, status_dot, summary_panel};
 use super::{FeedPanelView, FeedView, PANEL_LINE_HEIGHT};
-use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
+use crate::dashboard::elements::{centered_row, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::FeedData;
-use crate::metrics::agent_usage::{Tokens, UsageReading, UsageSource, UsageSummary, week_total};
+use crate::metrics::agent_usage::{Tokens, UsageReading, UsageSummary, week_total};
 use chart::{CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -90,9 +90,10 @@ fn token_types(theme: StatusTheme, types: Tokens) -> Vec<(&'static str, u64, Hsl
     types
 }
 
-fn usage_note(data: &UsageSummary) -> Option<&'static str> {
-    if data.incomplete {
-        Some("Partial data. Some records could not be read.")
+fn usage_note(reading: &UsageReading) -> Option<&'static str> {
+    let data = reading.summary().ok()?;
+    if matches!(reading, UsageReading::Local(_)) && data.incomplete {
+        Some("Some local session records could not be verified.")
     } else if week_total(&data.days) == 0 {
         Some("No usage in the last seven days")
     } else {
@@ -101,11 +102,11 @@ fn usage_note(data: &UsageSummary) -> Option<&'static str> {
 }
 
 /// Height of the expanded card body, in design pixels.
-pub(super) fn usage_detail_height(reading: &UsageReading, chosen: Option<UsageSource>) -> f32 {
+pub(super) fn usage_detail_height(reading: &UsageReading) -> f32 {
     let label = LABEL_SIZE * PANEL_LINE_HEIGHT;
     let total = TOTAL_SIZE * TOTAL_LINE_HEIGHT + label;
-    let Ok(data) = reading.summary(reading.shown_source(chosen)) else {
-        return total + SECTION_GAP + 2. * label;
+    let Ok(data) = reading.summary() else {
+        return 2. * label;
     };
     let mut height = total;
     let providers = [data.codex, data.claude]
@@ -129,25 +130,20 @@ pub(super) fn usage_detail_height(reading: &UsageReading, chosen: Option<UsageSo
         height +=
             SECTION_GAP + TYPE_BAR_HEIGHT + ROW_GAP + rows * label + (rows - 1.) * LEGEND_ROW_GAP;
     }
-    if usage_note(data).is_some() {
+    if usage_note(reading).is_some() {
         height += SECTION_GAP + label;
     }
     height
 }
 
-pub(super) fn usage_panel(
-    s: Scale,
-    view: &FeedView,
-    chosen: Option<UsageSource>,
-    selected_day: Option<usize>,
-) -> Div {
+pub(super) fn usage_panel(s: Scale, view: &FeedView, selected_day: Option<usize>) -> Div {
     let theme = StatusTheme(view.style.palette);
     let reading = match view.reading() {
         Some(FeedData::Usage(reading)) => Some(reading),
         _ => None,
     };
     let (Some(scroll), Some(panel)) = (view.detail_scroll, view.close_details.as_ref()) else {
-        let data = reading.and_then(|reading| reading.summary(reading.shown_source(chosen)).ok());
+        let data = reading.and_then(|reading| reading.summary().ok());
         let fact = data.map(|data| format!("{} today", tokens(data.days[6])));
         let graph =
             data.map(|data| usage_sparkline(s, provider_series(theme.text(), data), view.dim()));
@@ -158,17 +154,11 @@ pub(super) fn usage_panel(
     let Some(reading) = reading else {
         return feed_panel(s, view, None, empty_body(s, view, false), false);
     };
-    let source = reading.shown_source(chosen);
-    let switch = reading
-        .proxy
-        .is_some()
-        .then(|| source_switch(s, theme, source, view, panel));
-    let content = match reading.summary(source) {
-        Ok(data) => usage_details(s, theme, data, switch, selected_day, panel),
-        Err(message) => status_column()
-            .gap(s(SECTION_GAP))
-            .child(centered_row().justify_end().children(switch))
-            .child(status_text(s(LABEL_SIZE), theme.muted()).child(message)),
+    let content = match reading.summary() {
+        Ok(data) => usage_details(s, theme, data, usage_note(reading), selected_day, panel),
+        Err(message) => {
+            status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(message))
+        }
     };
     let body = div()
         .id("expanded-usage")
@@ -180,81 +170,31 @@ pub(super) fn usage_panel(
     feed_panel(s, view, None, body.into_any_element(), false)
 }
 
-/// Segmented control for the local and proxy totals.
-fn source_switch(
-    s: Scale,
-    theme: StatusTheme,
-    shown: UsageSource,
-    view: &FeedView,
-    panel: &WeakEntity<FeedPanelView>,
-) -> Div {
-    let options = [
-        (UsageSource::Local, "usage-local", "Local"),
-        (UsageSource::Proxy, "usage-proxy", "Proxy"),
-    ];
-    let radius = s(view.style.kind.radius.min(8.));
-    centered_row()
-        .flex_none()
-        .gap(s(2.))
-        .p(s(2.))
-        .rounded(radius)
-        .bg(theme.track())
-        .children(options.map(|(source, id, label)| {
-            let panel = panel.clone();
-            panel_button(s, id, 26.)
-                .aria_label(format!("{label} usage"))
-                .rounded(radius)
-                .text_color(theme.muted())
-                .hover(move |button| button.text_color(theme.text()))
-                .when(shown == source, |button| {
-                    button.bg(theme.panel()).text_color(theme.text())
-                })
-                .on_click(move |_, _, cx| {
-                    let chosen = panel.update(cx, |panel, cx| {
-                        let index = panel.index;
-                        panel.usage_day = None;
-                        panel
-                            .board
-                            .update(cx, |board, cx| board.choose_usage_source(index, source, cx));
-                    });
-                    if let Err(error) = chosen {
-                        log::debug!("usage card already closed: {error:#}");
-                    }
-                })
-                .child(label)
-        }))
-}
-
 fn usage_details(
     s: Scale,
     theme: StatusTheme,
     data: &UsageSummary,
-    switch: Option<Div>,
+    note: Option<&'static str>,
     selected_day: Option<usize>,
     panel: &WeakEntity<FeedPanelView>,
 ) -> Div {
     let week = week_total(&data.days);
     let series = provider_series(theme.text(), data);
     let label = |text: String| status_text(s(LABEL_SIZE), theme.muted()).child(text);
-    let total = div()
-        .flex()
-        .items_start()
-        .justify_between()
-        .child(
-            status_column()
-                .child(
-                    div()
-                        .text_size(s(TOTAL_SIZE))
-                        .line_height(relative(TOTAL_LINE_HEIGHT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tokens(week)),
-                )
-                .child(label(format!(
-                    "Last 7 days · {} today",
-                    tokens(data.days[6])
-                ))),
-        )
-        .children(switch);
+    let total = div().flex().items_start().justify_between().child(
+        status_column()
+            .child(
+                div()
+                    .text_size(s(TOTAL_SIZE))
+                    .line_height(relative(TOTAL_LINE_HEIGHT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tokens(week)),
+            )
+            .child(label(format!(
+                "Last 7 days · {} today",
+                tokens(data.days[6])
+            ))),
+    );
     let providers = (!series.is_empty()).then(|| {
         status_column()
             .gap(s(ROW_GAP))
@@ -286,7 +226,7 @@ fn usage_details(
         .children(providers)
         .child(daily_chart(s, theme, series, data, selected_day, panel))
         .children(types)
-        .children(usage_note(data).map(|note| label(note.to_owned())))
+        .children(note.map(|note| label(note.to_owned())))
 }
 
 /// Segmented bar of the week by token type, with its legend in two columns.
@@ -350,30 +290,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shows_the_proxy_while_it_answers_unless_the_user_chose() {
+    fn only_local_read_errors_warn_about_unreadable_sessions() {
         let summary = UsageSummary {
             start: time::macros::date!(2026 - 12 - 19),
             days: [1; 7],
             codex: [1; 7],
             claude: [0; 7],
             tokens: None,
-            incomplete: false,
+            incomplete: true,
         };
-        let reading = |proxy| UsageReading {
-            local: summary.clone(),
-            proxy,
-        };
-        let (local, proxy) = (UsageSource::Local, UsageSource::Proxy);
-        let working = reading(Some(Ok(summary.clone())));
-        assert_eq!(working.shown_source(None), proxy);
-        assert_eq!(working.shown_source(Some(local)), local);
-        let failed = reading(Some(Err("offline")));
-        assert_eq!(failed.shown_source(None), local);
-        assert_eq!(
-            failed.summary(failed.shown_source(Some(proxy))),
-            Err("offline")
-        );
-        assert_eq!(reading(None).shown_source(Some(proxy)), local);
+        assert!(usage_note(&UsageReading::Local(summary.clone())).is_some());
+        assert_eq!(usage_note(&UsageReading::Proxy(Ok(summary))), None);
+        let failed = UsageReading::Proxy(Err("offline"));
+        assert!(!failed.is_empty());
+        assert_eq!(failed.summary(), Err("offline"));
     }
 
     #[test]
