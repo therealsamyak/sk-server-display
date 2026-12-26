@@ -6,7 +6,7 @@
 name = "This machine"
 source = "local"
 
-# Add one block per remote host. Replace the example URL with your Glances v4 URL.
+# Add one block per remote host. Replace the example URL with your Glances v4 or v5 URL.
 # [[host]]
 # name = "Office server"
 # source = "glances"

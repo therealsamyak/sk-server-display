@@ -311,6 +311,7 @@ fn host_feed_spec(
                 .with_context(|| format!("invalid Glances URL for {title}"))?,
             agent: make_agent(),
             show_btop: *show_btop,
+            use_v5: Default::default(),
             presence: fallback_device.as_ref().map(|name| TailnetHostCollector {
                 reader: tailscale.clone(),
                 name: name.clone(),
