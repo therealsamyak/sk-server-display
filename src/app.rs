@@ -3,9 +3,7 @@
 use std::path::PathBuf;
 
 #[cfg(not(target_os = "linux"))]
-use crate::platform::status_reload::{
-    await_reload_commit, reject_reload_profile, status_startup_args,
-};
+use crate::platform::reload::{await_reload_commit, reject_reload_profile, status_startup_args};
 use crate::{
     metrics::{
         StatusBoard, StatusConfig, StatusConfigFile, StatusFeedSpec, default_status_config_path,
@@ -124,14 +122,14 @@ pub(crate) fn replace_status_dashboard(
 }
 
 pub(super) fn run() {
-    if let Some(result) = crate::platform::status_update::handle_app_update_worker() {
+    if let Some(result) = crate::platform::update::handle_app_update_worker() {
         if let Err(error) = result {
             eprintln!("{error:#}");
             std::process::exit(1);
         }
         return;
     }
-    crate::status_startup::record_process_start();
+    crate::startup::record_process_start();
     #[cfg(not(target_os = "linux"))]
     let (reloading, args) = status_startup_args();
     #[cfg(target_os = "linux")]
@@ -178,7 +176,7 @@ pub(super) fn run() {
     let application = Application::new_inaccessible(gpui_platform::current_platform(false))
         .with_quit_mode(QuitMode::Explicit);
     application.run(move |cx: &mut App| {
-        crate::status_fonts::load_status_fonts(cx);
+        crate::fonts::load_status_fonts(cx);
         bind_status_keys(cx);
         let app = profile.open_dashboard(None, cx);
         cx.set_global(StatusDisplayRoot(app));

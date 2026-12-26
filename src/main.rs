@@ -4,11 +4,11 @@
 
 mod app;
 mod dashboard;
+mod fonts;
 mod metrics;
 mod platform;
 mod profile;
-mod status_fonts;
-mod status_startup;
+mod startup;
 mod wallpaper;
 
 fn main() {

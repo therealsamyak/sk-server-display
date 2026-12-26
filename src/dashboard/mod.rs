@@ -1,14 +1,14 @@
-mod status_btop;
-mod status_elements;
-mod status_format;
-mod status_graph;
-mod status_panel;
-mod status_redraw;
-mod status_release_check;
-mod status_service_history;
-mod status_theme;
-mod status_view;
-mod status_window;
+mod btop;
+mod elements;
+mod format;
+mod graph;
+mod panel;
+mod redraw;
+mod release_check;
+mod service_history;
+mod theme;
+mod view;
+mod window;
 
 use std::process::ChildStdin;
 
@@ -16,8 +16,8 @@ use gpui::{App, Global, WeakEntity};
 
 use crate::platform::StatusPresence;
 
-pub(crate) use status_view::bind_status_keys;
-pub(crate) use status_window::{StatusDisplayApp, StatusPowerControls, StatusWindowSettings};
+pub(crate) use view::bind_status_keys;
+pub(crate) use window::{StatusDisplayApp, StatusPowerControls, StatusWindowSettings};
 
 /// An app-wide relaunch reservation, a quit in progress, or a committed
 /// exit signal. Any of them blocks a new relaunch.

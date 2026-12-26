@@ -2,7 +2,7 @@
 //! the target after clamping each side to `MIN_TARGET_SIDE`, and keeps the
 //! thumbnail sums within `u32` for decodable images.
 
-#[path = "../../src/wallpaper/wallpaper_cover.rs"]
+#[path = "../../src/wallpaper/decode/cover.rs"]
 mod cover;
 
 #[cfg(kani)]

@@ -1,24 +1,24 @@
+mod app_icon;
+mod display;
 mod display_select;
 #[cfg(target_os = "windows")]
 mod display_windows;
-mod status_app_icon;
-mod status_display;
-mod status_power;
-mod status_presence;
-pub(crate) mod status_release;
+mod power;
+mod presence;
+pub(crate) mod release;
 #[cfg(not(target_os = "linux"))]
-pub(crate) mod status_reload;
-pub(crate) mod status_update;
+pub(crate) mod reload;
+pub(crate) mod update;
 #[cfg(target_os = "linux")]
-pub(crate) mod status_wayland;
+pub(crate) mod wayland;
 
+pub(crate) use app_icon::{AppIconText, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
+pub(crate) use display::DisplaySelector;
 pub(crate) use display_select::{DisplayChoice, StatusDisplays};
-pub(crate) use status_app_icon::{AppIconText, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
-pub(crate) use status_display::DisplaySelector;
-pub(crate) use status_power::{
+pub(crate) use power::{
     BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
 };
-pub(crate) use status_presence::{
+pub(crate) use presence::{
     MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
     PresenceSettings, StatusPresence,
 };

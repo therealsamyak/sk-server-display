@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::platform::status_display::DisplaySelector;
+use crate::platform::display::DisplaySelector;
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay};
 
 /// The display chosen for the status window, with a label for the controls.
@@ -25,7 +25,7 @@ impl StatusDisplays {
     /// Read outputs in left-to-right, top-to-bottom order.
     pub(crate) fn read(
         cx: &App,
-        #[cfg(target_os = "linux")] layout: Option<&super::status_wayland::WaylandOutputLayout>,
+        #[cfg(target_os = "linux")] layout: Option<&super::wayland::WaylandOutputLayout>,
     ) -> Self {
         #[cfg(target_os = "linux")]
         let layer_shell = layout.is_some_and(|layout| layout.layer_shell);

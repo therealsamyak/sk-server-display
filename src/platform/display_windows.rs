@@ -20,7 +20,7 @@ use windows::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
 };
 
-use crate::platform::status_display::{
+use crate::platform::display::{
     DisplayOutputKind, rank_physical_display_candidates, windows_display_uuid,
 };
 
