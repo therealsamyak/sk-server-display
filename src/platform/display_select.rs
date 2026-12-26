@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::platform::status_display::DisplaySelector;
+use crate::platform::display::DisplaySelector;
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay};
 
 /// The display chosen for the status window, with a label for the controls.
@@ -25,7 +25,7 @@ impl StatusDisplays {
     /// Read outputs in left-to-right, top-to-bottom order.
     pub(crate) fn read(
         cx: &App,
-        #[cfg(target_os = "linux")] layout: Option<&super::status_wayland::WaylandOutputLayout>,
+        #[cfg(target_os = "linux")] layout: Option<&super::wayland::WaylandOutputLayout>,
     ) -> Self {
         #[cfg(target_os = "linux")]
         let layer_shell = layout.is_some_and(|layout| layout.layer_shell);
@@ -59,7 +59,7 @@ impl StatusDisplays {
         }
     }
 
-    /// Select the next numbered display after the current display.
+    /// Wrap after the last display. If the current display is unknown, advance from the first.
     pub(crate) fn next_display(&self, current: Option<DisplayId>) -> Option<DisplaySelector> {
         let index = current
             .and_then(|id| {
@@ -72,25 +72,33 @@ impl StatusDisplays {
             .then(|| DisplaySelector::Number((index + 1) % self.displays.len() + 1))
     }
 
-    /// Choose the display for the requested selector.
+    /// Describe a connected display, with `detail` in its label.
+    pub(crate) fn describe_display(&self, id: DisplayId, detail: &str) -> Option<DisplayChoice> {
+        let (index, (_, bounds)) = self
+            .displays
+            .iter()
+            .enumerate()
+            .find(|(_, (entry, _))| entry.id() == id)?;
+        Some(DisplayChoice {
+            id,
+            bounds: *bounds,
+            label: format!(
+                "Display {} of {} ({detail})",
+                index + 1,
+                self.displays.len()
+            ),
+            layer_shell: self.layer_shell,
+        })
+    }
+
     pub(crate) fn choose(&self, selector: DisplaySelector, cx: &App) -> Option<DisplayChoice> {
         let displays = &self.displays;
-        let choice = |id, detail: &str| {
-            let (index, (_, bounds)) = displays
-                .iter()
-                .enumerate()
-                .find(|(_, (entry, _))| entry.id() == id)?;
-            Some(DisplayChoice {
-                id,
-                bounds: *bounds,
-                label: format!("Display {} of {} ({detail})", index + 1, displays.len()),
-                layer_shell: self.layer_shell,
-            })
-        };
+        let choice = |id, detail: &str| self.describe_display(id, detail);
         #[cfg(target_os = "windows")]
         if selector == DisplaySelector::Auto
             && let Some((display, detail)) = super::display_windows::find_physical_windows_display(
                 displays.iter().map(|(display, _)| display),
+                cx.primary_display().map(|display| display.id()),
             )
         {
             return choice(display.id(), &detail);

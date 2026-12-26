@@ -56,9 +56,9 @@ jobs:
           set -euo pipefail
           version="$(cargo metadata --locked --no-deps --format-version 1 \
             | jq -er '.packages[] | select(.name == "server-status-display") | .version')"
-          number='(0|[1-9][0-9]*)'
-          if [[ ! "$version" =~ ^$number\.$number\.$number(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Cargo.toml must specify a SemVer version without build metadata." >&2
+          # Cargo already rejects versions that are not SemVer.
+          if [[ "$version" == *+* ]]; then
+            echo "Cargo.toml must specify a version without build metadata." >&2
             exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RELEASE_VERSION" != "$version" ]]; then
@@ -69,10 +69,32 @@ jobs:
           echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path proofs/Cargo.toml -- --check
 
       - name: Verify the bundled model
         run: sha256sum --check assets/models/SHA256SUMS
+
+  proofs:
+    name: Kani proofs
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Check out selected commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_COMMIT }}
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+
+      - name: Check the proofs
+        working-directory: proofs
+        run: cargo kani -j --output-format terse
 
   build:
     name: Build ${{ matrix.name }}
@@ -137,6 +159,10 @@ jobs:
       - name: Test release build
         run: cargo test --release --locked --target "${{ matrix.target }}"
 
+      - name: Test Linux camera timestamp handling
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked --target "${{ matrix.target }}" -p nokhwa-bindings-linux --lib
+
       - name: Build release executable
         run: cargo build --release --locked --target "${{ matrix.target }}"
 
@@ -172,6 +198,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - validate
+      - proofs
       - build
     permissions:
       contents: write
@@ -236,9 +263,15 @@ jobs:
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             channel=(--prerelease --latest=false)
           fi
+          # Hand-written notes, such as upgrade steps, go before the generated notes.
+          notes=()
+          if [[ -f "docs/releases/$RELEASE_TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$RELEASE_TAG.md")
+          fi
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Status Display $RELEASE_TAG" \
             --generate-notes \
+            "${notes[@]}" \
             "${channel[@]}"

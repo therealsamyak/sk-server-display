@@ -11,8 +11,8 @@ use anyhow::{Context as _, ensure};
 use image::{ImageFormat, ImageReader};
 
 use crate::{
-    metrics::{StatusConfig, load_status_config, status_state_path},
-    wallpaper::{StatusPlayback, find_style_wallpapers},
+    metrics::{StatusConfig, build_status_feeds, load_status_config, status_state_path},
+    wallpaper::{StatusPlayback, read_style_wallpapers},
 };
 
 /// Filename of the configuration in a portable profile.
@@ -32,7 +32,8 @@ pub fn import_profile(source: &Path, destination: &Path) -> anyhow::Result<()> {
     let config = source.join(PROFILE_CONFIG_NAME);
     let state = status_state_path(Some(&config)).context("profile has no state path")?;
     for file in [&config, &state] {
-        portable_asset(file, Some(&source))?;
+        portable_asset(file, Some(&source))
+            .with_context(|| format!("cannot read portable profile file {}", file.display()))?;
         ensure!(
             file.is_file(),
             "portable profile is missing {}",
@@ -65,6 +66,9 @@ fn copy_profile(
         .transpose()
         .context("cannot resolve source profile")?;
     let mut config = load_status_config(source.as_deref())?;
+    if portable_root.is_some() {
+        build_status_feeds(&config).context("portable profile has invalid data sources")?;
+    }
     let mut state =
         StatusPlayback::load_status_playback(status_state_path(source.as_deref()).as_deref())?;
     let parent = destination
@@ -146,7 +150,10 @@ fn copy_presets(
     let preset_folder = PathBuf::from("presets");
     let destination = staging.join(&preset_folder);
     fs::create_dir(&destination).context("cannot create profile presets directory")?;
-    for image in find_style_wallpapers(&source).into_values() {
+    for image in read_style_wallpapers(&source)
+        .with_context(|| format!("cannot read preset folder {}", source.display()))?
+        .into_values()
+    {
         let name = image
             .file_name()
             .context("preset is missing its filename")?;
@@ -194,109 +201,4 @@ fn publish_profile(staging: &Path, destination: &Path, filename: &OsStr) -> anyh
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wallpaper::{ImportedWallpaper, StatusPlaybackMode, WallpaperId};
-    use std::num::NonZeroU32;
-
-    fn write_profile_config(directory: &Path, text: &str) -> PathBuf {
-        fs::create_dir(directory).unwrap();
-        let config = directory.join(PROFILE_CONFIG_NAME);
-        fs::write(&config, text).unwrap();
-        config
-    }
-
-    fn playback_with_wallpaper(name: &str, path: PathBuf) -> StatusPlayback {
-        let mut state = StatusPlayback::default();
-        state.imports.push(ImportedWallpaper {
-            id: NonZeroU32::MIN,
-            name: name.into(),
-            path,
-            placement: Default::default(),
-            appearance: Default::default(),
-        });
-        state
-    }
-
-    #[test]
-    fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path();
-        let config = write_profile_config(
-            &root.join("source"),
-            "[[host]]\nname = 'Example host'\nsource = 'glances'\nurl = 'http://127.0.0.1:61208'\n",
-        );
-        let art = root.join("photo.png");
-        image::RgbaImage::new(2, 2).save(&art).unwrap();
-        let mut original = playback_with_wallpaper("Photo", art.clone());
-        let selection = WallpaperId::Imported(original.imports[0].id);
-        original.settings.favorites.styles.push(selection);
-        original.playback = StatusPlaybackMode::Fixed(selection);
-        original.presence.enabled = true;
-        original.presence.absence_timeout_seconds = NonZeroU32::new(90).unwrap();
-        original.presence.camera = Some("/dev/v4l/by-id/usb-camera-video-index0".into());
-        original
-            .save_status_playback(&status_state_path(Some(&config)).unwrap())
-            .unwrap();
-
-        let portable = root.join("portable");
-        export_profile(Some(&config), &portable).unwrap();
-        let restored = root.join("restored").join(PROFILE_CONFIG_NAME);
-        let exported_state = status_state_path(Some(&portable.join(PROFILE_CONFIG_NAME))).unwrap();
-        assert!(
-            fs::read_to_string(exported_state)
-                .unwrap()
-                .contains("images/wallpaper-1.png")
-        );
-        import_profile(&portable, &restored).unwrap();
-        fs::remove_file(art).unwrap();
-        fs::remove_dir_all(portable).unwrap();
-
-        let restored_config = load_status_config(Some(&restored)).unwrap();
-        assert_eq!(restored_config, load_status_config(Some(&config)).unwrap());
-        let state_path = status_state_path(Some(&restored)).unwrap();
-        let mut state = StatusPlayback::load_status_playback(Some(&state_path)).unwrap();
-        let restored_art = state.imports[0].path.clone();
-        assert!(restored_art.starts_with(root.join("restored")));
-        assert!(image::open(restored_art).is_ok());
-        state.imports[0].path = original.imports[0].path.clone();
-        // Camera access needs consent on the new device. The timeout is kept.
-        assert!(!state.presence.enabled);
-        assert_eq!(state.presence.camera, None);
-        assert_eq!(state.presence.absence_timeout_seconds.get(), 90);
-        state.presence.enabled = true;
-        state.presence.camera = original.presence.camera.clone();
-        assert_eq!(state, original);
-    }
-
-    #[test]
-    fn import_rejects_art_outside_the_selected_profile() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path();
-        let portable = root.join("portable");
-        let config = write_profile_config(&portable, "");
-        let art = root.join("outside.png");
-        image::RgbaImage::new(1, 1).save(&art).unwrap();
-        playback_with_wallpaper("Outside", art)
-            .save_status_playback(&status_state_path(Some(&config)).unwrap())
-            .unwrap();
-
-        let destination = root.join("restored");
-        let result = import_profile(&portable, &destination.join(PROFILE_CONFIG_NAME));
-
-        assert!(result.is_err());
-        assert!(!destination.exists());
-    }
-
-    #[test]
-    fn export_does_not_replace_an_existing_profile() {
-        let temporary = tempfile::tempdir().unwrap();
-        let existing = temporary.path().join(PROFILE_CONFIG_NAME);
-        fs::write(&existing, "# keep me\n").unwrap();
-
-        let result = export_profile(Some(&existing), temporary.path());
-
-        assert!(result.is_err());
-        assert_eq!(fs::read_to_string(existing).unwrap(), "# keep me\n");
-    }
-}
+mod tests;

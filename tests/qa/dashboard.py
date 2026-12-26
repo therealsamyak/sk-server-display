@@ -1,0 +1,308 @@
+# /// script
+# requires-python = ">=3.12"
+# ///
+"""Drive the dashboard with fixture profiles in an isolated KWin session."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from agents import check_agent_usage
+from session import NestedSession, stop_process, start_app, start_nested_session
+from driver import (
+    GALLERY_REGION,
+    PICKER_REGION,
+    DashboardCheckFailed,
+    build_qa_input,
+    click_camera_detection_switch,
+    click_qa_word,
+    qa_word_left,
+    send_qa_input,
+    wait_for_qa_frame,
+)
+
+WIDTH = 1920
+HEIGHT = 1080
+RELOAD_ERROR = "could not reload configuration"
+
+
+def write_qa_profile(config: Path, name: str) -> None:
+    config.write_text(f'[[host]]\nname = "{name}"\nsource = "local"\n', encoding="utf-8")
+
+
+def check_profile_refresh(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    config = home / "server-status-display" / "config.toml"
+    config.parent.mkdir(parents=True)
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        wait_for_qa_frame(session, frames / "startup.png", "this machine")
+        write_qa_profile(config, "Configured display")
+        send_qa_input(helper, session, "type", "r")
+        wait_for_qa_frame(session, frames / "first-refresh.png", "configured display")
+        config.unlink()
+        send_qa_input(helper, session, "type", "r")
+        wait_for_qa_frame(
+            session, frames / "missing-config.png", "configured display", RELOAD_ERROR,
+        )
+        write_qa_profile(config, "Updated display")
+        send_qa_input(helper, session, "type", "r")
+        wait_for_qa_frame(
+            session, frames / "recovered-config.png", "updated display", absent=RELOAD_ERROR,
+        )
+    finally:
+        stop_process(running)
+
+
+def check_controls_with_expanded_card(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        # The card changes height when its first reading arrives.
+        words = wait_for_qa_frame(session, frames / "card-startup.png", "updated display", "cpu")
+        # KWin drops a click that arrives together with the pointer in a new window.
+        send_qa_input(helper, session, "move", str(WIDTH // 2), str(HEIGHT // 2))
+        click_qa_word(helper, session, words, "Updated")
+        card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
+        send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
+        wait_for_qa_frame(
+            session, frames / "card-expanded-controls.png", "windowed", "usage", "refresh", "quit",
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+        )
+        click_qa_word(helper, session, card, "btop")
+        wait_for_qa_frame(session, frames / "local-btop.png", "program", "close", "cpu", absent="no process data")
+    finally:
+        stop_process(running)
+
+
+def check_unavailable_idle_inhibition(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    running = start_app(
+        binary, None, session,
+        env_overrides={
+            "XDG_CONFIG_HOME": str(home),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'missing-session-bus'}",
+        },
+    )
+    try:
+        wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        toolbar_labels = ("display", "windowed", "stay awake", "usage", "refresh", "quit", "settings")
+        words = wait_for_qa_frame(
+            session, frames / "idle-control.png", *toolbar_labels,
+            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+        )
+        control_words = {"stay" if label == "stay awake" else label for label in toolbar_labels}
+        tops = [int(word["top"]) for word in words if word["text"].lower() in control_words]
+        if max(tops) - min(tops) > 4:
+            raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
+        click_qa_word(helper, session, words, "stay")
+        failed = wait_for_qa_frame(
+            session, frames / "idle-request-failed.png", "retry stay awake", absent="allow sleep",
+        )
+        if abs(qa_word_left(words, "windowed") - qa_word_left(failed, "windowed")) > 3:
+            raise DashboardCheckFailed("The stay awake label change moved the toolbar")
+    finally:
+        stop_process(running)
+
+
+def check_gallery_search(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    # Even without artwork the preset catalog is searchable. Use a separate profile.
+    folder = home / "server-status-display"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text(
+        'preset_wallpapers = "."\n[[host]]\nname = "Gallery display"\nsource = "local"\n',
+        encoding="utf-8",
+    )
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        wait_for_qa_frame(session, frames / "gallery-startup.png", "gallery display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / "gallery-toolbar.png", "settings")
+        click_qa_word(helper, session, words, "Settings")
+        wait_for_qa_frame(
+            session, frames / "gallery.png", "search", "kokomi", "nilou", region=GALLERY_REGION,
+        )
+        send_qa_input(helper, session, "find")
+        time.sleep(0.35)  # GPUI installs the text input handler on the next frame.
+        send_qa_input(helper, session, "type", "kokomi")
+        wait_for_qa_frame(
+            session, frames / "gallery-match.png", "yolanda kokomi", "clear",
+            exact="1 wallpaper", absent="nilou", region=GALLERY_REGION,
+        )
+        send_qa_input(helper, session, "type", "z")
+        words = wait_for_qa_frame(
+            session, frames / "gallery-empty.png", "no matches", "clear",
+            absent="yolanda", region=GALLERY_REGION,
+        )
+        click_qa_word(helper, session, words, "Clear")
+        wait_for_qa_frame(
+            session, frames / "gallery-reset.png", "kokomi", "nilou", region=GALLERY_REGION,
+        )
+    finally:
+        stop_process(running)
+
+
+def open_advanced_tab(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    name: str, env: dict[str, str],
+) -> tuple[subprocess.Popen, list[dict[str, str]]]:
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
+    # The caller owns the app only after setup succeeds.
+    try:
+        wait_for_qa_frame(session, frames / f"{name}-startup.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / f"{name}-toolbar.png", "settings")
+        click_qa_word(helper, session, words, "Settings")
+        words = wait_for_qa_frame(session, frames / f"{name}-picker.png", "advanced")
+        click_qa_word(helper, session, words, "Advanced")
+        words = wait_for_qa_frame(
+            session, frames / f"{name}-off.png",
+            "use camera detection", "detected nearby", absent="sleep after", region=PICKER_REGION,
+        )
+        # Linux cannot hide its taskbar entry, so the page offers no switch for it.
+        text = " ".join(word["text"].lower() for word in words)
+        if "dock" in text or "taskbar" in text:
+            raise DashboardCheckFailed("The Advanced page offers to hide the app icon on Linux")
+    except BaseException:
+        stop_process(running)
+        raise
+    return running, words
+
+
+def read_qa_presence(state: Path) -> dict[str, object]:
+    try:
+        with state.open("rb") as file:
+            return tomllib.load(file).get("presence", {})
+    except FileNotFoundError:
+        return {}
+
+
+def wait_for_qa_state(state: Path, key: str, expected: object, failure: str) -> None:
+    deadline = time.monotonic() + 5
+    while read_qa_presence(state).get(key) != expected:
+        if time.monotonic() > deadline:
+            raise DashboardCheckFailed(failure)
+        time.sleep(0.1)
+
+
+def check_sleep_without_camera(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    state = home / "server-status-display" / "status-display-state.toml"
+    # An empty fixture list hides the host's cameras, so this case never opens one.
+    running, words = open_advanced_tab(
+        binary, session, helper, home, frames, "sleep", {"STATUS_DISPLAY_CAMERA_FIXTURE": ""},
+    )
+    try:
+        if read_qa_presence(state).get("enabled"):
+            raise DashboardCheckFailed("Sleep was on before the user turned it on")
+        click_camera_detection_switch(helper, session, words)
+        wait_for_qa_frame(
+            session, frames / "sleep-no-camera.png", "sleep after", "minutes", "no camera found",
+        )
+        wait_for_qa_state(state, "enabled", True, "The camera detection choice was not saved")
+        if running.poll() is not None:
+            raise DashboardCheckFailed("The app stopped without a camera")
+        click_camera_detection_switch(helper, session, words)
+        wait_for_qa_frame(
+            session, frames / "sleep-turned-off.png", "use camera detection",
+            absent="sleep after",
+        )
+        wait_for_qa_state(state, "enabled", False, "Turning off camera detection was not saved")
+    finally:
+        stop_process(running)
+
+
+def click_sleep_time(helper: Path, session: NestedSession, minutes: dict[str, str]) -> None:
+    left = int(minutes["left"])
+    row = int(minutes["top"]) + int(minutes["height"]) // 2 + 84
+    send_qa_input(helper, session, "click", str(left + 96 - 23), str(row))
+    send_qa_input(helper, session, "click", str(left + 2 * (96 + 8) + 26), str(row))
+
+
+def check_sleep_camera_choice(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    state = home / "server-status-display" / "status-display-state.toml"
+    running, words = open_advanced_tab(
+        binary, session, helper, home, frames, "camera",
+        {"STATUS_DISPLAY_CAMERA_FIXTURE": "Integrated Camera,USB Webcam"},
+    )
+    try:
+        click_camera_detection_switch(helper, session, words)
+        words = wait_for_qa_frame(
+            session, frames / "camera-on.png", "integrated camera", "usb webcam", "camera check",
+            "no camera image", "sleep after", "view license", region=PICKER_REGION,
+        )
+        click_qa_word(helper, session, words, "USB")
+        wait_for_qa_state(state, "camera", "fixture-camera-2", "The camera choice was not saved")
+        # The stepper and Save share the row below the two 44px text inputs.
+        # Tesseract skips the filled Save button on some desktop themes.
+        minutes = next(word for word in words if word["text"] == "Minutes")
+        click_sleep_time(helper, session, minutes)
+        wait_for_qa_state(
+            state, "absence_timeout_seconds", 360, "The incremented sleep time was not saved",
+        )
+        words = wait_for_qa_frame(
+            session, frames / "camera-chosen.png", "usb webcam", region=PICKER_REGION,
+        )
+        minutes_value = next(
+            word for word in words
+            if int(word["top"]) > int(minutes["top"]) and abs(int(word["left"]) - int(minutes["left"])) < 30
+        )
+        if minutes_value["text"] != "6":
+            raise DashboardCheckFailed(f"The Minutes field shows {minutes_value['text']!r}, not 6")
+    finally:
+        stop_process(running)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", required=True, type=Path, help="App binary to test.")
+    parser.add_argument("--out", type=Path, help="New directory for screenshot evidence.")
+    args = parser.parse_args()
+    binary = args.app.resolve(strict=True)
+    probe = subprocess.run([binary, "--check-camera-fixture"], capture_output=True, timeout=5)
+    if probe.returncode or probe.stdout.strip() != b"camera-fixture-supported":
+        parser.error("Camera QA requires a debug build with camera fixtures")
+    with TemporaryDirectory(prefix="status-display-qa-") as directory:
+        scratch = Path(directory)
+        frames = args.out.resolve() if args.out else scratch / "frames"
+        frames.mkdir(parents=True)
+        helper = scratch / "qa-input"
+        build_qa_input(helper)
+        session = start_nested_session(f"status-qa-{os.getpid()}", WIDTH, HEIGHT)
+        try:
+            check_agent_usage(binary, session, helper, scratch / "agents", frames, (WIDTH, HEIGHT))
+            print("PASS: Expand the usage card, switch its source and recover from a denied proxy.")
+            check_gallery_search(binary, session, helper, scratch / "gallery", frames)
+            print("PASS: Filter the gallery, show no matches and clear the search.")
+            home = scratch / "config"
+            check_profile_refresh(binary, session, helper, home, frames)
+            print("PASS: Reload a new, missing, and restored default profile.")
+            check_controls_with_expanded_card(binary, session, helper, home, frames)
+            print("PASS: Show the controls while a card is expanded.")
+            check_unavailable_idle_inhibition(binary, session, helper, home, frames)
+            print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
+            check_sleep_without_camera(binary, session, helper, home, frames)
+            print("PASS: Save camera detection and report a missing camera.")
+            check_sleep_camera_choice(binary, session, helper, home, frames)
+            print("PASS: Save the chosen camera and an incremented sleep time.")
+        finally:
+            session.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,281 @@
+//! Camera sleep: sleep the display after a set time with no person in view,
+//! and wake it when a person returns. The operating system lock still applies.
+//!
+//! Frames stay in memory on this device. The bundled detector checks each
+//! frame once, and the worker drops it. Nothing is saved or uploaded.
+
+mod camera;
+mod detector;
+mod display_hold;
+mod display_power;
+mod display_sleep;
+mod preview;
+mod session;
+mod tracker;
+
+use std::{
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::ensure;
+use gpui::{Context, Entity, RenderImage, Subscription, Task};
+use serde::{Deserialize, Serialize};
+
+use super::power::StatusPower;
+pub(crate) use camera::PresenceCameraChoice;
+use camera::{PresenceFailure, PresencePreview, list_presence_cameras};
+use display_sleep::DisplaySleep;
+use tracker::{PresenceTracker, presence_countdown_text};
+
+/// Default time with no person before the display sleeps: five minutes.
+pub(crate) const DEFAULT_PRESENCE_TIMEOUT_SECONDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(299);
+/// Shortest allowed time with no person, so one missed frame cannot sleep the display.
+pub(crate) const MIN_PRESENCE_TIMEOUT_SECONDS: u32 = 10;
+/// Longest allowed time with no person: one day.
+pub(crate) const MAX_PRESENCE_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
+
+/// Saved camera sleep settings from the Settings menu.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PresenceSettings {
+    /// The user turned on camera sleep. Off by default.
+    pub enabled: bool,
+    /// Time with no person before the display sleeps.
+    pub absence_timeout_seconds: NonZeroU32,
+    /// ID of the chosen camera. `None` uses the first camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+}
+
+impl Default for PresenceSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            absence_timeout_seconds: DEFAULT_PRESENCE_TIMEOUT_SECONDS,
+            camera: None,
+        }
+    }
+}
+
+impl PresenceSettings {
+    /// Time with no person before the display sleeps.
+    pub fn absence_timeout(&self) -> Duration {
+        Duration::from_secs(u64::from(self.absence_timeout_seconds.get()))
+    }
+
+    /// Rejects a saved timeout outside 10 seconds to one day.
+    pub fn validate_presence_settings(&self) -> anyhow::Result<()> {
+        let seconds = self.absence_timeout_seconds.get();
+        ensure!(
+            (MIN_PRESENCE_TIMEOUT_SECONDS..=MAX_PRESENCE_TIMEOUT_SECONDS).contains(&seconds),
+            "sleep time must be from 10 seconds to 24 hours"
+        );
+        Ok(())
+    }
+}
+
+/// Phase of the camera worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PresencePhase {
+    Off,
+    Starting,
+    WaitingForPermission,
+    Watching,
+    Unavailable(PresenceFailure),
+}
+
+/// Controls the camera worker, the absence timer, and the display power.
+pub(crate) struct StatusPresence {
+    settings: PresenceSettings,
+    power: Entity<StatusPower>,
+    phase: PresencePhase,
+    tracker: Option<PresenceTracker>,
+    display_error: Option<String>,
+    display_sleep: DisplaySleep,
+    /// When the worker last reported a frame, or the camera opened.
+    last_frame_at: Option<Instant>,
+    wake_retry: Option<Task<()>>,
+    /// The camera thread. A camera read can block in the system. A new
+    /// thread starts only after the old one ends, so two never hold the camera.
+    camera_worker: Option<std::thread::JoinHandle<()>>,
+    session: Option<Task<()>>,
+    cameras: Vec<PresenceCameraChoice>,
+    camera_list: Option<Task<()>>,
+    /// Result of the newest checked frame, for the camera check.
+    last_check: Option<PresenceCheck>,
+    /// Shared with the camera worker. Filled only while the Advanced page is open.
+    preview: Arc<PresencePreview>,
+    preview_image: Option<Arc<RenderImage>>,
+    /// The app quits after the display settles. No new sleep starts.
+    exiting: bool,
+    _power_watch: Subscription,
+    _quit_watch: Subscription,
+}
+
+/// Result of one checked frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PresenceCheck {
+    person: bool,
+    /// Person score in percent.
+    score: u8,
+}
+
+impl StatusPresence {
+    /// Applies the saved settings. The camera opens only when the user turned it on.
+    pub(crate) fn new(
+        settings: PresenceSettings,
+        power: Entity<StatusPower>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
+        let quit_watch = cx.on_app_quit(|presence, cx| presence.wake_on_native_quit(cx));
+        let mut presence = Self {
+            settings: PresenceSettings::default(),
+            power,
+            phase: PresencePhase::Off,
+            tracker: None,
+            display_error: None,
+            display_sleep: DisplaySleep::default(),
+            last_frame_at: None,
+            wake_retry: None,
+            camera_worker: None,
+            session: None,
+            cameras: Vec::new(),
+            camera_list: None,
+            last_check: None,
+            preview: Arc::default(),
+            preview_image: None,
+            exiting: false,
+            _power_watch: power_watch,
+            _quit_watch: quit_watch,
+        };
+        presence.apply_presence_settings(settings, cx);
+        presence
+    }
+
+    /// The settings in use.
+    pub(crate) fn presence_settings(&self) -> &PresenceSettings {
+        &self.settings
+    }
+
+    /// Connected cameras from the last camera list.
+    pub(crate) fn presence_cameras(&self) -> &[PresenceCameraChoice] {
+        &self.cameras
+    }
+
+    /// Lists the connected cameras again, off the UI thread.
+    pub(crate) fn refresh_presence_cameras(&mut self, cx: &mut Context<Self>) {
+        // A short-lived thread, because Windows camera calls set up COM on
+        // their thread and keep it until the thread ends.
+        let (sender, receiver) = async_channel::bounded(1);
+        let thread = std::thread::Builder::new()
+            .name("presence-camera-list".into())
+            .spawn(move || {
+                if sender.send_blocking(list_presence_cameras()).is_err() {
+                    log::debug!("camera list arrived after the page closed");
+                }
+            });
+        if let Err(error) = thread {
+            log::debug!("could not start the camera list thread: {error}");
+        }
+        self.camera_list = Some(cx.spawn(async move |presence, cx| {
+            let cameras = match receiver.recv().await {
+                Ok(Ok(cameras)) => cameras,
+                Ok(Err(failure)) => {
+                    log::debug!("could not list cameras: {failure:?}");
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            };
+            if let Err(error) = presence.update(cx, |presence, cx| {
+                presence.cameras = cameras;
+                cx.notify();
+            }) {
+                log::debug!("camera sleep closed: {error}");
+            }
+        }));
+    }
+
+    /// Starts or stops detection, changes the camera, or changes the timeout.
+    pub(crate) fn apply_presence_settings(
+        &mut self,
+        settings: PresenceSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let was_enabled = self.settings.enabled;
+        let camera_changed = self.settings.camera != settings.camera;
+        self.settings = settings;
+        if let Some(tracker) = &mut self.tracker {
+            tracker.timeout = self.settings.absence_timeout();
+        }
+        match (was_enabled, self.settings.enabled) {
+            (false, true) => self.start_presence_session(cx),
+            (true, false) => self.stop_presence_detection(PresencePhase::Off, cx),
+            (true, true) if camera_changed => {
+                self.stop_presence_detection(PresencePhase::Off, cx);
+                self.start_presence_session(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Problem to show under the Sleep settings, if any.
+    pub(crate) fn presence_notice_text(&self) -> Option<String> {
+        match &self.phase {
+            PresencePhase::WaitingForPermission => {
+                Some("Allow camera access in the system prompt.".into())
+            }
+            PresencePhase::Unavailable(failure) => Some(failure.presence_failure_text()),
+            PresencePhase::Off | PresencePhase::Starting | PresencePhase::Watching => {
+                self.display_error.clone()
+            }
+        }
+    }
+
+    /// Camera check line for the Advanced page: what the camera sees now.
+    pub(crate) fn presence_status_text(&self) -> Option<String> {
+        match &self.phase {
+            PresencePhase::Starting => Some("Starting the camera.".into()),
+            PresencePhase::Watching => Some(match (self.last_check, self.tracker) {
+                (None, _) => "Camera on. Checking the first frame.".into(),
+                (Some(check), _) if check.person => format!("Person in view ({}%).", check.score),
+                (Some(check), Some(tracker)) if tracker.asleep => {
+                    format!("No one in view ({}%). The display sleeps.", check.score)
+                }
+                (Some(check), Some(tracker)) => format!(
+                    "No one in view ({}%). Sleep in {}.",
+                    check.score,
+                    presence_countdown_text(tracker.time_until_sleep(Instant::now()))
+                ),
+                (Some(check), None) => format!("No one in view ({}%).", check.score),
+            }),
+            PresencePhase::Off
+            | PresencePhase::WaitingForPermission
+            | PresencePhase::Unavailable(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, MAX_PRESENCE_TIMEOUT_SECONDS, NonZeroU32, PresenceSettings};
+
+    #[test]
+    fn settings_default_to_off_and_check_the_timeout() {
+        let settings = PresenceSettings::default();
+        assert!(!settings.enabled);
+        assert_eq!(settings.absence_timeout(), Duration::from_secs(300));
+        settings.validate_presence_settings().unwrap();
+        for seconds in [9, MAX_PRESENCE_TIMEOUT_SECONDS + 1] {
+            let settings = PresenceSettings {
+                enabled: true,
+                absence_timeout_seconds: NonZeroU32::new(seconds).unwrap(),
+                camera: None,
+            };
+            assert!(settings.validate_presence_settings().is_err());
+        }
+    }
+}

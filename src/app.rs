@@ -3,9 +3,7 @@
 use std::path::PathBuf;
 
 #[cfg(not(target_os = "linux"))]
-use crate::platform::status_reload::{
-    await_reload_commit, reject_reload_profile, status_startup_args,
-};
+use crate::platform::reload::{await_reload_commit, reject_reload_profile, status_startup_args};
 use crate::{
     metrics::{
         StatusBoard, StatusConfig, StatusConfigFile, StatusFeedSpec, default_status_config_path,
@@ -13,15 +11,13 @@ use crate::{
     },
     platform::DisplaySelector,
     profile::{export_profile, import_profile},
-    wallpaper::find_style_wallpapers,
-    wallpaper::{StatusCarousel, StatusPlayback},
+    wallpaper::{StatusCarousel, StatusPlayback, find_style_wallpapers},
 };
 use clap::Parser;
 use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
-use time::UtcOffset;
 
 use crate::dashboard::{
-    StatusDisplayApp, StatusWindowSettings, bind_status_keys, quit_status_display,
+    StatusDisplayApp, StatusPowerControls, StatusWindowSettings, bind_status_keys,
 };
 
 /// Command-line options for the server status display.
@@ -79,14 +75,25 @@ impl StatusDashboardProfile {
             settings,
             config,
             feeds,
-            carousel: StatusCarousel::new_status_carousel(playback, state_path, wallpapers),
+            carousel: StatusCarousel::new(playback, state_path, wallpapers),
         })
     }
 
-    fn open_dashboard(self, cx: &mut App) -> Entity<StatusDisplayApp> {
-        let board = StatusBoard::new_status_board(self.feeds, cx);
+    fn open_dashboard(
+        self,
+        controls: Option<StatusPowerControls>,
+        cx: &mut App,
+    ) -> Entity<StatusDisplayApp> {
+        let board = StatusBoard::start(self.feeds, cx);
         let carousel = cx.new(|_| self.carousel);
-        StatusDisplayApp::start_status_display(board, carousel, self.config, self.settings, cx)
+        StatusDisplayApp::start_status_display(
+            board,
+            carousel,
+            self.config,
+            self.settings,
+            controls,
+            cx,
+        )
     }
 }
 
@@ -97,10 +104,14 @@ pub(crate) fn replace_status_dashboard(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let previous = cx.global::<StatusDisplayRoot>().0.clone();
+    let dashboard = previous.read(cx);
     // Keep the camera choice from memory. A failed save can leave an older
     // choice on disk, such as detection still on after the user turned it off.
-    profile.carousel.state.presence = previous.read(cx).status_presence_settings(cx);
-    let replacement = profile.open_dashboard(cx);
+    profile.carousel.state.presence = dashboard.status_presence_settings(cx);
+    // Keep camera sleep running with its display power queue and any wake
+    // that a sleeping display is owed.
+    let controls = dashboard.status_power_controls();
+    let replacement = profile.open_dashboard(Some(controls), cx);
     anyhow::ensure!(
         replacement.read(cx).has_status_window(),
         "Could not open the replacement dashboard."
@@ -110,19 +121,15 @@ pub(crate) fn replace_status_dashboard(
     Ok(())
 }
 
-/// Starts the status display process.
-pub(super) fn run_status_display() {
-    if let Some(result) = crate::platform::status_update::handle_app_update_worker() {
+pub(super) fn run() {
+    if let Some(result) = crate::platform::update::handle_app_update_worker() {
         if let Err(error) = result {
             eprintln!("{error:#}");
             std::process::exit(1);
         }
         return;
     }
-    crate::status_startup::record_process_start();
-    // Read the local offset before GPUI starts threads. The `time` crate
-    // refuses this lookup in a multithreaded process on Unix.
-    let local_offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+    crate::startup::record_process_start();
     #[cfg(not(target_os = "linux"))]
     let (reloading, args) = status_startup_args();
     #[cfg(target_os = "linux")]
@@ -148,7 +155,6 @@ pub(super) fn run_status_display() {
                 .ok()
                 .and_then(|fd| fd.parse::<u32>().ok())
                 .is_some_and(|fd| PathBuf::from(format!("/proc/self/fd/{fd}")).exists()),
-        local_offset,
         config_file: StatusConfigFile::new(args.config),
     };
     let profile = match StatusDashboardProfile::load_dashboard_profile(settings, state_path) {
@@ -166,28 +172,23 @@ pub(super) fn run_status_display() {
             }
         }
     }
-    // No AccessKit adapter, as in Zed by default: a screen reader cannot
-    // read the status display. The adapter adds a platform accessibility
-    // connection to each window, and a wall display has no use for it.
+    // Wall displays skip the per-window AccessKit connection.
     let application = Application::new_inaccessible(gpui_platform::current_platform(false))
         .with_quit_mode(QuitMode::Explicit);
     application.run(move |cx: &mut App| {
-        crate::status_fonts::load_status_fonts(cx);
+        crate::fonts::load_status_fonts(cx);
         bind_status_keys(cx);
-        let app = profile.open_dashboard(cx);
+        let app = profile.open_dashboard(None, cx);
+        cx.set_global(StatusDisplayRoot(app));
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                if let Some(root) = cx.try_global::<StatusDisplayRoot>() {
-                    root.0
-                        .clone()
-                        .update(cx, |app, cx| app.handle_status_window_closed(cx));
-                } else {
-                    quit_status_display(cx);
-                }
+                cx.global::<StatusDisplayRoot>()
+                    .0
+                    .clone()
+                    .update(cx, |app, cx| app.handle_status_window_closed(cx));
             }
         })
         .detach();
-        cx.set_global(StatusDisplayRoot(app));
     });
 }
 

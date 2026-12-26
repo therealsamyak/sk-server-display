@@ -1,4 +1,5 @@
 /target
+/proofs/target
 /config.local.toml
 /local/
 __pycache__/

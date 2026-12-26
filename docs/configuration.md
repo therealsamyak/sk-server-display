@@ -18,6 +18,8 @@ Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at
 preset_wallpapers = "wallpapers"
 ```
 
+In **Settings**, press **Ctrl+F** (**Command+F** on macOS) to search the current gallery by name. Select **Clear** to show all entries again. Search also works when adding wallpapers to a slideshow. Select a thumbnail to preview it or **Favorite** to add it to the Favorites slideshow.
+
 ### `direct_metrics_http`
 
 Connect directly to Glances, Uptime Kuma, and Scrutiny. Default `false`. When enabled, the app skips proxies and requires URLs that work without redirects.
@@ -27,6 +29,35 @@ direct_metrics_http = true
 ```
 
 For a LAN-only display, start with the [LAN example](../config.lan.example.toml) and use addresses reachable from the display. The clock, local metrics, and local wallpapers work offline.
+
+## `usage_proxy`
+
+An optional read-only usage summary for the **Usage** card. The app requests it every minute. The card shows the proxy's totals while the proxy answers, and local totals otherwise. Choose **Local** or **Proxy** in the expanded card to keep one source until the app restarts.
+
+```toml
+[usage_proxy]
+url = "https://usage.example.org/summary"
+token_env = "STATUS_DISPLAY_USAGE_TOKEN"
+```
+
+The app requests the exact URL with GET over HTTPS. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+
+The endpoint returns a JSON object of at most 16 KB:
+
+```json
+{
+  "start_date": "2026-12-19",
+  "days": [10, 20, 30, 40, 50, 60, 70],
+  "providers": {
+    "codex": [4, 8, 12, 16, 20, 24, 28],
+    "claude": [6, 12, 18, 24, 30, 36, 42]
+  },
+  "tokens": { "input": 40, "cache_read": 200, "cache_write": 10, "output": 30 },
+  "incomplete": false
+}
+```
+
+Only `start_date` and `days` are required. `days` holds the total tokens of seven consecutive days in the proxy's reporting calendar, oldest first and ending today. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the whole week by type, and its `input` leaves out cached tokens.
 
 ## Host cards
 
@@ -48,7 +79,7 @@ source = "local"
 
 ### `host.url`
 
-Glances v4 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
+Glances v4 or v5 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
 
 ```toml
 [[host]]
@@ -59,7 +90,9 @@ url = "http://glances.example.com:61208"
 
 ### `host.fallback_device` and `host.show_btop`
 
-Optional Glances settings. `fallback_device` shows the named Tailscale device's presence when Glances is unavailable. `show_btop` adds a **btop** button to the expanded card. Its default is `false`.
+Local cards always offer **btop**. The app samples local processes only while that view is open.
+
+For Glances hosts, both settings are optional. `fallback_device` shows the named Tailscale device's presence when Glances is unavailable. `show_btop` adds a **btop** button to the expanded card. Its default is `false`.
 
 ```toml
 [[host]]
@@ -142,11 +175,11 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 
 ## Sleep
 
-Camera detection is off by default. To turn it on, select **Settings**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The first camera is the default. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
+Camera detection is off by default. To turn it on, select **Settings**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The default is the first camera that the system reports. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
 
 When camera detection is on and no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. Camera detection does not stop the automatic screen lock. To lock the computer when you walk away, set your screen lock in your system settings. While a person is in view, the system idle time can still turn off the display. To keep the display on, also turn on **Stay awake**, which stops the automatic screen lock on most systems. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
 
-The app uses the first camera that the system reports. A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
+A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
 
 The app turns the display off with a command that turns off every display of the session. For this reason, it sleeps the display only when one display is connected. With more displays, the dashboard stays on and the **Advanced** page shows the limitation.
 
@@ -154,7 +187,7 @@ The app turns the display off with a command that turns off every display of the
 | --- | --- | --- |
 | Windows | Monitor power command. A zero mouse move wakes the display. | Allow desktop apps in **Settings > Privacy & security > Camera**. |
 | macOS | `pmset displaysleepnow`. `caffeinate -u` wakes the display. | Allow the app or its terminal in **System Settings > Privacy & Security > Camera**. |
-| Linux | `kscreen-doctor --dpms` on KDE Plasma (Wayland), the Mutter power mode on GNOME, or `xset dpms` on X11. Other desktops are not supported. | Your user needs read access to the camera device, such as `/dev/video0`. |
+| Linux | `kscreen-doctor --dpms` on KDE Plasma (Wayland), the Mutter power mode on GNOME, or `xset dpms` on X11. Other desktops are not supported. | Your user needs read and write access to the camera device, such as `/dev/video0`. |
 
 If the camera is denied, missing, or disconnected, the page shows the reason. The app does not use another camera in place of a selected camera that is disconnected. While camera detection is on, the app tries the camera again every 30 seconds, so a camera that you connect later starts to work. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
 

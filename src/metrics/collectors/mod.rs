@@ -1,8 +1,9 @@
-pub(crate) mod collector_glances;
-pub(crate) mod collector_kuma;
-pub(crate) mod collector_local;
-pub(crate) mod collector_scrutiny;
-pub(crate) mod collector_tailscale;
+pub(crate) mod glances;
+mod glances_uptime;
+pub(crate) mod kuma;
+pub(crate) mod local;
+pub(crate) mod scrutiny;
+pub(crate) mod tailscale;
 
 use ureq::{Agent, Body, Error, http::Response};
 

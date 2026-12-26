@@ -3339,11 +3339,9 @@ dependencies = [
 [[package]]
 name = "nokhwa-bindings-linux"
 version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb67e22201a53322291740ca064b20eaaade7222ef0349f312d9b37b004e1984"
 dependencies = [
- "libc",
  "nokhwa-core",
+ "rustix 1.1.6",
  "v4l",
 ]
 
@@ -5064,12 +5062,13 @@ dependencies = [
 
 [[package]]
 name = "server-status-display"
-version = "0.3.0-rc1"
+version = "0.3.0-rc2"
 dependencies = [
  "anyhow",
  "ashpd",
  "async-channel",
  "async-io",
+ "chrono",
  "clap",
  "dirs 7.0.0",
  "embed-resource",
@@ -5089,6 +5088,7 @@ dependencies = [
  "raw-window-handle",
  "rten",
  "rten-tensor",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -5097,6 +5097,7 @@ dependencies = [
  "tempfile",
  "time",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-segmentation",
  "ureq",
  "uuid",
  "v4l",

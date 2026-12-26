@@ -1,16 +1,17 @@
-mod status_import;
-mod status_picker;
-mod status_playlist;
-mod status_style;
-mod status_wallpaper;
+mod decode;
+mod import;
+mod picker;
+mod playlist;
+mod presets;
+mod slide_order;
+mod style;
 
-pub(crate) use status_import::{ImportedWallpaper, WallpaperId};
-pub(crate) use status_picker::{StatusPicker, StatusPickerEvent};
-pub(crate) use status_playlist::{
-    PlaylistChoice, StatusCarousel, StatusPlayback, StatusPlaybackMode,
+pub(crate) use decode::{load_status_wallpaper, wallpaper_decode_target};
+pub(crate) use import::{ImportedWallpaper, WallpaperId};
+pub(crate) use picker::{StatusPicker, StatusPickerEvent};
+pub(crate) use playlist::{PlaylistChoice, StatusCarousel, StatusPlayback, StatusPlaybackMode};
+pub(crate) use presets::{find_style_wallpapers, read_style_wallpapers};
+pub(crate) use style::{
+    PLAIN_STATUS_STYLE, PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement,
+    StylePalette,
 };
-pub(crate) use status_style::{
-    PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, StylePalette,
-    plain_status_style,
-};
-pub(crate) use status_wallpaper::{find_style_wallpapers, load_status_wallpaper};
