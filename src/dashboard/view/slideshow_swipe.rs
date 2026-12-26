@@ -114,7 +114,6 @@ impl StatusView {
 
     fn slideshow_controls_active(&self) -> bool {
         self.picker.is_some()
-            || self.agents_expanded()
             || self.btop.is_some()
             || self.update_dialog.is_some()
             || self.refresh_controls_hovered

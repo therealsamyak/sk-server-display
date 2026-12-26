@@ -1,5 +1,6 @@
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 
+use serde::Deserialize;
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime};
@@ -50,20 +51,30 @@ impl Event {
     }
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) struct Tokens {
-    input: u64,
-    output: u64,
+/// Token counts by type. `input` excludes cache reads and writes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
+pub(crate) struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    #[serde(rename = "cache_read")]
     pub cached: u64,
-    written: u64,
+    #[serde(default, rename = "cache_write")]
+    pub written: u64,
 }
 
 impl Tokens {
-    pub(super) fn total(self) -> u64 {
+    pub(crate) fn total(self) -> u64 {
         self.input
             .saturating_add(self.output)
             .saturating_add(self.cached)
             .saturating_add(self.written)
+    }
+
+    pub(super) fn add(&mut self, other: Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cached = self.cached.saturating_add(other.cached);
+        self.written = self.written.saturating_add(other.written);
     }
 
     fn codex(usage: &Value) -> Option<Self> {

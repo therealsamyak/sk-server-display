@@ -198,15 +198,8 @@ impl StatusDisplayApp {
                         let presets_changed = app.carousel.update(cx, |carousel, _| {
                             carousel.replace_wallpaper_presets(presets)
                         });
-                        let usage_proxy = app.config.usage_proxy.clone();
                         app.update_status_view(cx, |view, window, cx| {
-                            view.apply_status_profile(
-                                board,
-                                presets_changed,
-                                usage_proxy,
-                                window,
-                                cx,
-                            );
+                            view.apply_status_profile(board, presets_changed, window, cx);
                         });
                     }
                     Err(error) => {

@@ -26,13 +26,13 @@ Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F
 
 ## Coding agent usage
 
-Select **Usage** or press **U** on desktop to see today's Codex and Claude Code tokens, cached reads and seven daily totals. **Pin** or **P** keeps a compact chart on the dashboard for this session. **Esc** or **Close** stops polling.
+The **Usage** card shows today's Codex and Claude Code tokens with a small graph of the last seven days. Select the card, press **U** or use **Usage** in the toolbar to expand it. The expanded card shows the weekly total, each provider's share, daily lines and token types. Point at or tap the chart to see one day. The card stays hidden until this computer has usage or a proxy is configured.
 
-While open, the panel reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. The local view keeps aggregate usage in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
+The app reads local JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. Totals stay in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
 
-With a [usage proxy configured](docs/configuration.md#usage_proxy), the Usage panel can show the proxy’s aggregate totals. Switch between the two sources in the panel. Each source has its own chart.
+With a [usage proxy configured](docs/configuration.md#usage_proxy), the card shows the proxy's totals while the proxy answers. Switch between **Local** and **Proxy** in the expanded card. The two are never added together, because the same request can appear in both.
 
-For older Codex forks, the panel compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
+For older Codex forks, the app compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
 
 ## Build from source
 

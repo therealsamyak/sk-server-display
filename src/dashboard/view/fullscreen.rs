@@ -94,10 +94,7 @@ impl StatusView {
             self.cancel_preview(window, cx);
         } else if self.picker.is_some() {
             self.close_picker(window, cx);
-        } else if self.agents_expanded() {
-            self.agents = None;
-            cx.notify();
-        } else if self.btop.take().is_some() || self.agents.take().is_some() {
+        } else if self.btop.take().is_some() {
             cx.notify();
         } else if !self.details.is_empty() {
             self.details.collapse_all_feed_cards();

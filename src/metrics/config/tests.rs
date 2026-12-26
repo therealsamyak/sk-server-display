@@ -7,9 +7,10 @@ fn example_and_empty_config_enable_only_local_metrics() {
     let example = toml::from_str(include_str!("../../../config.example.toml")).unwrap();
     for config in [example, empty] {
         let feeds = build_status_feeds(&config).unwrap();
-        assert_eq!(feeds.len(), 1);
+        assert_eq!(feeds.len(), 2);
         assert_eq!(feeds[0].title, "This machine");
         assert_eq!(feeds[0].source, "local");
+        assert_eq!(feeds[1].title, "Usage");
     }
 }
 
@@ -113,6 +114,7 @@ fn host_cards_keep_order_and_use_aliases_independent_of_sources() {
             ("Office server", "Glances", None),
             ("Travel laptop", "Tailscale", Some("laptop")),
             ("Wall display", "local", None),
+            ("Usage", "sessions", None),
         ]
     );
 }

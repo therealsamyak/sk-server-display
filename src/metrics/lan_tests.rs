@@ -10,7 +10,10 @@ use std::{
 };
 
 use super::config::HostConfig;
-use super::{FeedData, FeedFreshness, ServiceState, StatusConfig, StatusFeed, build_status_feeds};
+use super::{
+    FeedData, FeedFreshness, ServiceState, StatusCollector, StatusConfig, StatusFeed,
+    StatusFeedSpec, build_status_feeds,
+};
 
 struct HttpFixture {
     url: String,
@@ -122,6 +125,13 @@ fn workstation_reply(path: &str) -> &'static str {
     }
 }
 
+/// The feeds that read from the network. Usage reads the home folder of the test user.
+fn lan_feeds(config: &StatusConfig) -> Vec<StatusFeedSpec> {
+    let mut feeds = build_status_feeds(config).unwrap();
+    feeds.retain(|feed| !matches!(feed.collector, StatusCollector::Usage(_)));
+    feeds
+}
+
 #[test]
 fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     let server = HttpFixture::start(|path| Some(metrics_reply(path)));
@@ -134,7 +144,7 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
         name: "Remote card".into(),
         device: "example-peer".into(),
     });
-    let mut feeds = build_status_feeds(&config).unwrap().into_iter();
+    let mut feeds = lan_feeds(&config).into_iter();
     let [local, server, workstation, remote, services, disks, tailnet] =
         std::array::from_fn(|_| {
             let mut feed = StatusFeed::new(feeds.next().unwrap());
@@ -202,7 +212,7 @@ fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
                 .then(|| workstation_reply(path))
         }
     });
-    let mut feeds = build_status_feeds(&fixture_config(&server, &workstation)).unwrap();
+    let mut feeds = lan_feeds(&fixture_config(&server, &workstation));
     let mut glances = StatusFeed::new(feeds.remove(2));
 
     glances.record_feed_poll(glances.spec.collector.collect_status_reading());

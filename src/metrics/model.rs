@@ -2,6 +2,8 @@
 
 use time::OffsetDateTime;
 
+use super::agent_usage::UsageReading;
+
 /// Host metrics from one machine: CPU, memory, disk, temperature, and uptime.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostMetrics {
@@ -113,6 +115,8 @@ pub enum FeedData {
     Tailnet(Vec<TailnetDevice>),
     /// One host card without metrics: its Tailscale presence.
     HostPresence(HostPresence),
+    /// Coding agent tokens of the last seven days.
+    Usage(Box<UsageReading>),
 }
 
 /// Host presence: a host card from Tailscale, for a host that gives no

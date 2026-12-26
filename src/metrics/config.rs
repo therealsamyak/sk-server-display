@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use ureq::http::Uri;
 
 use crate::{
+    metrics::agent_usage::{UsageCollector, UsageProxyConfig},
     metrics::collector::StatusCollector,
     metrics::collectors::glances::GlancesCollector,
     metrics::collectors::kuma::KumaCollector,
@@ -30,6 +31,8 @@ pub const TAILNET_POLL_INTERVAL: Duration = Duration::from_secs(10);
 pub const SERVICE_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// Poll interval of Scrutiny. Scrutiny collects SMART data about once an hour.
 pub const DISK_POLL_INTERVAL: Duration = Duration::from_secs(300);
+/// Poll interval of coding agent usage.
+pub const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Status display configuration file contents.
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -42,7 +45,7 @@ pub struct StatusConfig {
     pub preset_wallpapers: Option<PathBuf>,
     /// Connect directly to metrics URLs with no proxy or redirects.
     pub direct_metrics_http: bool,
-    pub(crate) usage_proxy: Option<super::agent_usage::UsageProxyConfig>,
+    pub(crate) usage_proxy: Option<UsageProxyConfig>,
     /// Host cards, in column order. Empty: one card for this machine.
     #[serde(rename = "host")]
     pub hosts: Vec<HostConfig>,
@@ -58,6 +61,7 @@ impl StatusConfig {
             && self.uptime_kuma == other.uptime_kuma
             && self.scrutiny == other.scrutiny
             && self.tailscale == other.tailscale
+            && self.usage_proxy == other.usage_proxy
             && self.direct_metrics_http == other.direct_metrics_http
     }
 }
@@ -221,6 +225,7 @@ impl StatusFeedSpec {
             StatusCollector::Tailscale(_) | StatusCollector::TailnetHost(_) => {
                 ("Tailscale", TAILNET_POLL_INTERVAL)
             }
+            StatusCollector::Usage(_) => ("sessions", USAGE_POLL_INTERVAL),
         };
         Self {
             title,
@@ -270,6 +275,10 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
             }),
         ));
     }
+    feeds.push(StatusFeedSpec::new(
+        "Usage".into(),
+        StatusCollector::Usage(UsageCollector::new(config.usage_proxy.clone())),
+    ));
     if let Some(scrutiny) = &config.scrutiny {
         feeds.push(StatusFeedSpec::new(
             "Disks".into(),
