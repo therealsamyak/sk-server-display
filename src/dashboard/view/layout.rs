@@ -346,7 +346,7 @@ impl StatusView {
                 || {
                     warn(
                         "Wallpaper unavailable",
-                        "Open Wallpaper to check the image or choose another.",
+                        "Open Settings to check the image or choose another.",
                     )
                 },
             ),

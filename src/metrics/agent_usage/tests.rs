@@ -730,3 +730,28 @@ fn expired_fork_tail_does_not_mark_recent_usage_incomplete() {
     assert_eq!(recent.days[6], 115);
     assert!(!recent.incomplete);
 }
+
+#[test]
+fn idle_range_keeps_the_compact_card_when_local_history_exists() {
+    let today = date!(2026 - 01 - 07);
+    let now = OffsetDateTime::parse(&at(today, 0), &Rfc3339).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut reader = UsageReader::default();
+    let mut read = || {
+        UsageReading::Local(reader.read_range(
+            Some(root),
+            Some(&root.join("missing")),
+            today,
+            UsageRange::Hours,
+            now,
+        ))
+    };
+    assert!(read().is_empty());
+    let old = today - Duration::days(3);
+    let path = transcript(root, "sessions/idle.jsonl", &[codex(old, 0, 1)]);
+    set_modified(&path, old);
+    let idle = read();
+    assert_eq!(range_total(&idle.summary().unwrap().days), 0);
+    assert!(!idle.is_empty());
+}

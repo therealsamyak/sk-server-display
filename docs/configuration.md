@@ -171,7 +171,7 @@ Run the executable with `--help` to list its flags or `--version` to see the ins
 - `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default selects the highest-numbered display. On Windows, `auto` prefers a physical display. With multiple Wayland displays, the fullscreen dashboard uses the selected output if the compositor supports wlr layer-shell version 4 or later and the app connects through a named Wayland socket. Other windows can appear in front of the dashboard on that output. The compositor controls placement for normal windows and connections without layer-shell support.
 - `--windowed` starts the app in a window. The default is fullscreen.
 - `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
-- `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.
+- `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path. Import resets the Tailscale command to `tailscale` and removes the proxy's `token_env`. Review the imported endpoints before launching. Set a custom command or credential name locally if needed.
 
 ## Sleep
 

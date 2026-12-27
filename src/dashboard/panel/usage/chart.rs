@@ -162,6 +162,12 @@ pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
 fn bucket_label(data: &UsageSummary, index: usize) -> String {
     if let Some(start) = data.hourly_start {
         let at = start + Duration::hours(index as i64);
+        // Proxy times keep the reporting offset. Local offsets can change within a day.
+        let at = if data.history != crate::metrics::agent_usage::UsageHistory::Proxy {
+            at.to_offset(time::UtcOffset::local_offset_at(at).unwrap_or(at.offset()))
+        } else {
+            at
+        };
         return format!("{:02}:{:02}", at.hour(), at.minute());
     }
     let day = data.start + Duration::days(index as i64);

@@ -86,6 +86,10 @@ impl UsageProxy {
 }
 
 impl UsageProxyConfig {
+    pub(crate) fn clear_credential(&mut self) {
+        self.token_env = None;
+    }
+
     fn endpoint(&self) -> anyhow::Result<Uri> {
         let uri = self.url.parse::<Uri>()?;
         let host = uri.host().context("the endpoint needs a host")?;
@@ -179,6 +183,7 @@ impl ProxySummary {
             .context("token total overflow")?;
         ensure!(payload.tokens.is_none_or(|tokens| tokens.total() <= total));
         Ok(UsageSummary {
+            history: super::UsageHistory::Proxy,
             start,
             hourly_start,
             days: payload.days,

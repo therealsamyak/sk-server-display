@@ -325,6 +325,7 @@ mod tests {
     fn only_local_read_errors_warn_about_unreadable_sessions() {
         let summary = UsageSummary {
             hourly_start: None,
+            history: crate::metrics::agent_usage::UsageHistory::Local,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![1; 7],
             codex: vec![1; 7],
@@ -361,6 +362,7 @@ mod tests {
     fn proxy_tokens_without_a_known_provider_get_their_own_series() {
         let data = |codex, claude| UsageSummary {
             hourly_start: None,
+            history: crate::metrics::agent_usage::UsageHistory::Local,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![10; 7],
             codex: vec![codex; 7],

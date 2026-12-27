@@ -64,10 +64,18 @@ impl UsageRange {
 /// Hourly or daily totals, oldest first.
 pub(crate) type TokenBuckets = Vec<u64>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum UsageHistory {
+    NoSessions,
+    Local,
+    Proxy,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsageSummary {
     pub start: Date,
     pub hourly_start: Option<OffsetDateTime>,
+    pub history: UsageHistory,
     /// All providers. A proxy can count more than `codex` and `claude` together.
     pub days: TokenBuckets,
     pub codex: TokenBuckets,
@@ -93,7 +101,7 @@ impl UsageReading {
     }
 
     pub fn is_empty(&self) -> bool {
-        matches!(self, Self::Local(data) if range_total(&data.days) == 0 && !data.incomplete)
+        matches!(self, Self::Local(data) if data.history == UsageHistory::NoSessions && !data.incomplete)
     }
 }
 
@@ -204,6 +212,7 @@ impl UsageReader {
         // Allow for the full range of timezone offsets when using filesystem timestamps.
         let modified_since = SystemTime::from((start - Duration::DAY).midnight().assume_utc());
         let mut summary = UsageSummary {
+            history: UsageHistory::NoSessions,
             start,
             hourly_start,
             days: vec![0; range.count()],
@@ -227,6 +236,9 @@ impl UsageReader {
                 continue;
             };
             summary.incomplete |= !visit_transcripts(root, &mut |path, metadata| {
+                if metadata.len() > 0 {
+                    summary.history = UsageHistory::Local;
+                }
                 let modified = metadata.modified().ok();
                 let size = metadata.len();
                 if let Some(time) = modified.filter(|time| *time < modified_since) {
