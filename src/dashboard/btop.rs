@@ -72,11 +72,13 @@ impl BtopWindowView {
             }
         });
         let viewport = window.viewport_size();
-        let size = size(
-            (viewport.width * BTOP_START_FRACTION).max(BTOP_MIN_SIZE.width),
-            (viewport.height * BTOP_START_FRACTION).max(BTOP_MIN_SIZE.height),
-        )
-        .min(&viewport);
+        let size = fit_btop_size(
+            size(
+                viewport.width * BTOP_START_FRACTION,
+                viewport.height * BTOP_START_FRACTION,
+            ),
+            viewport,
+        );
         Self {
             board,
             index,
@@ -195,7 +197,7 @@ impl Render for BtopWindowView {
         };
         self.redraw.schedule_status_redraw(cx);
         let viewport = window.viewport_size();
-        self.size = self.size.min(&viewport);
+        self.size = fit_btop_size(self.size, viewport);
         self.origin.x = self.origin.x.min(viewport.width - self.size.width);
         self.origin.y = self.origin.y.min(viewport.height - self.size.height);
         status_column()
@@ -306,5 +308,23 @@ impl Render for BtopWindowView {
                             .border_color(theme.muted()),
                     ),
             )
+    }
+}
+
+fn fit_btop_size(current: Size<Pixels>, viewport: Size<Pixels>) -> Size<Pixels> {
+    current.max(&BTOP_MIN_SIZE).min(&viewport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn btop_recovers_its_minimum_size_when_the_dashboard_grows() {
+        let small = size(px(310.), px(210.));
+        let large = size(px(1200.), px(800.));
+        let constrained = fit_btop_size(BTOP_MIN_SIZE, small);
+        assert_eq!(constrained, small);
+        assert_eq!(fit_btop_size(constrained, large), BTOP_MIN_SIZE);
     }
 }
