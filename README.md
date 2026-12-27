@@ -32,7 +32,7 @@ In local mode, the app reads JSONL records every minute from `~/.codex/sessions`
 
 By default, Usage reads local sessions only. Configure a [usage proxy](docs/configuration.md#usage_proxy) to read only its totals. If the proxy is unavailable, the card shows the error without switching to local sessions.
 
-For older Codex forks, the app compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, **Partial data** means the totals may include copied tokens.
+For older Codex forks, the app compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, the totals may include copied tokens. The app shows “Some local session records could not be verified.”
 
 ## Build from source
 
