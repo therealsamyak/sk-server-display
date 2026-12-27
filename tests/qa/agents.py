@@ -2,17 +2,18 @@
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Event, Thread
 import json
 from pathlib import Path
 
 from session import NestedSession, stop_process, start_app
-from driver import click_qa_word, send_qa_input, wait_for_qa_frame
+from driver import click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_frame
 
 
 @contextmanager
 def usage_proxy(start):
     requests = []
+    requested, release = Event(), Event()
     payload = json.dumps({
         "start_date": start.isoformat(),
         "days": [0, 0, 0, 0, 0, 6_000_000, 5_000_000],
@@ -30,6 +31,8 @@ def usage_proxy(start):
             authenticated = self.headers.get("Authorization") == "Bearer fixture-token"
             body = payload
             if self.path == "/summary?range=30d":
+                requested.set()
+                release.wait(timeout=4)
                 body = json.dumps({
                     "start_date": (start - timedelta(days=23)).isoformat(),
                     "days": [1000000] * 30,
@@ -51,7 +54,7 @@ def usage_proxy(start):
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
-            yield server.server_port, requests
+            yield server.server_port, requests, requested, release
         finally:
             server.shutdown()
             worker.join()
@@ -85,7 +88,7 @@ def check_agent_usage(
         }},
     }) + "\n")
     config = home / "config.toml"
-    with usage_proxy(now.date() - timedelta(days=6)) as (port, requests):
+    with usage_proxy(now.date() - timedelta(days=6)) as (port, requests, requested, release):
         config.write_text(
             '[[host]]\nname = "Studio"\nsource = "local"\n'
             f'\n[usage_proxy]\nurl = "http://127.0.0.1:{port}/summary"\n'
@@ -110,8 +113,24 @@ def check_agent_usage(
             labels = {word["text"].casefold() for word in words}
             if labels.intersection({"local", "proxy", "partial", "unreadable", "verified."}):
                 raise AssertionError("Proxy totals must stand alone without local controls or warnings")
+            def control_top(frame):
+                return int(next(word["top"] for word in frame if word["text"].lower() == "past"))
+
+            initial = control_top(words)
             click_qa_word(helper, session, words, "30")
+            if not requested.wait(timeout=3):
+                raise AssertionError("Expected a monthly request")
+            try:
+                pending = read_qa_frame(session, frames / "usage-pending.png")
+            finally:
+                release.set()
             words = wait_for_qa_frame(session, frames / "usage-month.png", "30m", "last 30 days")
+            positions = [initial, control_top(pending), control_top(words)]
+            if max(positions) - min(positions) > 2:
+                raise AssertionError(f"Usage controls moved during a range change: {positions}")
+            pending_text = " ".join(word["text"].lower() for word in pending)
+            if "11m" not in pending_text or "offline" in pending_text or "connecting" in pending_text:
+                raise AssertionError("Expected a live weekly reading until the monthly reply")
             click_qa_word(helper, session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
             # Removing the proxy from the profile selects local sessions on refresh.

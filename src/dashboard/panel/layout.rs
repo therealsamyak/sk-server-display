@@ -1,4 +1,4 @@
-use super::usage::usage_detail_height;
+use super::usage::USAGE_DETAIL_HEIGHT;
 use super::{CardedTailnetDevices, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{HOST_CARD_HEIGHT, StatusLayout};
 use crate::metrics::{FeedData, StatusCollector, StatusFeed};
@@ -35,13 +35,12 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
             list_panel_height(services.len())
         }
         (StatusCollector::Kuma(_), _) => 144.,
-        (StatusCollector::Usage(_), Some(FeedData::Usage(reading))) => {
+        (StatusCollector::Usage(_), _) => {
             2. + 2. * DETAIL_FRAME_PADDING
                 + TITLE_ROW_HEIGHT
                 + DETAIL_FRAME_GAP
-                + usage_detail_height(reading)
+                + USAGE_DETAIL_HEIGHT
         }
-        (StatusCollector::Usage(_), _) => 144.,
         (
             collector @ (StatusCollector::Local(_) | StatusCollector::Glances(_)),
             Some(FeedData::Host(host)),

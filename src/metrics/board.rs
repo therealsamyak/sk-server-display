@@ -95,7 +95,7 @@ impl StatusBoard {
             }
         });
         collector.range = range;
-        feed.clear_reading();
+        // Keep the last reading and its freshness until the new range arrives.
         // Cancel the old completion so a slow response cannot replace the selected range.
         self.polls[index].task = None;
         self.start_feed_poll(index, Instant::now(), cx);

@@ -101,41 +101,19 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
     }
 }
 
-/// Height of the expanded card body, in design pixels.
-pub(super) fn usage_detail_height(reading: &UsageReading) -> f32 {
-    let label = LABEL_SIZE * PANEL_LINE_HEIGHT;
-    let total = TOTAL_SIZE * TOTAL_LINE_HEIGHT + label;
-    let controls = 30. + SECTION_GAP;
-    let Ok(data) = reading.summary() else {
-        return controls + 2. * label;
-    };
-    let mut height = total + controls;
-    let providers = [&data.codex, &data.claude]
-        .iter()
-        .filter(|days| range_total(days) > 0)
-        .count();
-    let known = range_total(&data.codex).saturating_add(range_total(&data.claude));
-    let providers = providers + usize::from(range_total(&data.days) > known);
-    if providers > 0 {
-        height += SECTION_GAP
-            + providers as f32 * PROVIDER_SIZE * PANEL_LINE_HEIGHT
-            + (providers - 1) as f32 * ROW_GAP;
-    }
-    height += SECTION_GAP + CHART_HEIGHT;
-    if let Some(types) = data.tokens.filter(|types| types.total() > 0) {
-        let count = [types.input, types.cached, types.written, types.output]
-            .iter()
-            .filter(|count| **count > 0)
-            .count();
-        let rows = count.div_ceil(2) as f32;
-        height +=
-            SECTION_GAP + TYPE_BAR_HEIGHT + ROW_GAP + rows * label + (rows - 1.) * LEGEND_ROW_GAP;
-    }
-    if usage_note(reading).is_some() {
-        height += SECTION_GAP + label;
-    }
-    height
-}
+// Reserve three provider rows and two legend rows so the controls and chart
+// stay in place as ranges change, even while waiting for a proxy response.
+const PROVIDERS_HEIGHT: f32 = 3. * PROVIDER_SIZE * PANEL_LINE_HEIGHT + 2. * ROW_GAP;
+pub(super) const USAGE_DETAIL_HEIGHT: f32 = 30.
+    + 4. * SECTION_GAP
+    + TOTAL_SIZE * TOTAL_LINE_HEIGHT
+    + LABEL_SIZE * PANEL_LINE_HEIGHT
+    + PROVIDERS_HEIGHT
+    + CHART_HEIGHT
+    + TYPE_BAR_HEIGHT
+    + ROW_GAP
+    + 2. * LABEL_SIZE * PANEL_LINE_HEIGHT
+    + LEGEND_ROW_GAP;
 
 pub(super) fn usage_panel(
     s: Scale,
@@ -152,7 +130,14 @@ pub(super) fn usage_panel(
         let data = reading.and_then(|reading| reading.summary().ok());
         let fact = Some(data.map_or_else(
             || range.label().to_owned(),
-            |data| format!("{} · {}", tokens(range_total(&data.days)), range.label()),
+            |data| {
+                let total = tokens(range_total(&data.days));
+                if data.hourly_start.is_some() {
+                    format!("{total} · Past 24h")
+                } else {
+                    format!("{total} · {} days", data.days.len())
+                }
+            },
         ));
         let graph =
             data.map(|data| usage_sparkline(s, provider_series(theme.text(), data), view.dim()));
@@ -242,27 +227,27 @@ fn usage_details(
                 )
             })),
     );
-    let providers = (!series.is_empty()).then(|| {
-        status_column()
-            .gap(s(ROW_GAP))
-            .children(series.iter().map(|series| {
-                let count = range_total(&series.days);
-                centered_row()
-                    .gap(s(10.))
-                    .text_size(s(PROVIDER_SIZE))
-                    .child(status_dot(s, series.color))
-                    .child(div().flex_1().min_w_0().truncate().child(series.name))
-                    .child(label(percent(count, total_tokens)))
-                    .child(
-                        div()
-                            .min_w(s(56.))
-                            .flex()
-                            .justify_end()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tokens(count)),
-                    )
-            }))
-    });
+    let providers = status_column()
+        .h(s(PROVIDERS_HEIGHT))
+        .flex_none()
+        .gap(s(ROW_GAP))
+        .children(series.iter().map(|series| {
+            let count = range_total(&series.days);
+            centered_row()
+                .gap(s(10.))
+                .text_size(s(PROVIDER_SIZE))
+                .child(status_dot(s, series.color))
+                .child(div().flex_1().min_w_0().truncate().child(series.name))
+                .child(label(percent(count, total_tokens)))
+                .child(
+                    div()
+                        .min_w(s(56.))
+                        .flex()
+                        .justify_end()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tokens(count)),
+                )
+        }));
     let types = data
         .tokens
         .filter(|types| types.total() > 0)
@@ -270,7 +255,7 @@ fn usage_details(
     status_column()
         .gap(s(SECTION_GAP))
         .child(total)
-        .children(providers)
+        .child(providers)
         .child(daily_chart(s, theme, series, data, selected_day, panel))
         .children(types)
         .children(note.map(|note| label(note.to_owned())))
