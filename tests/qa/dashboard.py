@@ -47,6 +47,16 @@ def check_profile_refresh(
         write_qa_profile(config, "Configured display")
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(session, frames / "first-refresh.png", "configured display")
+        config.write_text('[usage_proxy]\nurl = "invalid"\n', encoding="utf-8")
+        send_qa_input(helper, session, "type", "r")
+        wait_for_qa_frame(
+            session, frames / "invalid-proxy.png", "configured display", RELOAD_ERROR,
+        )
+        write_qa_profile(config, "Configured display")
+        send_qa_input(helper, session, "type", "r")
+        wait_for_qa_frame(
+            session, frames / "valid-again.png", "configured display", absent=RELOAD_ERROR,
+        )
         config.unlink()
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(

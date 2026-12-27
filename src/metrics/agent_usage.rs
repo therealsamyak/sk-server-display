@@ -119,14 +119,14 @@ impl fmt::Debug for UsageCollector {
 }
 
 impl UsageCollector {
-    pub fn new(proxy: Option<UsageProxyConfig>) -> Self {
-        Self {
+    pub fn new(proxy: Option<UsageProxyConfig>) -> anyhow::Result<Self> {
+        Ok(Self {
             range: UsageRange::default(),
             source: match proxy {
-                Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config))),
+                Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
                 None => Source::Local(Arc::default()),
             },
-        }
+        })
     }
 
     pub fn read_usage(&self) -> UsageReading {
@@ -352,7 +352,7 @@ impl UsageReader {
                     if let Key::CodexSnapshot(_, timestamp, index, _) = key
                         && parser.parent.is_some()
                     {
-                        if index < shared {
+                        if index < shared || summary.bucket(event).is_none() {
                             continue;
                         }
                         if parent.is_none() {
@@ -382,26 +382,32 @@ pub(crate) fn range_total(days: &[u64]) -> u64 {
 }
 
 impl UsageSummary {
-    fn add(&mut self, provider: Provider, event: Event) {
+    fn bucket(&self, event: &Event) -> Option<usize> {
         let index = if let Some(start) = self.hourly_start {
             let elapsed = event.timestamp - start;
             if elapsed.is_negative() || elapsed > Duration::DAY {
-                return;
+                return None;
             }
             elapsed.whole_hours().min(23)
         } else {
             (event.day - self.start).whole_days()
         };
-        if !(0..self.days.len() as i64).contains(&index) {
+        (0..self.days.len() as i64)
+            .contains(&index)
+            .then_some(index as usize)
+    }
+
+    fn add(&mut self, provider: Provider, event: Event) {
+        let Some(index) = self.bucket(&event) else {
             return;
-        }
+        };
         let provider_days = match provider {
             Provider::Codex => &mut self.codex,
             Provider::Claude => &mut self.claude,
         };
         let total = event.tokens.total();
         for days in [&mut self.days, provider_days] {
-            let day = &mut days[index as usize];
+            let day = &mut days[index];
             *day = day.saturating_add(total);
         }
         self.tokens.get_or_insert_default().add(event.tokens);

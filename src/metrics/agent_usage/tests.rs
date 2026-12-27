@@ -708,3 +708,25 @@ fn changing_ranges_restores_pruned_records_and_counts_rolling_hours() {
     assert_eq!(range_total(&read(UsageRange::Quarter).days), 575);
     assert_eq!(range_total(&read(UsageRange::Week).days), 345);
 }
+
+#[test]
+fn expired_fork_tail_does_not_mark_recent_usage_incomplete() {
+    let today = date!(2026 - 01 - 07);
+    let old = today - Duration::days(10);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let fork = transcript(
+        root,
+        "archived_sessions/fork.jsonl",
+        &[
+            json!({"type":"session_meta","timestamp":at(old,0),"payload":{"id":"child","forked_from_id":"absent"}}),
+        ],
+    );
+    append(&fork, &codex(old, 1, 1).to_string());
+    transcript(root, "sessions/current.jsonl", &[codex(today, 0, 1)]);
+    let mut reader = UsageReader::default();
+    assert!(read_codex(&mut reader, root, old).incomplete);
+    let recent = read_codex(&mut reader, root, today);
+    assert_eq!(recent.days[6], 115);
+    assert!(!recent.incomplete);
+}

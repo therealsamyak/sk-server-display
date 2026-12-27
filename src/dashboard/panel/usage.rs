@@ -129,7 +129,7 @@ pub(super) fn usage_panel(
     let (Some(scroll), Some(panel)) = (view.detail_scroll, view.close_details.as_ref()) else {
         let data = reading.and_then(|reading| reading.summary().ok());
         let fact = Some(data.map_or_else(
-            || range.label().to_owned(),
+            || format!("Unavailable · {}", range.label()),
             |data| {
                 let total = tokens(range_total(&data.days));
                 if data.hourly_start.is_some() {

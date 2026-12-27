@@ -277,7 +277,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
     }
     feeds.push(StatusFeedSpec::new(
         "Usage".into(),
-        StatusCollector::Usage(UsageCollector::new(config.usage_proxy.clone())),
+        StatusCollector::Usage(UsageCollector::new(config.usage_proxy.clone())?),
     ));
     if let Some(scrutiny) = &config.scrutiny {
         feeds.push(StatusFeedSpec::new(

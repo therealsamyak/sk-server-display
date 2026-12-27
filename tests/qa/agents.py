@@ -133,6 +133,8 @@ def check_agent_usage(
                 raise AssertionError("Expected a live weekly reading until the monthly reply")
             click_qa_word(helper, session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
+            send_qa_input(helper, session, "type", "u")
+            wait_for_qa_frame(session, frames / "usage-error-compact.png", "unavailable")
             # Removing the proxy from the profile selects local sessions on refresh.
             config.write_text('[[host]]\nname = "Office"\nsource = "local"\n', encoding="utf-8")
             send_qa_input(helper, session, "type", "r")

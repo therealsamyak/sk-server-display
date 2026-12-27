@@ -129,3 +129,22 @@ fn rejects_fields_that_do_not_belong_to_the_selected_source() {
     "#;
     assert!(toml::from_str::<StatusConfig>(text).is_err());
 }
+
+#[test]
+fn refresh_rejects_an_invalid_usage_proxy_before_replacing_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut profile = StatusConfigFile::new(Some(path.clone()));
+    std::fs::write(
+        &path,
+        "[usage_proxy]\nurl = 'https://usage.example.org/summary'",
+    )
+    .unwrap();
+    profile.load_status_feed_config().unwrap();
+    std::fs::write(
+        &path,
+        "[usage_proxy]\nurl = 'https://usage.example.org/summary?key=example'",
+    )
+    .unwrap();
+    assert!(profile.load_status_feed_config().is_err());
+}

@@ -17,27 +17,32 @@ pub(crate) struct UsageProxyConfig {
 }
 
 pub(super) struct UsageProxy {
-    config: UsageProxyConfig,
+    endpoint: Uri,
+    token_env: Option<String>,
     agent: ureq::Agent,
 }
 
 impl UsageProxy {
-    pub fn new(config: UsageProxyConfig) -> Self {
+    pub fn new(config: UsageProxyConfig) -> anyhow::Result<Self> {
+        let endpoint = config.endpoint().context("invalid usage proxy URL")?;
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .max_redirects(0)
             .proxy(None)
             .build()
             .into();
-        Self { config, agent }
+        Ok(Self {
+            endpoint,
+            token_env: config.token_env,
+            agent,
+        })
     }
 
     pub fn read(&self, range: UsageRange) -> Result<UsageSummary, &'static str> {
-        let url = self
-            .config
-            .endpoint()
-            .map_err(|_| "Check the usage proxy URL in the profile.")?;
-        let mut request = self.agent.get(url).header("Accept", "application/json");
+        let mut request = self
+            .agent
+            .get(self.endpoint.clone())
+            .header("Accept", "application/json");
         if range != UsageRange::Week {
             request = request.query(
                 "range",
@@ -49,7 +54,7 @@ impl UsageProxy {
                 },
             );
         }
-        if let Some(name) = &self.config.token_env {
+        if let Some(name) = &self.token_env {
             let token = env::var(name)
                 .ok()
                 .filter(|token| !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()))
