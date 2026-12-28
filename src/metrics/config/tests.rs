@@ -209,3 +209,32 @@ fn refresh_rejects_an_invalid_usage_proxy_before_replacing_the_board() {
     .unwrap();
     assert!(profile.load_status_feed_config().is_err());
 }
+
+#[test]
+fn scrutiny_checks_the_glances_url_and_raid1_mirrors() {
+    let load = |extra: &str| {
+        let text = format!("[scrutiny]\nurl = 'https://disks.example.com'\n{extra}");
+        let config: StatusConfig = toml::from_str(&text).unwrap();
+        // A portable profile writes the configuration again.
+        let saved = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<StatusConfig>(&saved).unwrap(), config);
+        assert_eq!(saved.contains("raid1"), extra.contains("raid1"));
+        build_status_feeds(&config)
+    };
+    let mirror = |name: &str, devices: &str| {
+        format!("[[scrutiny.raid1]]\nname = '{name}'\ndevices = {devices}\n")
+    };
+    let first = mirror("RAID 1", "['sda', 'sdb']");
+    assert!(load("").is_ok());
+    assert!(load("glances_url = 'http://glances.example.com:61208'").is_ok());
+    assert!(load(&(first.clone() + &mirror("Backup", "['sdc', 'sdd']"))).is_ok());
+    for invalid in [
+        "glances_url = 'ftp://glances.example.com'".to_string(),
+        mirror(" ", "['sda', 'sdb']"),
+        mirror("RAID 1", "['sda']"),
+        mirror("RAID 1", "['sda', 'sda']"),
+        first + &mirror("Backup", "['sdb', 'sdc']"),
+    ] {
+        assert!(load(&invalid).is_err(), "accepted {invalid}");
+    }
+}

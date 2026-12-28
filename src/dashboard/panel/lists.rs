@@ -1,7 +1,7 @@
 use super::frame::{empty_body, feed_panel, list_row};
 use super::{CardedTailnetDevices, FeedView};
 use crate::dashboard::elements::{end_cell, status_column};
-use crate::dashboard::format::format_status_bytes;
+use crate::dashboard::format::{format_status_bytes, format_status_usage};
 use crate::dashboard::service_history::{service_history_strip, service_state_color};
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::{DiskHealth, DiskState, FeedData, ServiceHealth, ServiceState};
@@ -78,14 +78,27 @@ fn disk_state_label(state: DiskState) -> &'static str {
     }
 }
 
-/// Width of the state column. Zero when every disk passes, so sizes end at the card edge.
-fn disk_state_width(disks: &[DiskHealth]) -> f32 {
+fn disk_size_text(disk: &DiskHealth) -> String {
+    match (disk.used_bytes, disk.capacity_bytes) {
+        (Some(used), Some(size)) => format_status_usage(used, size),
+        (_, Some(capacity)) => format_status_bytes(capacity),
+        _ => String::new(),
+    }
+}
+
+fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
     const CHARACTER_WIDTH: f32 = 8.6;
-    let characters = disks
-        .iter()
-        .map(|disk| disk_state_label(disk.state).len())
-        .max();
-    characters.unwrap_or_default() as f32 * CHARACTER_WIDTH
+    lengths.max().unwrap_or_default() as f32 * CHARACTER_WIDTH
+}
+
+/// Widths of the temperature, size, and state columns. A zero width hides a column.
+fn disk_column_widths(disks: &[DiskHealth]) -> [f32; 3] {
+    let size = longest_text_width(disks.iter().map(|disk| disk_size_text(disk).len())).max(72.);
+    let state = longest_text_width(disks.iter().map(|disk| disk_state_label(disk.state).len()));
+    // The narrowest card has no room for all three next to the disk name.
+    let shows_usage = disks.iter().any(|disk| disk.used_bytes.is_some());
+    let temperature = if shows_usage && state > 0. { 0. } else { 40. };
+    [temperature, size, state]
 }
 
 pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
@@ -98,7 +111,7 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
         .iter()
         .filter(|d| d.state == DiskState::Passed)
         .count();
-    let state_width = disk_state_width(disks);
+    let [temperature_width, size_width, state_width] = disk_column_widths(disks);
     let rows = disks.iter().map(|disk: &DiskHealth| {
         let state = disk_state_label(disk.state);
         let color = match disk.state {
@@ -113,16 +126,10 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
                 (
                     disk.temperature_celsius
                         .map_or(String::new(), |t| format!("{t:.0}°C")),
-                    40.,
+                    temperature_width,
                     theme.muted(),
                 ),
-                (
-                    disk.capacity_bytes
-                        .map(format_status_bytes)
-                        .unwrap_or_default(),
-                    72.,
-                    theme.muted(),
-                ),
+                (disk_size_text(disk), size_width, theme.muted()),
                 (state.to_string(), state_width, color),
             ]
             .into_iter()
@@ -197,16 +204,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disk_state_column_appears_only_for_a_disk_that_did_not_pass() {
-        let disk = |state| DiskHealth {
+    fn disk_columns_fit_the_longest_text() {
+        const GIB: u64 = 1 << 30;
+        let disk = |state, used_bytes| DiskHealth {
             device: "sda".into(),
-            capacity_bytes: None,
+            used_bytes,
+            capacity_bytes: Some(900 * GIB),
             state,
             temperature_celsius: None,
         };
-        assert_eq!(disk_state_width(&[]), 0.);
-        assert_eq!(disk_state_width(&[disk(DiskState::Passed)]), 0.);
-        let mixed = [disk(DiskState::Passed), disk(DiskState::FailedSmart)];
-        assert!(disk_state_width(&mixed) > 100.);
+        assert_eq!(disk_column_widths(&[]), [40., 72., 0.]);
+        let passed = disk(DiskState::Passed, None);
+        assert_eq!(
+            disk_column_widths(std::slice::from_ref(&passed)),
+            [40., 72., 0.]
+        );
+        let failed = disk(DiskState::FailedSmart, None);
+        let [temperature, size, state] = disk_column_widths(&[passed.clone(), failed.clone()]);
+        assert_eq!([temperature, size], [40., 72.]);
+        assert!(state > 100.);
+
+        let used = disk(DiskState::Passed, Some(450 * GIB));
+        assert_eq!(disk_size_text(&used), "450.0 / 900.0 GiB");
+        let [temperature, size, state] = disk_column_widths(&[passed, used.clone()]);
+        assert!(size > 140.);
+        assert_eq!([temperature, state], [40., 0.]);
+        assert_eq!(disk_column_widths(&[used, failed])[0], 0.);
     }
 }

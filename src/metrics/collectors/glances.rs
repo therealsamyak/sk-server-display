@@ -83,6 +83,9 @@ pub(crate) struct GlancesSensor {
 
 #[derive(Deserialize)]
 pub(crate) struct GlancesFilesystem {
+    /// Device path, such as `/dev/sda1`.
+    #[serde(default)]
+    pub device_name: String,
     pub size: u64,
     pub used: u64,
 }
@@ -171,7 +174,14 @@ impl GlancesCollector {
         }
     }
 
-    fn fetch_glances_metrics(&self) -> anyhow::Result<HostMetrics> {
+    /// Reads all file systems. This call blocks; run it on a background thread.
+    pub(crate) fn fetch_glances_filesystems(&self) -> anyhow::Result<Vec<GlancesFilesystem>> {
+        let (api, _) = self.detect_api_version()?;
+        Ok(api.rows("fs"))
+    }
+
+    /// Finds the API version that answers, and returns the CPU reading of the probe.
+    fn detect_api_version(&self) -> anyhow::Result<(Api<'_>, GlancesCpu)> {
         // Remember the working version across poll-worker clones. Only a missing
         // CPU endpoint signals a version change, not auth or transport failures.
         let mut api = Api {
@@ -192,6 +202,11 @@ impl GlancesCollector {
             }
             result => result?,
         };
+        Ok((api, cpu))
+    }
+
+    fn fetch_glances_metrics(&self) -> anyhow::Result<HostMetrics> {
+        let (api, cpu) = self.detect_api_version()?;
         let memory: GlancesMemory = api.get("mem")?;
         let load: Option<GlancesLoad> = api.get("load").ok();
         let sensors = api.rows("sensors");
@@ -356,7 +371,11 @@ mod tests {
 
     #[test]
     fn picks_the_apfs_data_volume() {
-        let fs = |size: u64, used: u64| GlancesFilesystem { size, used };
+        let fs = |size: u64, used: u64| GlancesFilesystem {
+            device_name: String::new(),
+            size,
+            used,
+        };
         // `/`, `/System/Volumes/Data`, and `/System/Volumes/Update/mnt1`.
         let filesystems = [fs(460, 15), fs(460, 197), fs(460, 15), fs(4, 2)];
         assert_eq!(main_filesystem(&filesystems).unwrap().used, 197);

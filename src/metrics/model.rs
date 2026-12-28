@@ -73,23 +73,26 @@ impl ServiceHealth {
     }
 }
 
-/// Disk health state, as Scrutiny reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Disk health state, as Scrutiny reports it. Ordered from best to worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiskState {
-    Unknown,
     Passed,
-    /// The drive's own SMART check failed.
-    FailedSmart,
+    Unknown,
     /// A SMART attribute crossed a Scrutiny failure threshold.
     FailedScrutiny,
+    /// The drive's own SMART check failed.
+    FailedSmart,
     /// Both checks failed.
     FailedBoth,
 }
 
-/// Disk health: SMART status of one drive.
+/// Disk health: SMART status of one drive or one RAID 1 mirror.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskHealth {
     pub device: String,
+    /// Used space of the file systems on the disk, if known.
+    pub used_bytes: Option<u64>,
+    /// Size of those file systems, or of the drive when `used_bytes` is `None`.
     pub capacity_bytes: Option<u64>,
     pub state: DiskState,
     pub temperature_celsius: Option<f32>,

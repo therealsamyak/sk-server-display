@@ -14,10 +14,12 @@ Set up only the services that you want to see. The display must be able to reach
 | Other computers | [Glances](https://glances.readthedocs.io/) v4 or v5 in web server mode: `glances -w` | Its URL. The default port is 61208. |
 | Computers without Glances | [Tailscale](https://tailscale.com/) on that computer and on the display | The device name in Tailscale |
 | **Services** | [Uptime Kuma](https://github.com/louislam/uptime-kuma) with a public status page | Its URL and the page slug |
-| **Disks** | [Scrutiny](https://github.com/AnalogJ/scrutiny) | Its URL |
+| **Disks** | [Scrutiny](https://github.com/AnalogJ/scrutiny) | Its URL. For used space, also a Glances URL. |
 | **Usage** | Codex or Claude Code on the display computer, T3 Code servers, or your own usage endpoint | See [step 3](#3-choose-a-usage-source) |
 
 Glances shows system details without a password by default. Keep it on a private network. Tailscale is optional. On a LAN without Tailscale, start with the [LAN example](../config.lan.example.toml).
+
+The Disks card can also show used space and [RAID 1 mirrors](configuration.md#scrutiny). Glances in a container sees only the file systems that are mounted into the container.
 
 ## 2. Write the configuration
 

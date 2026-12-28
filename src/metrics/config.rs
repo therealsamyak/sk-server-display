@@ -4,6 +4,7 @@
 //! Git, because it names private hosts. See `config.example.toml`.
 
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -105,6 +106,21 @@ pub struct KumaConfig {
 pub struct ScrutinyConfig {
     /// Scrutiny URL, such as `http://server.example.ts.net:8080`.
     pub url: String,
+    /// Glances URL of the computer with the disks, for used space.
+    pub glances_url: Option<String>,
+    /// Mirrors to show as one row each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raid1: Vec<Raid1Config>,
+}
+
+/// Disks in one RAID 1 mirror.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Raid1Config {
+    /// Row label, such as `RAID 1`.
+    pub name: String,
+    /// Device names in Scrutiny, such as `sda`.
+    pub devices: Vec<String>,
 }
 
 /// Tailscale device list.
@@ -285,11 +301,27 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         )?),
     ));
     if let Some(scrutiny) = &config.scrutiny {
+        check_raid1_mirrors(&scrutiny.raid1)?;
+        let glances = scrutiny
+            .glances_url
+            .as_deref()
+            .map(|url| {
+                anyhow::Ok(GlancesCollector {
+                    base_url: source_url(url).context("invalid Glances URL for Scrutiny")?,
+                    agent: agent(DISK_POLL_INTERVAL),
+                    show_btop: false,
+                    use_v5: Default::default(),
+                    presence: None,
+                })
+            })
+            .transpose()?;
         feeds.push(StatusFeedSpec::new(
             "Disks".into(),
             StatusCollector::Scrutiny(ScrutinyCollector {
                 base_url: source_url(&scrutiny.url).context("invalid Scrutiny URL")?,
                 agent: agent(DISK_POLL_INTERVAL),
+                glances,
+                raid1: scrutiny.raid1.clone(),
             }),
         ));
     }
@@ -300,6 +332,25 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         ));
     }
     Ok(feeds)
+}
+
+fn check_raid1_mirrors(mirrors: &[Raid1Config]) -> anyhow::Result<()> {
+    let mut devices = HashSet::new();
+    for mirror in mirrors {
+        let name = mirror.name.trim();
+        ensure!(!name.is_empty(), "RAID 1 name must not be empty");
+        ensure!(
+            mirror.devices.len() >= 2,
+            "RAID 1 mirror {name} needs at least two devices"
+        );
+        for device in &mirror.devices {
+            ensure!(
+                devices.insert(device),
+                "device {device} is listed more than once in the RAID 1 mirrors"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Builds the feed of one host card.

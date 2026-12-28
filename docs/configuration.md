@@ -175,6 +175,32 @@ Required Scrutiny base URL.
 url = "https://disks.example.com"
 ```
 
+### `scrutiny.glances_url`
+
+Optional Glances v4 or v5 base URL of the computer with the disks. Scrutiny does not report used space, so the app reads it from Glances and shows used and total space for the file systems on each disk.
+
+```toml
+[scrutiny]
+url = "https://disks.example.com"
+glances_url = "http://glances.example.com:61208"
+```
+
+A disk shows only its capacity if Glances does not answer or lists no file system under the disk's device name, such as `/dev/sda1`. This includes LVM, encrypted and software RAID devices with their own names. Glances in a container sees only the file systems that are mounted into the container. If Scrutiny reports the same device name for several computers, those disks also show only their capacity.
+
+When a disk has not passed, the panel hides temperatures to make room for used space and the disk state.
+
+### `scrutiny.raid1`
+
+Optional RAID 1 mirrors. Each block shows its disks as one row with the worst state and the highest temperature. Use the device names from Scrutiny, and list each device once.
+
+```toml
+[[scrutiny.raid1]]
+name = "RAID 1"
+devices = ["sda", "sdb"]
+```
+
+If Scrutiny does not report one of the disks, the mirror does not show as passed. If several computers use one of the device names, the disks stay on separate rows.
+
 ## Tailscale
 
 The `[tailscale]` table is optional.
