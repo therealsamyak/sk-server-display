@@ -257,8 +257,6 @@ impl StylePalette {
 #[derive(Clone, Copy, Debug)]
 pub struct StyleType {
     pub clock_family: &'static str,
-    /// `true` gives the light weight. Plex Mono has no light weight.
-    pub clock_light: bool,
     /// Clock text size, in design pixels.
     pub clock_size: f32,
     pub title_family: &'static str,
@@ -379,7 +377,6 @@ impl StyleType {
     const fn serif(clock_size: f32, radius: f32) -> Self {
         Self {
             clock_family: STATUS_SERIF_FONT_FAMILY,
-            clock_light: true,
             clock_size,
             title_family: STATUS_SERIF_FONT_FAMILY,
             title_semibold: false,
@@ -399,7 +396,6 @@ impl StyleType {
 
 const MONO_TYPE: StyleType = StyleType {
     clock_family: STATUS_MONO_FONT_FAMILY,
-    clock_light: false,
     clock_size: 112.0,
     title_family: STATUS_MONO_FONT_FAMILY,
     title_semibold: true,
@@ -408,7 +404,6 @@ const MONO_TYPE: StyleType = StyleType {
 
 const SANS_TYPE: StyleType = StyleType {
     clock_family: STATUS_SANS_FONT_FAMILY,
-    clock_light: true,
     clock_size: 128.0,
     title_family: STATUS_MONO_FONT_FAMILY,
     title_semibold: true,

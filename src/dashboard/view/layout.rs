@@ -728,14 +728,14 @@ fn side_column(
 
 /// Text with a thin contrasting edge around its letters, for text directly on a wallpaper.
 /// The art beside the letters keeps its own colors.
-fn edged_text(s: Scale, color: Hsla, text: String) -> Div {
-    const EDGE: f32 = 1.2;
+fn edged_text(s: Scale, color: Hsla, edge_opacity: f32, text: String) -> Div {
+    const EDGE: f32 = 1.6;
     let edge = if color.l > 0.5 {
         gpui::black()
     } else {
         gpui::white()
     }
-    .opacity(0.16);
+    .opacity(edge_opacity);
     let offsets = [-EDGE, 0., EDGE]
         .into_iter()
         .flat_map(|x| [-EDGE, 0., EDGE].map(|y| (x, y)))
@@ -782,24 +782,27 @@ fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime, format: Clock
                     .text_size(s(clock_size))
                     .line_height(relative(1.))
                     .whitespace_nowrap()
-                    .when(kind.clock_light, |clock| {
-                        clock.font_weight(FontWeight::LIGHT)
-                    })
-                    .child(edged_text(s, theme.clock(), time.into()))
+                    .child(edged_text(s, theme.clock(), 0.28, time.into()))
                     .children(period.map(|period| {
                         div()
                             .pl(s(clock_size * 0.06))
                             .pb(s((clock_size - period_size) * BASELINE))
                             .text_size(s(period_size))
-                            .child(edged_text(s, theme.clock(), period.into()))
+                            .child(edged_text(s, theme.clock(), 0.28, period.into()))
                     })),
             )
             .child(
                 div()
                     .px(s(4.))
                     .text_size(s(28.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
-                    .child(edged_text(s, theme.date(), format_status_date(now, offset))),
+                    .child(edged_text(
+                        s,
+                        theme.date(),
+                        0.5,
+                        format_status_date(now, offset),
+                    )),
             ),
     )
 }
