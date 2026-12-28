@@ -131,34 +131,6 @@ impl StatusControls<'_> {
         label: &'static str,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        self.control_button_with_content(id, label, label, on_click)
-    }
-
-    /// Control button as wide as the widest of `labels`, so a label change never
-    /// shifts the toolbar. Hidden rows of zero height hold the other labels.
-    pub(super) fn fixed_width_control_button(
-        self,
-        id: &'static str,
-        label: &'static str,
-        labels: &'static [&'static str],
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        let content = status_column().items_center().child(label).children(
-            labels
-                .iter()
-                .filter(|other| **other != label)
-                .map(|other| div().h_0().overflow_hidden().invisible().child(*other)),
-        );
-        self.control_button_with_content(id, label, content, on_click)
-    }
-
-    fn control_button_with_content(
-        self,
-        id: &'static str,
-        label: &'static str,
-        content: impl IntoElement,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
         self.toolbar_button(id, label, CONTROL_HORIZONTAL_PADDING)
             .min_h(px(44.))
             .flex()
@@ -172,7 +144,7 @@ impl StatusControls<'_> {
                 }
                 on_click(event, window, cx);
             })
-            .child(content)
+            .child(label)
     }
 
     /// Shared appearance and pointer capture for top controls.

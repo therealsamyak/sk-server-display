@@ -27,7 +27,6 @@ from driver import (
     build_qa_input,
     click_qa_word,
     click_settings_switch,
-    qa_word_left,
     send_qa_input,
     wait_for_qa_frame,
 )
@@ -98,6 +97,18 @@ def check_controls_with_expanded_card(
         stop_process(running)
 
 
+def check_even_toolbar_spacing(words: list[dict[str, str]], stay_awake: str) -> None:
+    """Every button fits its text, so the space between two labels is always the same."""
+    by_text = {"".join(filter(str.isalpha, word["text"].lower())): word for word in words}
+    spaces = {}
+    for left, right in (("windowed", stay_awake), (stay_awake, "refresh"), ("quit", "settings")):
+        end = by_text[left.split()[-1]]
+        start = by_text[right.split()[0]]
+        spaces[f"{left} - {right}"] = int(start["left"]) - int(end["left"]) - int(end["width"])
+    if max(spaces.values()) - min(spaces.values()) > 5:
+        raise DashboardCheckFailed(f"Uneven space between the toolbar labels: {spaces}")
+
+
 def check_unavailable_idle_inhibition(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
@@ -121,10 +132,11 @@ def check_unavailable_idle_inhibition(
             raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
         click_qa_word(helper, session, words, "stay")
         failed = wait_for_qa_frame(
-            session, frames / "idle-request-failed.png", "retry stay awake", absent="allow sleep",
+            session, frames / "idle-request-failed.png", "windowed", "retry stay awake", "refresh", "quit", "settings",
+            absent="allow sleep", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
-        if abs(qa_word_left(words, "windowed") - qa_word_left(failed, "windowed")) > 3:
-            raise DashboardCheckFailed("The stay awake label change moved the toolbar")
+        check_even_toolbar_spacing(words, "stay awake")
+        check_even_toolbar_spacing(failed, "retry stay awake")
         if read_qa_state(state).get("keep_awake") is not True:
             raise DashboardCheckFailed("The stay awake choice was not saved")
     finally:
@@ -325,7 +337,7 @@ def check_release_candidate_updates(
             )
             # Text recognition misses the colored version button between Refresh and Quit.
             refresh, quit_button = (
-                next(word for word in words if word["text"].lower() == text) for text in ("refresh", "quit")
+                next(word for word in words if text in word["text"].lower()) for text in ("refresh", "quit")
             )
             version = (int(refresh["left"]) + int(refresh["width"]) + int(quit_button["left"])) // 2
             send_qa_input(helper, session, "click", str(version), refresh["top"])
