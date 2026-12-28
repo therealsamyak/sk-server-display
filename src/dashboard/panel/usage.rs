@@ -245,17 +245,24 @@ fn usage_summary_row(s: Scale, theme: StatusTheme, total: u64, series: &[Series]
                 .flex_none()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(tokens(count));
-            status_column().min_w_0().flex_1().child(label).child(
-                centered_row()
-                    .gap(s(4.))
-                    .child(value)
-                    .children(color.map(|_| {
-                        status_text(s(LEGEND_SIZE), theme.muted())
-                            .min_w_0()
-                            .truncate()
-                            .child(percent(count, total))
-                    })),
-            )
+            // One size on one baseline, centered under the provider name.
+            let amounts = div()
+                .flex()
+                .items_baseline()
+                .gap(s(4.))
+                .child(value)
+                .children(color.map(|_| {
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted())
+                        .child(percent(count, total))
+                }));
+            status_column()
+                .min_w_0()
+                .flex_1()
+                .items_center()
+                .child(label)
+                .child(amounts)
         }))
 }
 
