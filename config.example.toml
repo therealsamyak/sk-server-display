@@ -1,4 +1,8 @@
-# Optional preset image folder, relative to this file. See WALLPAPERS.md.
+# Every setting is optional. Remove the leading "# " to turn one on, then press R in the app.
+# See docs/configuration.md for details.
+
+# Folder for the built-in wallpaper presets, relative to this file. See WALLPAPERS.md.
+# To use your own images, select Settings > Wallpapers > Import image in the app.
 # preset_wallpapers = "wallpapers"
 
 # An empty configuration also shows local metrics. Rename this card as needed.
@@ -25,9 +29,26 @@ source = "local"
 # show_devices = true
 # command = "tailscale"
 
+# Services card. Use a status page that opens without signing in.
 # [uptime_kuma]
 # url = "https://status.example.com"
 # status_page = "home"
 
+# Disks card.
 # [scrutiny]
 # url = "https://disks.example.com"
+
+# Usage card. It reads the Codex and Claude Code sessions on this computer by default.
+# To read another source, turn on one of the two tables below.
+
+# Pool usage from the T3 Code servers you run. Pair once with each server.
+# [usage_t3]
+# time_zone = "America/New_York"
+# servers = ["http://127.0.0.1:3773", "https://t3.example.com"]
+# allow_http = false # Set to true for HTTP on a LAN without Tailscale.
+
+# Read totals from your own HTTP endpoint.
+# [usage_proxy]
+# url = "https://usage.example.com/v1/usage"
+# token_env = "STATUS_DISPLAY_USAGE_TOKEN" # Name of the variable, not the token.
+# allow_http = false

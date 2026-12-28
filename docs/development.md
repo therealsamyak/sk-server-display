@@ -41,3 +41,7 @@ python3 tests/qa/dashboard.py --app target/debug/server-status-display
 ```
 
 Pass `--out` with a new directory to keep screenshots.
+
+## Forks
+
+The app checks this repository for updates. To publish your own builds, change the two release URLs in `src/platform/release.rs` and the bundle identifier in `assets/macos/Info.plist`.

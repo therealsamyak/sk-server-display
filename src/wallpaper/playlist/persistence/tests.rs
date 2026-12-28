@@ -162,3 +162,19 @@ fn failed_import_yields_solid_background_and_preserves_saved_selection() {
     assert_eq!(carousel.current, imported);
     assert!(carousel.wallpaper_path(imported).is_some());
 }
+
+#[test]
+fn documented_state_file_loads_with_imported_wallpapers() {
+    let guide = include_str!("../../../../docs/configuration.md");
+    let (_, section) = guide.split_once("## Wallpaper state file").unwrap();
+    let (_, example) = section.split_once("```toml\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let (directory, path) = temporary_playlist_state();
+    std::fs::write(&path, example).unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(
+        state.imports[0].path,
+        directory.path().join("images/lake.jpg")
+    );
+    assert_eq!(state.playing_saved_playlist().unwrap().styles.len(), 2);
+}

@@ -15,6 +15,67 @@ fn example_and_empty_config_enable_only_local_metrics() {
 }
 
 #[test]
+fn every_option_in_the_example_configs_loads() {
+    let lan: StatusConfig =
+        toml::from_str(include_str!("../../../config.lan.example.toml")).unwrap();
+    build_status_feeds(&lan).unwrap();
+    let guide = include_str!("../../../docs/setup.md");
+    let (_, example) = guide.split_once("```toml\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    build_status_feeds(&toml::from_str(example).unwrap()).unwrap();
+
+    // Uncomment each setting and table, but keep the explanations as comments.
+    let text: String = include_str!("../../../config.example.toml")
+        .lines()
+        .map(|line| {
+            let setting = line.strip_prefix("# ").filter(|text| {
+                text.starts_with('[')
+                    || text.split_once(" = ").is_some_and(|(key, _)| {
+                        key.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+                    })
+            });
+            format!("{}\n", setting.unwrap_or(line))
+        })
+        .collect();
+    let load = || toml::from_str::<StatusConfig>(&text).unwrap();
+    let full = load();
+    assert!(full.preset_wallpapers.is_some() && full.tailscale.show_devices);
+    assert!(full.usage_t3.is_some() && full.usage_proxy.is_some());
+    assert!(
+        build_status_feeds(&full).is_err(),
+        "choose one usage source"
+    );
+
+    let with_t3 = StatusConfig {
+        usage_proxy: None,
+        ..load()
+    };
+    let with_proxy = StatusConfig {
+        usage_t3: None,
+        ..load()
+    };
+    for config in [with_t3, with_proxy] {
+        let titles: Vec<_> = build_status_feeds(&config)
+            .unwrap()
+            .into_iter()
+            .map(|feed| feed.title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "This machine",
+                "Office server",
+                "Travel laptop",
+                "Services",
+                "Usage",
+                "Disks",
+                "Tailnet"
+            ]
+        );
+    }
+}
+
+#[test]
 fn refresh_requires_the_default_config_after_loading_it() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");

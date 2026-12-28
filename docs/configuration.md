@@ -1,6 +1,6 @@
 # `config.toml`
 
-The app works without a config file. To customize it, copy the [example config](../config.example.toml) to the path in the [quick start](../README.md#quick-start). Press **R** in the app after saving your edits.
+The app works without a config file. To connect several devices and services, follow the [setup guide](setup.md). To customize the app, copy the [example config](../config.example.toml) to the path in the [quick start](../README.md#quick-start). Press **R** in the app after saving your edits.
 
 Use `--config <file>` to select a different file. On Linux, if you set `XDG_CONFIG_HOME`, the default path is `$XDG_CONFIG_HOME/server-status-display/config.toml`.
 
@@ -12,7 +12,7 @@ Put top-level settings before the first table.
 
 ### `preset_wallpapers`
 
-Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`.
+Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`. The app ignores files with other names. To use your own images, select **Settings** > **Wallpapers** > **Import image**, or [edit the state file](#wallpaper-state-file).
 
 ```toml
 preset_wallpapers = "wallpapers"
@@ -40,9 +40,25 @@ time_zone = "America/Los_Angeles"
 servers = ["http://127.0.0.1:3773", "https://t3.example.ts.net"]
 ```
 
-Use each server's origin, with HTTPS or HTTP over loopback or Tailscale. The app reads all four ranges from each server and counts shared transcript sources once. A server that cannot be reached or returns an unsupported format makes the pooled reading unavailable.
+Use each server's origin, with HTTPS or HTTP over loopback or Tailscale. To use HTTP on a LAN without Tailscale, add `allow_http = true`. HTTP sends the pairing code and usage unencrypted, so use it only on a network you trust. The app reads all four ranges from each server and counts shared transcript sources once. A server that cannot be reached or returns an unsupported format makes the pooled reading unavailable.
 
-Pair once with each server using a T3 pairing code restricted to the `diagnostics:read` scope. Run `server-status-display --config <path> --pair-t3-usage 1` with the code on standard input. Use `--pair-t3-usage 2` for the second server. The number follows the order in `servers`. Supply the code through a private input channel. The app keeps a device-bound key and automatically renews its T3 session. Pair again if that session is revoked or its renewal window lapses. Portable profiles omit T3 Usage settings, and credentials stay in the display user's local data directory.
+### Pair with a T3 Code server
+
+Do these steps once for each server:
+
+1. On the computer that runs the T3 Code server, create a read-only pairing code. The code is the `credential` value in the output.
+
+   ```sh
+   t3 auth pairing create --scope diagnostics:read --ttl 5m --label "Server Status Display" --json
+   ```
+
+2. On the display, run this command as the user who runs the dashboard. Supply the code on standard input. Do not put it in the command.
+
+   ```sh
+   server-status-display --config <path> --pair-t3-usage 1
+   ```
+
+The number is the server's position in `servers`. Use `2` for the second server. The app keeps a device-bound key and automatically renews its T3 session. Pair again if that session is revoked or its renewal window lapses. Portable profiles omit T3 Usage settings, and credentials stay in the display user's local data directory.
 
 Run `server-status-display --config <path> --check-t3-usage` to check the connection for all four ranges without displaying usage totals.
 
@@ -56,7 +72,7 @@ url = "https://usage.example.org/v1/usage"
 token_env = "STATUS_DISPLAY_USAGE_TOKEN"
 ```
 
-Set `url` to the full usage endpoint URL without a query string. The app uses GET and sends no query for the default seven days. For other selections, it sends a single query parameter, `?range=24h`, `?range=30d` or `?range=90d`. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+Set `url` to the full usage endpoint URL without a query string. The app uses GET and sends no query for the default seven days. For other selections, it sends a single query parameter, `?range=24h`, `?range=30d` or `?range=90d`. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. To use HTTP on a LAN without Tailscale, add `allow_http = true`. HTTP sends the token and usage unencrypted, so use it only on a network you trust. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
 
 The endpoint returns a JSON object of at most 16 KB:
 
@@ -180,6 +196,44 @@ Tailscale executable name or path. Default `"tailscale"`. Applies to the Tailnet
 [tailscale]
 command = "tailscale"
 ```
+
+## Wallpaper state file
+
+The app saves the choices from **Settings** in `status-display-state.toml`, next to `config.toml`. You can edit this file to set up wallpapers without the menus. Quit the app first, because it replaces the file when it saves a setting.
+
+```toml
+[settings]
+slideshows = []
+
+[settings.favorites]
+name = "Favorites"
+styles = [1, 2]
+interval_minutes = 60
+
+[[imports]]
+id = 1
+name = "Lake"
+path = "images/lake.jpg"
+placement = "split"
+appearance = "glass"
+
+[[imports]]
+id = 2
+name = "City"
+path = "images/city.png"
+placement = "bottom"
+appearance = "opaque"
+
+[playback]
+mode = "slideshow"
+selection = "favorites"
+```
+
+- `id` is a unique number. Slideshows and `selection` refer to an imported image by this number. They refer to a preset by its style ID in quotes.
+- `path` is absolute or relative to this file.
+- `placement` is `bottom`, `left`, `right` or `split`. `split` puts devices on the left and services on the right.
+- `appearance` is `glass` or `opaque`.
+- To show one wallpaper, set `mode = "fixed"` and `selection = 1`.
 
 ## Launch options
 

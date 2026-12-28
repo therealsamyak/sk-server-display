@@ -76,17 +76,17 @@ mod tests {
     fn services_and_devices_expand_together() {
         let mut expansions = FeedExpansions::default();
         expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "cachyos");
-        assert_eq!(expanded(&expansions), ["service", "cachyos"]);
+        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
+        assert_eq!(expanded(&expansions), ["service", "server"]);
         assert_eq!(expansions.expanded_session(4), Some(&"service"));
-        assert_eq!(expansions.expanded_session(0), Some(&"cachyos"));
+        assert_eq!(expansions.expanded_session(0), Some(&"server"));
     }
 
     #[test]
     fn expanding_a_device_collapses_the_other_device() {
         let mut expansions = FeedExpansions::default();
         expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "cachyos");
+        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
         expansions.expand_feed_card(1, FeedExpansionGroup::Devices, "laptop");
         assert_eq!(expanded(&expansions), ["service", "laptop"]);
         assert_eq!(expansions.expanded_session(0), None);
@@ -95,16 +95,16 @@ mod tests {
     #[test]
     fn expanding_a_service_collapses_the_other_service() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "cachyos");
+        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
         expansions.expand_feed_card(4, FeedExpansionGroup::Services, "first");
         expansions.expand_feed_card(5, FeedExpansionGroup::Services, "second");
-        assert_eq!(expanded(&expansions), ["cachyos", "second"]);
+        assert_eq!(expanded(&expansions), ["server", "second"]);
     }
 
     #[test]
     fn collapsing_one_card_keeps_the_other_group() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "cachyos");
+        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
         expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
         expansions.collapse_feed_card(0);
         assert_eq!(expanded(&expansions), ["service"]);

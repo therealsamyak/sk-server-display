@@ -99,7 +99,7 @@ fn rejects_unknown_contracts_and_unsafe_origins() {
         "https://user:token@example.org",
         "https://example.org/?token=x",
     ] {
-        assert!(endpoint(rejected).is_err());
+        assert!(endpoint(rejected, false).is_err());
     }
     for accepted in [
         "http://127.0.0.1:3773",
@@ -108,6 +108,9 @@ fn rejects_unknown_contracts_and_unsafe_origins() {
         "http://usage.example.ts.net",
         "http://100.64.0.1:3773",
     ] {
-        assert!(endpoint(accepted).is_ok());
+        assert!(endpoint(accepted, false).is_ok());
     }
+    assert!(endpoint("http://192.0.2.10:3773", false).is_err());
+    assert!(endpoint("http://192.0.2.10:3773", true).is_ok());
+    assert!(endpoint("ftp://192.0.2.10", true).is_err());
 }

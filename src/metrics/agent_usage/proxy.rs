@@ -14,6 +14,9 @@ use super::{TokenBuckets, Tokens, UsageRange, UsageSummary};
 pub(crate) struct UsageProxyConfig {
     url: String,
     token_env: Option<String>,
+    /// Permit unencrypted HTTP outside loopback and Tailscale.
+    #[serde(default)]
+    allow_http: bool,
 }
 
 pub(super) struct UsageProxy {
@@ -107,8 +110,9 @@ impl UsageProxyConfig {
                 .parse::<IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback() || is_tailscale_address(ip));
         ensure!(
-            uri.scheme_str() == Some("https") || (uri.scheme_str() == Some("http") && private),
-            "usage endpoints require HTTPS, or HTTP over loopback or Tailscale"
+            uri.scheme_str() == Some("https")
+                || (uri.scheme_str() == Some("http") && (private || self.allow_http)),
+            "usage endpoints require HTTPS, or HTTP over loopback or Tailscale. Set allow_http = true to use HTTP on a network you trust"
         );
         Ok(uri)
     }
@@ -224,14 +228,19 @@ mod tests {
 
     #[test]
     fn proxy_endpoint_accepts_tls_or_private_http_without_inline_credentials() {
-        let valid = |url: &str| {
+        let check = |url: &str, allow_http| {
             UsageProxyConfig {
                 url: url.to_owned(),
                 token_env: None,
+                allow_http,
             }
             .endpoint()
             .is_ok()
         };
+        let valid = |url| check(url, false);
+        assert!(!valid("http://192.0.2.10:8000/summary"));
+        assert!(check("http://192.0.2.10:8000/summary", true));
+        assert!(!check("ftp://192.0.2.10/summary", true));
         assert!(valid("https://usage.example.org/summary"));
         assert!(valid("http://127.0.0.1:8000/summary"));
         assert!(valid("http://[::1]:8000/summary"));

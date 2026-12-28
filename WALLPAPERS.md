@@ -1,4 +1,4 @@
-List of artwork I use for my own personal configuration.
+These are the built-in wallpaper presets. The app contains a layout and colors for each one, but not the images. Save an image under its style ID to use it. To use your own images, follow the [setup guide](docs/setup.md#4-choose-wallpapers).
 
 | Style ID | Artist | Artwork link |
 | --- | --- | --- |

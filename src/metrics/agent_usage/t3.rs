@@ -34,6 +34,9 @@ time::serde::format_description!(usage_day, Date, "[year]-[month]-[day]");
 pub(crate) struct T3UsageConfig {
     time_zone: String,
     servers: Vec<String>,
+    /// Permit unencrypted HTTP outside loopback and Tailscale.
+    #[serde(default)]
+    allow_http: bool,
 }
 
 pub(super) struct T3Usage {
@@ -59,7 +62,7 @@ impl T3Usage {
         let mut seen = HashSet::new();
         let mut peers = Vec::new();
         for server in config.servers {
-            let base = endpoint(&server)?;
+            let base = endpoint(&server, config.allow_http)?;
             ensure!(seen.insert(base.clone()), "duplicate usage_t3 server");
             peers.push(Peer {
                 base,
@@ -208,7 +211,7 @@ impl T3Usage {
     }
 }
 
-fn endpoint(value: &str) -> anyhow::Result<Url> {
+fn endpoint(value: &str, allow_http: bool) -> anyhow::Result<Url> {
     let url = Url::parse(value).map_err(|_| anyhow::anyhow!("invalid usage_t3 server URL"))?;
     let private = match url.host() {
         Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".ts.net"),
@@ -226,8 +229,8 @@ fn endpoint(value: &str) -> anyhow::Result<Url> {
         "use a T3 server origin without credentials, a path, a query or a fragment"
     );
     ensure!(
-        url.scheme() == "https" || (url.scheme() == "http" && private),
-        "T3 usage requires HTTPS, or HTTP over loopback or Tailscale"
+        url.scheme() == "https" || (url.scheme() == "http" && (private || allow_http)),
+        "T3 usage requires HTTPS, or HTTP over loopback or Tailscale. Set allow_http = true to use HTTP on a network you trust"
     );
     Ok(url)
 }
