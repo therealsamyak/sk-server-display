@@ -29,7 +29,7 @@ const DISPLAY_SELECTOR_PADDING: f32 = 8.;
 const FULLSCREEN_LABEL: &str = "Fullscreen";
 const WINDOWED_LABEL: &str = "Windowed";
 const REFRESH_LABEL: &str = "Refresh";
-const RELOAD_LABEL: &str = "Reload App";
+const RELOAD_LABEL: &str = "Reload";
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
@@ -54,30 +54,27 @@ const fn keep_awake_label(state: IdlePowerState) -> &'static str {
     }
 }
 
-fn control_text_width(controls: StatusControls, label: &str, window: &Window) -> Pixels {
-    let run = TextRun {
-        len: label.len(),
-        font: font(STATUS_MONO_FONT_FAMILY),
-        color: controls.theme.muted(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let size = (controls.s)(CONTROL_TEXT_SIZE);
-    window
-        .text_system()
-        .shape_line(label.to_owned().into(), size, &[run], None)
-        .width()
-        .ceil()
-}
-
 /// The centered display selector uses half its width on each side of the window.
 fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> f32 {
-    let text_width = |label: &str| control_text_width(StatusControls { s, theme }, label, window);
+    let text_width = |label: &str| {
+        let run = TextRun {
+            len: label.len(),
+            font: font(STATUS_MONO_FONT_FAMILY),
+            color: theme.muted(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(label.to_owned().into(), s(CONTROL_TEXT_SIZE), &[run], None)
+            .width()
+            .ceil()
+    };
     let labels: &[&[&str]] = &[
         &[FULLSCREEN_LABEL, WINDOWED_LABEL],
         KEEP_AWAKE_LABELS,
-        &[REFRESH_LABEL, RELOAD_LABEL],
+        &[REFRESH_LABEL],
         &[VERSION_LABEL, UPDATE_LABEL],
         &[QUIT_LABEL],
         &[SETTINGS_LABEL],
@@ -296,7 +293,7 @@ impl StatusView {
                 keep_awake_label(self.settings.power.read(cx).idle_power_state()),
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
             ))
-            .child(self.refresh_controls(controls, window, cx))
+            .child(self.refresh_controls(controls, cx))
             .child(self.version_control(controls, cx))
             .child(controls.control_button(
                 "control-quit",
@@ -332,16 +329,8 @@ impl StatusView {
     }
 
     /// Show a matching button below Refresh and keep it visible across the gap.
-    fn refresh_controls(
-        &self,
-        buttons: StatusControls,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn refresh_controls(&self, buttons: StatusControls, cx: &Context<Self>) -> Div {
         let gap = (buttons.s)(TOOLBAR_CONTROL_GAP);
-        // The button below has a longer label, so it ends further to the right.
-        let reload_overhang = control_text_width(buttons, RELOAD_LABEL, window)
-            - control_text_width(buttons, REFRESH_LABEL, window);
         div()
             .relative()
             .flex_none()
@@ -366,9 +355,7 @@ impl StatusView {
                             .id("refresh-controls-hover")
                             .absolute()
                             .inset_0()
-                            .when(self.refresh_controls_hovered, |area| {
-                                area.bottom(-gap).right(-reload_overhang)
-                            })
+                            .when(self.refresh_controls_hovered, |area| area.bottom(-gap))
                             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                                 if view.refresh_controls_hovered != *hovered {
@@ -390,7 +377,7 @@ impl StatusView {
                         .top(relative(1.))
                         .mt(gap)
                         .left_0()
-                        .right(-reload_overhang)
+                        .w_full()
                         .justify_center(),
                 ))
             })
