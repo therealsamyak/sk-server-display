@@ -11,38 +11,58 @@ from driver import click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_fram
 
 
 @contextmanager
-def usage_proxy(start):
+def usage_proxy(now):
+    now = now.astimezone(timezone(timedelta(hours=-8)))
     requests = []
     requested, release = Event(), Event()
-    payload = json.dumps({
-        "start_date": start.isoformat(),
-        "days": [0, 0, 0, 0, 0, 6_000_000, 5_000_000],
-        "providers": {
-            "codex": [0, 0, 0, 0, 0, 2_000_000, 1_000_000],
-            "claude": [0, 0, 0, 0, 0, 3_000_000, 3_000_000],
+    endpoint = "/v1/usage"
+    payloads = {
+        endpoint: {
+            "start_date": (now.date() - timedelta(days=6)).isoformat(),
+            "days": [0, 0, 0, 0, 0, 6_000_000, 5_000_000],
+            "providers": {
+                "codex": [0, 0, 0, 0, 0, 2_000_000, 1_000_000],
+                "claude": [0, 0, 0, 0, 0, 3_000_000, 3_000_000],
+            },
+            "incomplete": True,
+            "tokens": {
+                "input": 1_500_000, "cache_read": 8_000_000,
+                "cache_write": 0, "output": 1_500_000,
+            },
         },
-        "incomplete": True,
-        "tokens": {"input": 1_500_000, "cache_read": 8_000_000, "output": 1_500_000},
-    }).encode()
+        f"{endpoint}?range=24h": {
+            "start_time": (now - timedelta(hours=24)).isoformat(timespec="milliseconds"),
+            "days": [1_000_000] * 24,
+            "providers": {"codex": [200_000] * 24, "claude": [300_000] * 24},
+            "incomplete": True,
+        },
+    }
+    for days in (30, 90):
+        payloads[f"{endpoint}?range={days}d"] = {
+            "start_date": (now.date() - timedelta(days=days - 1)).isoformat(),
+            "days": [1_000_000] * days,
+            "providers": {"codex": [0] * days, "claude": [0] * days},
+            "incomplete": True,
+        }
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             requests.append(self.path)
-            authenticated = self.headers.get("Authorization") == "Bearer fixture-token"
-            body = payload
-            if self.path == "/summary?range=30d":
+            if self.headers.get("Authorization") != "Bearer fixture-token":
+                self.send_error(401)
+                return
+            if self.path not in payloads:
+                self.send_error(404)
+                return
+            if self.path == endpoint and requests.count(endpoint) > 1:
+                self.send_error(401)
+                return
+            if self.path == f"{endpoint}?range=30d":
                 requested.set()
                 release.wait(timeout=4)
-                body = json.dumps({
-                    "start_date": (start - timedelta(days=23)).isoformat(),
-                    "days": [1000000] * 30,
-                }).encode()
-            if not authenticated or requests.count("/summary") > 1:
-                self.send_response(403)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
+            body = json.dumps(payloads[self.path]).encode()
             self.send_response(200)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -88,10 +108,10 @@ def check_agent_usage(
         }},
     }) + "\n")
     config = home / "config.toml"
-    with usage_proxy(now.date() - timedelta(days=6)) as (port, requests, requested, release):
+    with usage_proxy(now) as (port, requests, requested, release):
         config.write_text(
             '[[host]]\nname = "Studio"\nsource = "local"\n'
-            f'\n[usage_proxy]\nurl = "http://127.0.0.1:{port}/summary"\n'
+            f'\n[usage_proxy]\nurl = "http://127.0.0.1:{port}/v1/usage"\n'
             'token_env = "SSD_QA_USAGE_TOKEN"\n',
             encoding="utf-8",
         )
@@ -101,7 +121,7 @@ def check_agent_usage(
             "SSD_QA_USAGE_TOKEN": "fixture-token",
         })
         try:
-            # The collapsed card shows the proxy's total for today.
+            # The collapsed card shows the proxy's selected range.
             words = wait_for_qa_frame(session, frames / "usage-card.png", "studio", "usage", "7 days")
             # KWin drops a click that arrives together with the pointer in a new window.
             send_qa_input(helper, session, "move", str(size[0] // 2), str(size[1] // 2))
@@ -131,6 +151,14 @@ def check_agent_usage(
             pending_text = " ".join(word["text"].lower() for word in pending)
             if "11m" not in pending_text or "offline" in pending_text or "connecting" in pending_text:
                 raise AssertionError("Expected a live weekly reading until the monthly reply")
+            click_qa_word(helper, session, words, "90")
+            words = wait_for_qa_frame(
+                session, frames / "usage-proxy-quarter.png", "90m", "last 90 days",
+            )
+            click_qa_word(helper, session, words, "Past")
+            words = wait_for_qa_frame(
+                session, frames / "usage-proxy-hours.png", "24m", "past 24 hours",
+            )
             click_qa_word(helper, session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
             send_qa_input(helper, session, "type", "u")
@@ -150,8 +178,11 @@ def check_agent_usage(
             words = wait_for_qa_frame(session, frames / "usage-day.png", "total", "8.72m")
             send_qa_input(helper, session, "type", "r")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
-            if requests != ["/summary", "/summary?range=30d", "/summary"]:
-                raise AssertionError("Local mode must not request the proxy")
+            if requests != [
+                "/v1/usage", "/v1/usage?range=30d", "/v1/usage?range=90d",
+                "/v1/usage?range=24h", "/v1/usage",
+            ]:
+                raise AssertionError(f"Unexpected usage requests during range changes or refresh: {requests}")
             click_qa_word(helper, session, words, "90")
             words = wait_for_qa_frame(session, frames / "usage-quarter.png", "last 90 days")
             click_qa_word(helper, session, words, "Past")

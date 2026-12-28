@@ -36,11 +36,11 @@ Omit `[usage_proxy]` to read only local sessions. Add it to read only the proxy 
 
 ```toml
 [usage_proxy]
-url = "https://usage.example.org/summary"
+url = "https://usage.example.org/v1/usage"
 token_env = "STATUS_DISPLAY_USAGE_TOKEN"
 ```
 
-The app requests the configured URL with GET over HTTPS for the default seven days. It adds `?range=24h`, `?range=30d` or `?range=90d` for other selections. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
+Set `url` to the full usage endpoint URL without a query string. The app uses GET and sends no query for the default seven days. For other selections, it sends a single query parameter, `?range=24h`, `?range=30d` or `?range=90d`. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
 
 The endpoint returns a JSON object of at most 16 KB:
 
@@ -59,7 +59,7 @@ The endpoint returns a JSON object of at most 16 KB:
 
 The app displays the totals returned by the proxy. It accepts the `incomplete` field without showing a warning. Only local session reads can trigger a verification warning.
 
-For daily ranges, return `start_date` and 7, 30 or 90 entries in `days`, oldest first and ending today in the proxy's reporting calendar. For the rolling 24 hours, return `start_time` as an RFC 3339 timestamp with an offset and 24 hourly entries in `days`. Each supplied provider array must match the length of `days`. A seven-day-only proxy still works for the default range. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the selected range by type, and its `input` leaves out cached tokens.
+For daily ranges, return `start_date` in `YYYY-MM-DD` format and 7, 30 or 90 entries in `days`, oldest first and ending today in the proxy's reporting calendar. For the rolling 24 hours, return `start_time` as an RFC 3339 timestamp with an offset and optional fractional seconds, beginning 24 elapsed hours before the request. Return 24 hourly entries in `days`, oldest first. Each supplied provider array must match the length of `days`. A seven-day-only proxy still works for the default range. The card shows tokens outside `codex` and `claude` as **Other**. The optional `tokens` object splits the selected range by type. Its `input` leaves out cached tokens. Omit it if the full breakdown is unavailable.
 
 ## Host cards
 
