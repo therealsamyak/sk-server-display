@@ -184,27 +184,12 @@ fn hand_written_state_file_needs_only_the_changed_keys() {
     );
 }
 
-/// Return one TOML example from the "State file" section of the configuration guide.
-fn documented_state_example(index: usize) -> &'static str {
+#[test]
+fn documented_state_file_loads() {
     let guide = include_str!("../../../../docs/configuration.md");
     let (_, section) = guide.split_once("## State file").unwrap();
-    let example = section.split("```toml\n").nth(index + 1).unwrap();
-    example.split_once("```").unwrap().0
-}
-
-#[test]
-fn documented_custom_slideshow_plays() {
-    let (_directory, path) = temporary_playlist_state();
-    std::fs::write(&path, documented_state_example(1)).unwrap();
-    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
-    let playlist = state.playing_saved_playlist().unwrap();
-    assert_eq!(playlist.name, "Night");
-    assert_eq!(playlist.styles, [Preset(YolandaKokomi), Preset(CyreneBow)]);
-}
-
-#[test]
-fn documented_state_file_loads_with_imported_wallpapers() {
-    let example = documented_state_example(0);
+    let (_, example) = section.split_once("```toml\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
     let (directory, path) = temporary_playlist_state();
     std::fs::write(&path, example).unwrap();
     let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
@@ -212,5 +197,8 @@ fn documented_state_file_loads_with_imported_wallpapers() {
         state.imports[0].path,
         directory.path().join("images/lake.jpg")
     );
-    assert_eq!(state.playing_saved_playlist().unwrap().styles.len(), 2);
+    let playlist = state.playing_saved_playlist().unwrap();
+    assert_eq!(playlist.name, "Night");
+    assert_eq!(playlist.styles.len(), 2);
+    assert_eq!(playlist.styles[1], Preset(YolandaKokomi));
 }

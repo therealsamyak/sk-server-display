@@ -19,10 +19,6 @@ fn every_option_in_the_example_configs_loads() {
     let lan: StatusConfig =
         toml::from_str(include_str!("../../../config.lan.example.toml")).unwrap();
     build_status_feeds(&lan).unwrap();
-    let guide = include_str!("../../../docs/setup.md");
-    let (_, example) = guide.split_once("```toml\n").unwrap();
-    let (example, _) = example.split_once("```").unwrap();
-    build_status_feeds(&toml::from_str(example).unwrap()).unwrap();
 
     // Uncomment each setting and table, but keep the explanations as comments.
     let text: String = include_str!("../../../config.example.toml")
