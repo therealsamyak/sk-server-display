@@ -6,8 +6,8 @@ use gpui::{
 
 use super::{
     ButtonTone, PICKER_BG, PICKER_BORDER, PICKER_MUTED, PICKER_TEXT, PickerPage, StatusPicker,
-    button, picker_column, picker_heading, picker_heading_row, selected_tone, validation_notice,
-    wrapping_picker_row,
+    StatusPickerEvent, button, picker_column, picker_heading, picker_heading_row, selected_tone,
+    validation_notice, wrapping_picker_row,
 };
 use crate::fonts::STATUS_SANS_FONT_FAMILY;
 
@@ -41,6 +41,18 @@ impl StatusPicker {
                         cx.listener(|picker, _, window, cx| {
                             picker.open_import_form(None, window, cx);
                         }),
+                    ),
+                )
+            })
+            .when(self.page != PickerPage::Import, |actions| {
+                let label = if self.status_fullscreen {
+                    "Windowed"
+                } else {
+                    "Fullscreen"
+                };
+                actions.child(
+                    button("toggle-fullscreen", label, ButtonTone::Normal).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(StatusPickerEvent::ToggleFullscreen)),
                     ),
                 )
             })

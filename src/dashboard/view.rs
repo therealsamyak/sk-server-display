@@ -390,6 +390,12 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
+        if let Some(picker) = &self.picker {
+            let fullscreen = self.status_is_fullscreen(window);
+            picker
+                .view
+                .update(cx, |picker, _| picker.status_fullscreen = fullscreen);
+        }
         let show_window_controls =
             self.preview.is_some() || !modal && !self.automatic_slide_in_motion();
         if !show_window_controls {

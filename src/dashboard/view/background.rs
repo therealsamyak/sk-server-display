@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::{
-    StatusView,
+    StatusView, ToggleFullscreen,
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
@@ -445,6 +445,10 @@ impl StatusView {
                 self.preview_error = None;
                 self.focus_handle.focus(window, cx);
                 cx.notify();
+                return;
+            }
+            StatusPickerEvent::ToggleFullscreen => {
+                self.toggle_fullscreen(&ToggleFullscreen, window, cx);
                 return;
             }
             StatusPickerEvent::Cancel => {

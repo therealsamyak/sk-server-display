@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    MouseButton, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill, point,
-    prelude::*, px, relative, rgb, size,
+    MouseButton, Pixels, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill,
+    point, prelude::*, px, relative, rgb, size,
 };
 use time::OffsetDateTime;
 
@@ -121,6 +121,8 @@ pub(super) const CONTROL_VERTICAL_PADDING: f32 = 4.;
 pub(super) struct StatusControls<'a> {
     pub(super) s: Scale<'a>,
     pub(super) theme: StatusTheme,
+    /// Same width for each button. Without it, a button fits its label.
+    pub(super) button_width: Option<Pixels>,
 }
 
 impl StatusControls<'_> {
@@ -132,9 +134,11 @@ impl StatusControls<'_> {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         self.toolbar_button(id, label, CONTROL_HORIZONTAL_PADDING)
+            .when_some(self.button_width, |button, width| button.w(width))
             .min_h(px(44.))
             .flex()
             .items_center()
+            .justify_center()
             .border_1()
             .border_color(self.theme.panel_border())
             .on_click(move |event, window, cx| {
@@ -154,7 +158,7 @@ impl StatusControls<'_> {
         label: &'static str,
         padding: f32,
     ) -> Stateful<Div> {
-        let Self { s, theme } = self;
+        let Self { s, theme, .. } = self;
         div()
             .id(id)
             .role(Role::Button)
@@ -254,7 +258,11 @@ impl StatusView {
         preview: &WallpaperPreview,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let controls = StatusControls { s, theme };
+        let controls = StatusControls {
+            s,
+            theme,
+            button_width: None,
+        };
         let ready = preview.loaded;
         let message = self.preview_error.clone().unwrap_or_else(|| {
             if ready {

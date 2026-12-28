@@ -74,6 +74,8 @@ pub enum StatusPickerEvent {
     SaveAppIcon { hidden: bool },
     /// Persist and apply the release candidate choice.
     SaveReleaseCandidates { enabled: bool },
+    /// Switch between fullscreen and a normal window.
+    ToggleFullscreen,
     /// Close the picker.
     Cancel,
 }
@@ -110,6 +112,8 @@ pub struct StatusPicker {
     presence: Entity<StatusPresence>,
     presence_timeout: [Entity<PickerInput>; 2],
     presence_validation: Option<&'static str>,
+    /// Whether the status window is fullscreen. The dashboard sets it for each frame.
+    pub(crate) status_fullscreen: bool,
     /// Hide the Dock icon or taskbar button.
     app_icon_hidden: bool,
     /// Offer release candidates in the update check.
@@ -182,6 +186,7 @@ impl StatusPicker {
             presence,
             presence_timeout: numeric_inputs(advanced::PRESENCE_TIMEOUT_FIELDS, cx),
             presence_validation: None,
+            status_fullscreen: false,
             app_icon_hidden,
             release_candidates,
             list_scroll: ScrollHandle::new(),

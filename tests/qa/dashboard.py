@@ -88,7 +88,7 @@ def check_controls_with_expanded_card(
         card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
         send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
         wait_for_qa_frame(
-            session, frames / "card-expanded-controls.png", "windowed", "refresh", "quit",
+            session, frames / "card-expanded-controls.png", "stay awake", "refresh", "quit",
             absent="usage", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         click_qa_word(helper, session, card, "btop")
@@ -97,16 +97,19 @@ def check_controls_with_expanded_card(
         stop_process(running)
 
 
-def check_even_toolbar_spacing(words: list[dict[str, str]], stay_awake: str) -> None:
-    """Every button fits its text, so the space between two labels is always the same."""
+def toolbar_label_centers(words: list[dict[str, str]], stay_awake: str) -> list[int]:
+    """Centers of Stay awake, Refresh, Quit and Settings. All buttons have the same
+    width, so the centers are one step apart, with the version before Quit."""
     by_text = {"".join(filter(str.isalpha, word["text"].lower())): word for word in words}
-    spaces = {}
-    for left, right in (("windowed", stay_awake), (stay_awake, "refresh"), ("quit", "settings")):
-        end = by_text[left.split()[-1]]
-        start = by_text[right.split()[0]]
-        spaces[f"{left} - {right}"] = int(start["left"]) - int(end["left"]) - int(end["width"])
-    if max(spaces.values()) - min(spaces.values()) > 5:
-        raise DashboardCheckFailed(f"Uneven space between the toolbar labels: {spaces}")
+    centers = []
+    for label in (stay_awake, "refresh", "quit", "settings"):
+        first, last = by_text[label.split()[0]], by_text[label.split()[-1]]
+        centers.append((int(first["left"]) + int(last["left"]) + int(last["width"])) // 2)
+    awake, refresh, quit_button, settings = centers
+    steps = (refresh - awake, (quit_button - refresh) // 2, settings - quit_button)
+    if max(steps) - min(steps) > 5:
+        raise DashboardCheckFailed(f"The toolbar buttons are not evenly spaced: {steps}")
+    return centers
 
 
 def check_unavailable_idle_inhibition(
@@ -121,7 +124,7 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        toolbar_labels = ("display", "windowed", "stay awake", "refresh", "quit", "settings")
+        toolbar_labels = ("display", "stay awake", "refresh", "quit", "settings")
         words = wait_for_qa_frame(
             session, frames / "idle-control.png", *toolbar_labels,
             region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
@@ -132,11 +135,13 @@ def check_unavailable_idle_inhibition(
             raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
         click_qa_word(helper, session, words, "stay")
         failed = wait_for_qa_frame(
-            session, frames / "idle-request-failed.png", "windowed", "retry stay awake", "refresh", "quit", "settings",
+            session, frames / "idle-request-failed.png", "retry awake", "refresh", "quit", "settings",
             absent="allow sleep", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
-        check_even_toolbar_spacing(words, "stay awake")
-        check_even_toolbar_spacing(failed, "retry stay awake")
+        before = toolbar_label_centers(words, "stay awake")
+        after = toolbar_label_centers(failed, "retry awake")
+        if max(abs(old - new) for old, new in zip(before, after)) > 5:
+            raise DashboardCheckFailed("The stay awake label change moved the toolbar")
         if read_qa_state(state).get("keep_awake") is not True:
             raise DashboardCheckFailed("The stay awake choice was not saved")
     finally:
@@ -146,10 +151,10 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-restart.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        words = wait_for_qa_frame(session, frames / "idle-restored.png", "retry stay awake")
+        words = wait_for_qa_frame(session, frames / "idle-restored.png", "retry awake")
         click_qa_word(helper, session, words, "Retry")
         time.sleep(1)
-        wait_for_qa_frame(session, frames / "idle-retried.png", "retry stay awake")
+        wait_for_qa_frame(session, frames / "idle-retried.png", "retry awake")
         if read_qa_state(state).get("keep_awake") is not True:
             raise DashboardCheckFailed("A retry turned off the saved stay awake choice")
     finally:
@@ -192,6 +197,28 @@ def check_gallery_search(
         wait_for_qa_frame(
             session, frames / "gallery-reset.png", "kokomi", "nilou", region=GALLERY_REGION,
         )
+    finally:
+        stop_process(running)
+
+
+def check_window_mode(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)})
+    try:
+        wait_for_qa_frame(session, frames / "mode-startup.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / "mode-toolbar.png", "settings", absent="windowed")
+        click_qa_word(helper, session, words, "Settings")
+        # Settings stays open while the app replaces its window.
+        buttons = (WIDTH // 2, 0, WIDTH // 2, HEIGHT // 2)
+        words = wait_for_qa_frame(session, frames / "mode-fullscreen.png", "windowed", "close", region=buttons)
+        click_qa_word(helper, session, words, "Windowed")
+        words = wait_for_qa_frame(session, frames / "mode-windowed.png", "fullscreen", "close", region=buttons)
+        click_qa_word(helper, session, words, "Fullscreen")
+        words = wait_for_qa_frame(session, frames / "mode-restored.png", "windowed", "close", region=buttons)
+        click_qa_word(helper, session, words, "Close")
+        wait_for_qa_frame(session, frames / "mode-closed.png", "updated display", absent="solid background")
     finally:
         stop_process(running)
 
@@ -372,6 +399,10 @@ def check_sleep_camera_choice(
         )
         click_qa_word(helper, session, words, "USB")
         wait_for_qa_state(state, "camera", "fixture-camera-2", "The camera choice was not saved")
+        # The camera choice redraws the page. Find the fields again before the clicks.
+        words = wait_for_qa_frame(
+            session, frames / "camera-selected.png", "usb webcam", "sleep after", "minutes", region=PICKER_REGION,
+        )
         # The stepper and Save share the row below the two 44px text inputs.
         # Tesseract skips the filled Save button on some desktop themes.
         minutes = next(word for word in words if word["text"] == "Minutes")
@@ -418,6 +449,8 @@ def main() -> None:
             print("PASS: Reload a new, missing, and restored default profile.")
             check_controls_with_expanded_card(binary, session, helper, home, frames)
             print("PASS: Show the controls while a card is expanded.")
+            check_window_mode(binary, session, helper, home, frames)
+            print("PASS: Switch between fullscreen and a window in Settings.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition. Save and restore Stay awake.")
             check_release_candidate_updates(binary, session, helper, home, frames)
