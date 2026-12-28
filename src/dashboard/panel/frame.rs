@@ -1,4 +1,6 @@
-use super::layout::{DETAIL_FRAME_GAP, DETAIL_FRAME_PADDING, TITLE_ROW_HEIGHT};
+use super::layout::{
+    DETAIL_FRAME_GAP, DETAIL_FRAME_PADDING, TITLE_ROW_HEIGHT, USAGE_FRAME_GAP, USAGE_FRAME_PADDING,
+};
 use super::{FeedBtopRequested, FeedDetailsClosed, FeedPanelView, FeedView};
 use crate::dashboard::elements::{
     centered_row, outlined_panel_button, panel_button, status_column, status_text,
@@ -41,6 +43,8 @@ pub(super) fn summary_panel(
     let theme = StatusTheme(view.style.palette);
     let (padding, gap) = if compact {
         (12., 8.)
+    } else if matches!(view.feed.spec.collector, StatusCollector::Usage(_)) {
+        (USAGE_FRAME_PADDING, USAGE_FRAME_GAP)
     } else {
         (DETAIL_FRAME_PADDING, DETAIL_FRAME_GAP)
     };

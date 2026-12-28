@@ -9,21 +9,24 @@ use crate::dashboard::elements::{centered_row, panel_button, status_column, stat
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::FeedData;
 use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
-use chart::{CHART_HEIGHT, Series, daily_chart, usage_sparkline};
+use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
 
 const CLAUDE_COLOR: u32 = 0xd97757;
 const OTHER_COLOR: u32 = 0x5b9bbd;
 
-const SECTION_GAP: f32 = 14.;
-const TOTAL_SIZE: f32 = 30.;
+const SECTION_GAP: f32 = 5.;
+const RANGE_BUTTON_HEIGHT: f32 = 22.;
+const RANGE_PADDING: f32 = 2.;
+const TOTAL_SIZE: f32 = 22.;
 const TOTAL_LINE_HEIGHT: f32 = 1.1;
 const LABEL_SIZE: f32 = 12.;
-const PROVIDER_SIZE: f32 = 14.;
-const ROW_GAP: f32 = 8.;
-const TYPE_BAR_HEIGHT: f32 = 8.;
-const LEGEND_ROW_GAP: f32 = 6.;
+const LEGEND_SIZE: f32 = 11.;
+const ROW_GAP: f32 = 6.;
+const TYPE_BAR_HEIGHT: f32 = 6.;
+const TYPE_BAR_GAP: f32 = 4.;
+const LEGEND_ROW_GAP: f32 = 3.;
 
 /// Three significant digits at most, such as `8.72M` or `11M`.
 fn tokens(count: u64) -> String {
@@ -101,19 +104,17 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
     }
 }
 
-// Reserve three provider rows and two legend rows so the controls and chart
-// stay in place as ranges change, even while waiting for a proxy response.
-const PROVIDERS_HEIGHT: f32 = 3. * PROVIDER_SIZE * PANEL_LINE_HEIGHT + 2. * ROW_GAP;
-pub(super) const USAGE_DETAIL_HEIGHT: f32 = 30.
+// Reserve the provider and breakdown rows across ranges. The plot absorbs height changes.
+const PROVIDERS_HEIGHT: f32 = 2. * LABEL_SIZE * PANEL_LINE_HEIGHT;
+const BREAKDOWN_HEIGHT: f32 =
+    TYPE_BAR_HEIGHT + TYPE_BAR_GAP + 2. * LEGEND_SIZE * PANEL_LINE_HEIGHT + LEGEND_ROW_GAP;
+const DETAIL_WITHOUT_CHART: f32 = RANGE_BUTTON_HEIGHT
+    + 2. * RANGE_PADDING
     + 4. * SECTION_GAP
     + TOTAL_SIZE * TOTAL_LINE_HEIGHT
-    + LABEL_SIZE * PANEL_LINE_HEIGHT
     + PROVIDERS_HEIGHT
-    + CHART_HEIGHT
-    + TYPE_BAR_HEIGHT
-    + ROW_GAP
-    + 2. * LABEL_SIZE * PANEL_LINE_HEIGHT
-    + LEGEND_ROW_GAP;
+    + BREAKDOWN_HEIGHT;
+pub(super) const USAGE_DETAIL_HEIGHT: f32 = DETAIL_WITHOUT_CHART + CHART_HEIGHT;
 
 pub(super) fn usage_panel(
     s: Scale,
@@ -148,12 +149,12 @@ pub(super) fn usage_panel(
     let switch = centered_row()
         .flex_none()
         .gap(s(2.))
-        .p(s(2.))
+        .p(s(RANGE_PADDING))
         .rounded(s(8.))
         .bg(theme.track())
         .children(UsageRange::ALL.map(|choice| {
             let panel = panel.clone();
-            panel_button(s, choice.label(), 26.)
+            panel_button(s, choice.label(), RANGE_BUTTON_HEIGHT)
                 .rounded(s(6.))
                 .aria_label(choice.label())
                 .text_color(theme.muted())
@@ -190,8 +191,10 @@ pub(super) fn usage_panel(
         .track_scroll(scroll)
         .child(
             status_column()
+                .h_full()
+                .min_h(s(DETAIL_WITHOUT_CHART + MIN_CHART_HEIGHT))
                 .gap(s(SECTION_GAP))
-                .child(centered_row().child(switch))
+                .child(centered_row().flex_none().child(switch))
                 .child(content),
         );
     feed_panel(s, view, None, body.into_any_element(), false)
@@ -208,44 +211,51 @@ fn usage_details(
     let total_tokens = range_total(&data.days);
     let series = provider_series(theme.text(), data);
     let label = |text: String| status_text(s(LABEL_SIZE), theme.muted()).child(text);
-    let total = div().flex().items_start().justify_between().child(
-        status_column()
-            .child(
-                div()
-                    .text_size(s(TOTAL_SIZE))
-                    .line_height(relative(TOTAL_LINE_HEIGHT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tokens(total_tokens)),
-            )
-            .child(label(if data.hourly_start.is_some() {
-                "Past 24 hours".to_string()
-            } else {
-                format!(
-                    "Last {} days · {} today",
-                    data.days.len(),
-                    tokens(*data.days.last().unwrap())
-                )
-            })),
-    );
-    let providers = status_column()
+    let caption = if data.hourly_start.is_some() {
+        "Past 24 hours".to_string()
+    } else {
+        format!(
+            "Last {} days · {} today",
+            data.days.len(),
+            tokens(*data.days.last().unwrap())
+        )
+    };
+    let total = div()
+        .flex()
+        .flex_none()
+        .items_baseline()
+        .justify_between()
+        .gap(s(ROW_GAP))
+        .child(
+            div()
+                .flex_none()
+                .text_size(s(TOTAL_SIZE))
+                .line_height(relative(TOTAL_LINE_HEIGHT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tokens(total_tokens)),
+        )
+        .child(label(caption).min_w_0().truncate());
+    let providers = centered_row()
         .h(s(PROVIDERS_HEIGHT))
         .flex_none()
         .gap(s(ROW_GAP))
         .children(series.iter().map(|series| {
             let count = range_total(&series.days);
-            centered_row()
-                .gap(s(10.))
-                .text_size(s(PROVIDER_SIZE))
-                .child(status_dot(s, series.color))
-                .child(div().flex_1().min_w_0().truncate().child(series.name))
-                .child(label(percent(count, total_tokens)))
+            status_column()
+                .flex_1()
+                .min_w_0()
+                .text_size(s(LABEL_SIZE))
                 .child(
-                    div()
-                        .min_w(s(56.))
-                        .flex()
-                        .justify_end()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tokens(count)),
+                    centered_row()
+                        .gap(s(ROW_GAP))
+                        .child(status_dot(s, series.color))
+                        .child(div().min_w_0().truncate().child(series.name)),
+                )
+                .child(
+                    centered_row()
+                        .gap(s(ROW_GAP))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tokens(count)))
+                        .child(label(percent(count, total_tokens)).min_w_0().truncate()),
                 )
         }));
     let types = data
@@ -253,12 +263,19 @@ fn usage_details(
         .filter(|types| types.total() > 0)
         .map(|types| token_type_bar(s, theme, types));
     status_column()
+        .flex_1()
+        .min_h_0()
         .gap(s(SECTION_GAP))
         .child(total)
         .child(providers)
         .child(daily_chart(s, theme, series, data, selected_day, panel))
-        .children(types)
-        .children(note.map(|note| label(note.to_owned())))
+        .child(
+            status_column()
+                .min_h(s(BREAKDOWN_HEIGHT))
+                .flex_none()
+                .children(types)
+                .children(note.map(|note| label(note.to_owned()))),
+        )
 }
 
 /// Segmented bar of the week by token type, with its legend in two columns.
@@ -280,12 +297,12 @@ fn token_type_bar(s: Scale, theme: StatusTheme, types: Tokens) -> Div {
                 .bg(*color)
         }));
     let legend = types.chunks(2).map(|pair| {
-        div().flex().gap(s(20.)).children((0..2).map(|column| {
+        div().flex().gap(s(12.)).children((0..2).map(|column| {
             centered_row()
                 .flex_1()
                 .min_w_0()
                 .gap(s(ROW_GAP))
-                .text_size(s(LABEL_SIZE))
+                .text_size(s(LEGEND_SIZE))
                 .children(
                     pair.get(column)
                         .into_iter()
@@ -312,7 +329,7 @@ fn token_type_bar(s: Scale, theme: StatusTheme, types: Tokens) -> Div {
         }))
     });
     status_column()
-        .gap(s(ROW_GAP))
+        .gap(s(TYPE_BAR_GAP))
         .child(bar)
         .child(status_column().gap(s(LEGEND_ROW_GAP)).children(legend))
 }

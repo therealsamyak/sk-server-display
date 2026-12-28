@@ -19,11 +19,14 @@ const TICK_COUNT: f64 = 4.;
 const TOP_INSET: f32 = 0.03;
 
 const PLOT_HEIGHT: f32 = 120.;
+const MIN_PLOT_HEIGHT: f32 = 58.;
 const AXIS_WIDTH: f32 = 36.;
 const AXIS_GAP: f32 = 8.;
 const AXIS_LABEL_SIZE: f32 = 11.;
 /// Height of the plot and its date labels, in design pixels.
-pub(super) const CHART_HEIGHT: f32 = PLOT_HEIGHT + AXIS_GAP + AXIS_LABEL_SIZE * PANEL_LINE_HEIGHT;
+const AXIS_FOOTER: f32 = AXIS_GAP + AXIS_LABEL_SIZE * PANEL_LINE_HEIGHT;
+pub(super) const CHART_HEIGHT: f32 = PLOT_HEIGHT + AXIS_FOOTER;
+pub(super) const MIN_CHART_HEIGHT: f32 = MIN_PLOT_HEIGHT + AXIS_FOOTER;
 
 /// One provider with its name, line color and daily totals.
 #[derive(Clone)]
@@ -331,11 +334,14 @@ pub(super) fn daily_chart(
         });
     let day = |index| axis_label(bucket_label(data, index));
     status_column()
+        .flex_1()
+        .min_h(s(MIN_CHART_HEIGHT))
         .gap(s(AXIS_GAP))
         .child(
             div()
                 .flex()
-                .h(s(PLOT_HEIGHT))
+                .flex_1()
+                .min_h(s(MIN_PLOT_HEIGHT))
                 .gap(s(AXIS_GAP))
                 .child(axis)
                 .child(plot),
@@ -344,6 +350,7 @@ pub(super) fn daily_chart(
             div()
                 .flex()
                 .justify_between()
+                .flex_none()
                 .pl(s(AXIS_WIDTH + AXIS_GAP))
                 .child(day(0))
                 .child(day(last / 2))

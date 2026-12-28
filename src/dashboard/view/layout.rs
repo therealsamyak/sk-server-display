@@ -367,7 +367,10 @@ impl StatusView {
 
         let clock = status_clock(s, style, now);
         let notices = status_column().w_full().gap(s(8.)).children(alerts);
-        match style.arrangement {
+        let arrangement = style.arrangement;
+        #[cfg(debug_assertions)]
+        let arrangement = qa_corner_arrangement().unwrap_or(arrangement);
+        match arrangement {
             StyleArrangement::Band => {
                 self.band_content(s, layout, clock, notices.w(relative(0.5)), panels, cx)
             }
@@ -545,6 +548,44 @@ impl StatusView {
             .child(div().flex_1())
             .children(right_area)
     }
+}
+
+/// Let desktop QA exercise corner combinations without changing wallpaper presets.
+#[cfg(debug_assertions)]
+fn qa_corner_arrangement() -> Option<StyleArrangement> {
+    let corners = std::env::var("STATUS_DISPLAY_QA_CORNERS").ok()?;
+    let [usage, hosts, clock]: [u8; 3] = corners.as_bytes().try_into().ok()?;
+    let corner = |value| match value {
+        b'0' => Some((false, StyleAnchor::Top)),
+        b'1' => Some((true, StyleAnchor::Top)),
+        b'2' => Some((false, StyleAnchor::Bottom)),
+        b'3' => Some((true, StyleAnchor::Bottom)),
+        _ => None,
+    };
+    let (usage_right, usage_anchor) = corner(usage)?;
+    let (hosts_right, hosts_anchor) = corner(hosts)?;
+    let (clock_right, clock_anchor) = corner(clock)?;
+    if usage_right == hosts_right || usage == clock || hosts == clock {
+        return None;
+    }
+    let area = |right| StyleArea {
+        width: 0.30,
+        clock: (clock_right == right).then_some(clock_anchor),
+        groups: if usage_right == right {
+            &[PanelGroup::Others]
+        } else {
+            &[PanelGroup::Hosts]
+        },
+        panels: if usage_right == right {
+            usage_anchor
+        } else {
+            hosts_anchor
+        },
+    };
+    Some(StyleArrangement::Sides {
+        left: area(false),
+        right: area(true),
+    })
 }
 
 type SideColumn = (Option<(StyleAnchor, Div)>, Vec<AnyElement>, f32);

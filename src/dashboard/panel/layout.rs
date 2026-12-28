@@ -11,6 +11,8 @@ pub(super) const TITLE_ROW_HEIGHT: f32 = 17. * PANEL_LINE_HEIGHT;
 const SERVICE_SUMMARY_HEIGHT: f32 = 56.;
 pub(super) const DETAIL_FRAME_PADDING: f32 = 16.;
 pub(super) const DETAIL_FRAME_GAP: f32 = 12.;
+pub(super) const USAGE_FRAME_PADDING: f32 = 12.;
+pub(super) const USAGE_FRAME_GAP: f32 = 6.;
 pub(super) const HOST_DETAIL_GAP: f32 = 8.;
 pub(super) const HOST_LABEL_SIZE: f32 = 13.;
 pub(super) const HOST_METRIC_SIZE: f32 = 14.;
@@ -36,10 +38,7 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
         }
         (StatusCollector::Kuma(_), _) => 144.,
         (StatusCollector::Usage(_), _) => {
-            2. + 2. * DETAIL_FRAME_PADDING
-                + TITLE_ROW_HEIGHT
-                + DETAIL_FRAME_GAP
-                + USAGE_DETAIL_HEIGHT
+            2. + 2. * USAGE_FRAME_PADDING + TITLE_ROW_HEIGHT + USAGE_FRAME_GAP + USAGE_DETAIL_HEIGHT
         }
         (
             collector @ (StatusCollector::Local(_) | StatusCollector::Glances(_)),

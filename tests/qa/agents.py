@@ -11,7 +11,7 @@ from driver import click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_fram
 
 
 @contextmanager
-def usage_proxy(now):
+def usage_proxy(now, *, deny_repeated_week=True):
     now = now.astimezone(timezone(timedelta(hours=-8)))
     requests = []
     requested, release = Event(), Event()
@@ -26,8 +26,8 @@ def usage_proxy(now):
             },
             "incomplete": True,
             "tokens": {
-                "input": 1_500_000, "cache_read": 8_000_000,
-                "cache_write": 0, "output": 1_500_000,
+                "input": 1_500_000, "cache_read": 7_500_000,
+                "cache_write": 500_000, "output": 1_500_000,
             },
         },
         f"{endpoint}?range=24h": {
@@ -45,8 +45,18 @@ def usage_proxy(now):
             "incomplete": True,
         }
 
+    service_responses = {
+        "/api/status-page/fixture": {"publicGroupList": [{"monitorList": [{"id": 1, "name": "Fixture"}]}]},
+        "/api/status-page/heartbeat/fixture": {"heartbeatList": {
+            "1": [{"status": 1, "time": "2026-12-19 12:00:00"}],
+        }},
+    }
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path in service_responses:
+                self.send_json(service_responses[self.path])
+                return
             requests.append(self.path)
             if self.headers.get("Authorization") != "Bearer fixture-token":
                 self.send_error(401)
@@ -54,13 +64,16 @@ def usage_proxy(now):
             if self.path not in payloads:
                 self.send_error(404)
                 return
-            if self.path == endpoint and requests.count(endpoint) > 1:
+            if deny_repeated_week and self.path == endpoint and requests.count(endpoint) > 1:
                 self.send_error(401)
                 return
             if self.path == f"{endpoint}?range=30d":
                 requested.set()
                 release.wait(timeout=4)
-            body = json.dumps(payloads[self.path]).encode()
+            self.send_json(payloads[self.path])
+
+        def send_json(self, payload):
+            body = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
