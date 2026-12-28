@@ -3,7 +3,7 @@
 
 use gpui::{AnyElement, Div, FontWeight, Hsla, WeakEntity, div, prelude::*, relative, rgb};
 
-use super::frame::{feed_panel, status_dot, summary_panel};
+use super::frame::{feed_panel, summary_panel};
 use super::{FeedPanelView, FeedView, PANEL_LINE_HEIGHT};
 use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
@@ -15,11 +15,14 @@ mod chart;
 
 const CLAUDE_COLOR: u32 = 0xd97757;
 const OTHER_COLOR: u32 = 0x5b9bbd;
+/// Highest lightness of a provider color on a light card, where it is also text.
+const LIGHT_CARD_LIGHTNESS: f32 = 0.42;
 
 const SECTION_GAP: f32 = 5.;
 const RANGE_BUTTON_HEIGHT: f32 = 22.;
 const RANGE_PADDING: f32 = 2.;
 const LABEL_SIZE: f32 = 12.;
+const TOTAL_SIZE: f32 = 23.;
 const LEGEND_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 6.;
 const TYPE_BAR_HEIGHT: f32 = 6.;
@@ -55,7 +58,14 @@ fn percent(count: u64, total: u64) -> String {
 
 /// Providers with usage in display order. Tokens that a proxy does not assign to
 /// Codex or Claude form their own series.
-fn provider_series(codex: Hsla, data: &UsageSummary) -> Vec<Series> {
+fn provider_series(text: Hsla, data: &UsageSummary) -> Vec<Series> {
+    let provider_color = |color: u32| {
+        let mut color = Hsla::from(rgb(color));
+        if text.l < 0.5 {
+            color.l = color.l.min(LIGHT_CARD_LIGHTNESS);
+        }
+        color
+    };
     let mut other = data.days.clone();
     for ((other, codex), claude) in other.iter_mut().zip(&data.codex).zip(&data.claude) {
         *other = other.saturating_sub(codex.saturating_add(*claude));
@@ -63,9 +73,9 @@ fn provider_series(codex: Hsla, data: &UsageSummary) -> Vec<Series> {
     let known = range_total(&data.codex) > 0 || range_total(&data.claude) > 0;
     let other_name = if known { "Other" } else { "All models" };
     [
-        ("Codex", codex, data.codex.clone()),
-        ("Claude", rgb(CLAUDE_COLOR).into(), data.claude.clone()),
-        (other_name, rgb(OTHER_COLOR).into(), other),
+        ("Codex", text, data.codex.clone()),
+        ("Claude", provider_color(CLAUDE_COLOR), data.claude.clone()),
+        (other_name, provider_color(OTHER_COLOR), other),
     ]
     .into_iter()
     .map(|(name, color, days)| Series { name, color, days })
@@ -218,52 +228,51 @@ fn usage_details(
         )
 }
 
+/// Range total across both lines, then each provider named in its line color.
 fn usage_summary_row(s: Scale, theme: StatusTheme, total: u64, series: &[Series]) -> Div {
-    let entries = std::iter::once(("Total", None, total)).chain(
-        series
-            .iter()
-            .filter(|series| series.name != "All models")
-            .map(|series| (series.name, Some(series.color), range_total(&series.days))),
-    );
+    let strong = |text: String| {
+        div()
+            .flex_none()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text)
+    };
+    let providers = series
+        .iter()
+        .filter(|series| series.name != "All models")
+        .map(|series| {
+            let count = range_total(&series.days);
+            let amounts = div()
+                .flex()
+                .items_baseline()
+                .gap(s(4.))
+                .child(strong(tokens(count)))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted())
+                        .child(percent(count, total)),
+                );
+            status_column()
+                .min_w_0()
+                .flex_1()
+                .items_center()
+                .child(strong(series.name.to_owned()).text_color(series.color))
+                .child(amounts)
+        });
     centered_row()
         .h(s(SUMMARY_HEIGHT))
         .flex_none()
         .text_size(s(LABEL_SIZE))
         .gap(s(ROW_GAP))
-        .children(entries.map(|(name, color, count)| {
-            let label = centered_row()
-                .min_w_0()
-                .gap(s(4.))
-                .children(color.map(|color| status_dot(s, color)))
-                .child(
-                    status_text(s(LABEL_SIZE), theme.muted())
-                        .min_w_0()
-                        .truncate()
-                        .child(name),
-                );
-            let value = div()
-                .flex_none()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tokens(count));
-            // One size on one baseline, centered under the provider name.
-            let amounts = div()
-                .flex()
-                .items_baseline()
-                .gap(s(4.))
-                .child(value)
-                .children(color.map(|_| {
-                    div()
-                        .flex_none()
-                        .text_color(theme.muted())
-                        .child(percent(count, total))
-                }));
-            status_column()
-                .min_w_0()
+        .child(
+            div()
                 .flex_1()
-                .items_center()
-                .child(label)
-                .child(amounts)
-        }))
+                .min_w_0()
+                .text_size(s(TOTAL_SIZE))
+                .line_height(relative(1.))
+                .child(strong(tokens(total))),
+        )
+        .children(providers)
 }
 
 /// Segmented bar of the week by token type, with its legend in two columns.

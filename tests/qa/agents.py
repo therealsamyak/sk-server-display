@@ -153,19 +153,26 @@ def check_agent_usage(
             click_qa_word(helper, session, words, "Usage")
             card = (size[0] - 600, size[1] - 620, 600, 620)
             words = wait_for_qa_frame(
-                session, frames / "usage-proxy.png", "total", "11m", "codex", "claude", "other", "cache read", "done",
+                session, frames / "usage-proxy.png", "11m", "codex", "claude", "other", "cache read", "done",
                 absent="today", region=card,
             )
             labels = {word["text"].casefold() for word in words}
-            if labels.intersection({"local", "proxy", "partial", "unreadable", "verified.", "code"}):
+            if labels.intersection({"local", "proxy", "partial", "unreadable", "verified.", "code", "total"}):
                 raise AssertionError("Unexpected source control, warning or provider label")
             summary_tops = [int(word["top"]) for word in words
-                            if word["text"].casefold() in {"total", "codex", "claude", "other"}]
-            if len(summary_tops) != 4 or max(summary_tops) - min(summary_tops) > 3:
-                raise AssertionError("Usage total and providers must be in the same row")
+                            if word["text"].casefold() in {"codex", "claude", "other"}]
+            if len(summary_tops) != 3 or max(summary_tops) - min(summary_tops) > 3:
+                raise AssertionError("Usage providers must be in the same row")
 
             def control_top(frame):
                 return int(next(word["top"] for word in frame if word["text"].lower() == "past"))
+
+            def wait_for_total(name, total, *expected, absent):
+                """Read the large total apart from the graph, which hides it from text recognition."""
+                words = wait_for_qa_frame(session, frames / f"{name}.png", *expected, "done", absent=absent)
+                summary = (card[0], control_top(words) + 24, card[2], 44)
+                wait_for_qa_frame(session, frames / f"{name}-total.png", total, region=summary)
+                return words
 
             initial = control_top(words)
             click_qa_word(helper, session, words, "30")
@@ -175,7 +182,7 @@ def check_agent_usage(
                 pending = read_qa_frame(session, frames / "usage-pending.png", card)
             finally:
                 release.set()
-            words = wait_for_qa_frame(session, frames / "usage-month.png", "30m", "done", absent="last 30 days")
+            words = wait_for_total("usage-month", "30m", absent="last 30 days")
             positions = [initial, control_top(pending), control_top(words)]
             if max(positions) - min(positions) > 2:
                 raise AssertionError(f"Usage controls moved during a range change: {positions}")
@@ -183,13 +190,9 @@ def check_agent_usage(
             if "11m" not in pending_text or "offline" in pending_text or "connecting" in pending_text:
                 raise AssertionError("Expected a live weekly reading until the monthly reply")
             click_qa_word(helper, session, words, "90")
-            words = wait_for_qa_frame(
-                session, frames / "usage-proxy-quarter.png", "90m", "done", absent="last 90 days",
-            )
+            words = wait_for_total("usage-proxy-quarter", "90m", absent="last 90 days")
             click_qa_word(helper, session, words, "Past")
-            words = wait_for_qa_frame(
-                session, frames / "usage-proxy-hours.png", "24m", "done", absent="past 24 hours",
-            )
+            words = wait_for_total("usage-proxy-hours", "24m", absent="past 24 hours")
             click_qa_word(helper, session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
             send_qa_input(helper, session, "type", "u")
@@ -201,14 +204,14 @@ def check_agent_usage(
             send_qa_input(helper, session, "type", "u")
             words = wait_for_qa_frame(
                 session, frames / "usage-local.png", "8.72m", "claude", "done",
-                absent="11m",
+                absent="11m", region=card,
             )
             codex = next(word for word in words if word["text"].casefold() == "codex")
             chart_x = size[0] - 68
             send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 55))
             words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m")
             send_qa_input(helper, session, "type", "r")
-            words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
+            words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done", region=card)
             if requests != [
                 "/v1/usage", "/v1/usage?range=30d", "/v1/usage?range=90d",
                 "/v1/usage?range=24h", "/v1/usage",
@@ -222,7 +225,7 @@ def check_agent_usage(
             words = wait_for_qa_frame(session, frames / "usage-quarter.png", first_day(90), "done")
             click_qa_word(helper, session, words, "Past")
             words = wait_for_qa_frame(
-                session, frames / "usage-hours.png", "total", "1.84m", "done", absent=first_day(90),
+                session, frames / "usage-hours.png", "1.84m", "done", absent=first_day(90), region=card,
             )
             click_qa_word(helper, session, words, "30")
             words = wait_for_qa_frame(session, frames / "usage-month-local.png", first_day(30), "done")
@@ -239,7 +242,7 @@ def check_agent_usage(
             })
             wait_for_qa_frame(session, frames / "usage-restart.png", "30 days", region=caption)
             send_qa_input(helper, session, "type", "u")
-            wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", first_day(30), "done")
+            wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", first_day(30), "done", region=card)
             send_qa_input(helper, session, "type", "u")
             wait_for_qa_frame(
                 session, frames / "usage-key-closed.png", "8.72m", "30 days", region=caption,

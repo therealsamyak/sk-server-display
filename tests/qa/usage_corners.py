@@ -75,7 +75,7 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                     send_qa_input(helper, session, "type", "u")
                     frame = frames / f"{corners}-expanded.png"
                     words = wait_for_qa_frame(
-                        session, frame, "total", "usage", "done", "device fixture", weekday,
+                        session, frame, "cache write", "usage", "done", "device fixture", weekday,
                     )
                     positions = {
                         word["text"].lower(): (int(word["left"]), int(word["top"]))
@@ -90,10 +90,11 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                     if (positions["services"][0] >= WIDTH // 2) != right:
                         raise DashboardCheckFailed(f"Services in the wrong column in {corners}")
                     text, top, bottom = usage_text(frame, header_y=positions["usage"][1], right=right)
-                    labels = ("total", "codex", "claude", "other", "dec 13", "dec 19", "cache write", "output")
-                    # Text recognition can read a small B as 8.
-                    totals = ("99.99B", "45.55B 45.6%", "32.22B 32.2%", "22.22B 22.2%", "66.66B")
-                    if not all(re.search(re.escape(total).replace("B", "[b8]"), text) for total in totals):
+                    labels = ("codex", "claude", "other", "dec 13", "dec 19", "cache write", "output")
+                    # Text recognition can read a small B as 8 and skip the point in the large total.
+                    totals = ("45.55B 45.6%", "32.22B 32.2%", "22.22B 22.2%", "66.66B")
+                    patterns = [re.escape(total).replace("B", "[b8]") for total in totals]
+                    if not all(re.search(pattern, text) for pattern in (r"99[. ]{1,2}99[b8]", *patterns)):
                         raise DashboardCheckFailed(f"Usage totals clipped in {corners}: {text}")
                     if not all(label in text for label in labels) or text.index("dec 19") >= text.index("output"):
                         raise DashboardCheckFailed(f"Usage chart or token key clipped in {corners}")
