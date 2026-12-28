@@ -30,6 +30,22 @@ direct_metrics_http = true
 
 For a LAN-only display, start with the [LAN example](../config.lan.example.toml) and use addresses reachable from the display. The clock, local metrics, and local wallpapers work offline.
 
+## T3 Usage
+
+Use `[usage_t3]` to pool usage from T3 Code servers you already run. List each environment once and choose the IANA time zone you use in T3's Usage view. Omit `[usage_proxy]` when using T3. With neither table, the app reads local sessions.
+
+```toml
+[usage_t3]
+time_zone = "America/Los_Angeles"
+servers = ["http://127.0.0.1:3773", "https://t3.example.ts.net"]
+```
+
+Use each server's origin, with HTTPS or HTTP over loopback or Tailscale. The app reads all four ranges from each server and counts shared transcript sources once. A server that cannot be reached or returns an unsupported format makes the pooled reading unavailable.
+
+Pair once with each server using a T3 pairing code restricted to the `diagnostics:read` scope. Run `server-status-display --config <path> --pair-t3-usage 1` with the code on standard input. Use `--pair-t3-usage 2` for the second server. The number follows the order in `servers`. Supply the code through a private input channel. The app keeps a device-bound key and automatically renews its T3 session. Pair again if that session is revoked or its renewal window lapses. Portable profiles omit T3 Usage settings, and credentials stay in the display user's local data directory.
+
+Run `server-status-display --config <path> --check-t3-usage` to check the connection for all four ranges without displaying usage totals.
+
 ## `usage_proxy`
 
 Omit `[usage_proxy]` to read only local sessions. Add it to read only the proxy summary, once a minute. The app skips local sessions in proxy mode and shows an error if the proxy fails. Refresh the configuration to change sources.

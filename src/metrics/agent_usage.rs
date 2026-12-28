@@ -14,6 +14,10 @@ mod proxy;
 use proxy::UsageProxy;
 pub(crate) use proxy::UsageProxyConfig;
 
+mod t3;
+use t3::T3Usage;
+pub(crate) use t3::T3UsageConfig;
+
 mod records;
 #[cfg(test)]
 mod tests;
@@ -64,11 +68,12 @@ impl UsageRange {
 /// Hourly or daily totals, oldest first.
 pub(crate) type TokenBuckets = Vec<u64>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum UsageHistory {
     NoSessions,
     Local,
     Proxy,
+    T3(jiff::tz::TimeZone),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,13 +95,14 @@ pub(crate) struct UsageSummary {
 pub(crate) enum UsageReading {
     Local(UsageSummary),
     Proxy(Result<UsageSummary, &'static str>),
+    T3(Result<UsageSummary, &'static str>),
 }
 
 impl UsageReading {
     pub fn summary(&self) -> Result<&UsageSummary, &'static str> {
         match self {
             Self::Local(summary) => Ok(summary),
-            Self::Proxy(result) => result.as_ref().map_err(|error| *error),
+            Self::Proxy(result) | Self::T3(result) => result.as_ref().map_err(|error| *error),
         }
     }
 
@@ -115,24 +121,26 @@ pub(crate) struct UsageCollector {
 enum Source {
     Local(Arc<Mutex<UsageReader>>),
     Proxy(Arc<UsageProxy>),
+    T3(Arc<T3Usage>),
 }
 
 impl fmt::Debug for UsageCollector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UsageCollector")
-            .field("proxy", &matches!(self.source, Source::Proxy(_)))
             .finish_non_exhaustive()
     }
 }
 
 impl UsageCollector {
-    pub fn new(proxy: Option<UsageProxyConfig>) -> anyhow::Result<Self> {
+    pub fn new(proxy: Option<UsageProxyConfig>, t3: Option<T3UsageConfig>) -> anyhow::Result<Self> {
         Ok(Self {
             range: UsageRange::default(),
-            source: match proxy {
-                Some(config) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
-                None => Source::Local(Arc::default()),
+            source: match (proxy, t3) {
+                (Some(config), None) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
+                (None, Some(config)) => Source::T3(Arc::new(T3Usage::new(config)?)),
+                (None, None) => Source::Local(Arc::default()),
+                (Some(_), Some(_)) => anyhow::bail!("configure either usage_proxy or usage_t3"),
             },
         })
     }
@@ -146,8 +154,26 @@ impl UsageCollector {
                     .read(self.range),
             ),
             Source::Proxy(proxy) => UsageReading::Proxy(proxy.read(self.range)),
+            Source::T3(t3) => UsageReading::T3(t3.read(self.range)),
         }
     }
+}
+
+pub(crate) fn pair_t3_usage(
+    config: T3UsageConfig,
+    server: usize,
+    code: &str,
+) -> anyhow::Result<()> {
+    T3Usage::new(config)?.pair(server, code)
+}
+
+pub(crate) fn check_t3_usage(config: T3UsageConfig) -> anyhow::Result<()> {
+    let t3 = T3Usage::new(config)?;
+    for range in UsageRange::ALL {
+        t3.read(range).map_err(|error| anyhow::anyhow!(error))?;
+        println!("T3 Usage OK · {}", range.label());
+    }
+    Ok(())
 }
 
 #[derive(Default)]

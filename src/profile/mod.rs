@@ -74,6 +74,8 @@ fn copy_profile(
         }
     }
     build_status_feeds(&config).context("portable profile has invalid data sources")?;
+    // T3 sessions and the environments they authorize are local to the display.
+    config.usage_t3 = None;
     let mut state =
         StatusPlayback::load_status_playback(status_state_path(source.as_deref()).as_deref())?;
     let parent = destination

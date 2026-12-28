@@ -1,6 +1,9 @@
 //! Command-line startup and GPUI application composition.
 
-use std::path::PathBuf;
+use std::{
+    io::{self, Read as _},
+    path::PathBuf,
+};
 
 #[cfg(not(target_os = "linux"))]
 use crate::platform::reload::{await_reload_commit, reject_reload_profile, status_startup_args};
@@ -44,6 +47,14 @@ struct StatusDisplayArgs {
     /// Restore a portable directory to a new profile. Use --config to set its location.
     #[arg(long, value_name = "DIRECTORY")]
     import_profile: Option<PathBuf>,
+
+    /// Pair a configured T3 Usage server by its 1-based position. Read the code from stdin.
+    #[arg(long, value_name = "SERVER", conflicts_with_all = ["export_profile", "import_profile", "check_t3_usage"])]
+    pair_t3_usage: Option<usize>,
+
+    /// Verify all T3 usage ranges without opening the dashboard.
+    #[arg(long, conflicts_with_all = ["export_profile", "import_profile"])]
+    check_t3_usage: bool,
 }
 
 /// Global that keeps the status display controller alive for the whole run.
@@ -136,7 +147,29 @@ pub(super) fn run() {
     let (reloading, args) = (false, std::env::args_os());
     let args = StatusDisplayArgs::parse_from(args);
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        // The transport can log handshake credentials and private usage records at trace level.
+        .filter_module("tungstenite", log::LevelFilter::Off)
+        .filter_module("ureq", log::LevelFilter::Off)
+        .filter_module("ureq_proto", log::LevelFilter::Off)
         .try_init();
+
+    if let Some(server) = args.pair_t3_usage {
+        if let Err(error) = pair_t3_usage(args.config.as_deref(), server) {
+            log::error!("{error:#}");
+            std::process::exit(2);
+        }
+        return;
+    }
+
+    if args.check_t3_usage {
+        if let Err(error) = t3_usage_config(args.config.as_deref())
+            .and_then(crate::metrics::agent_usage::check_t3_usage)
+        {
+            log::error!("{error:#}");
+            std::process::exit(2);
+        }
+        return;
+    }
 
     if args.export_profile.is_some() || args.import_profile.is_some() {
         if let Err(error) = transfer_profile(&args) {
@@ -199,6 +232,32 @@ fn abort_status_profile(_reloading: bool, error: &anyhow::Error) -> ! {
         log::debug!("could not report a reload profile error: {report_error:#}");
     }
     std::process::exit(2);
+}
+
+fn t3_usage_config(
+    config: Option<&std::path::Path>,
+) -> anyhow::Result<crate::metrics::agent_usage::T3UsageConfig> {
+    let config = crate::metrics::load_status_config(config)?;
+    anyhow::ensure!(
+        config.usage_proxy.is_none(),
+        "Configure either usage_proxy or usage_t3."
+    );
+    config
+        .usage_t3
+        .ok_or_else(|| anyhow::anyhow!("Configure usage_t3 first."))
+}
+
+fn pair_t3_usage(config: Option<&std::path::Path>, server: usize) -> anyhow::Result<()> {
+    let usage = t3_usage_config(config)?;
+    let mut code = String::new();
+    io::stdin().lock().take(8193).read_to_string(&mut code)?;
+    anyhow::ensure!(
+        code.len() <= 8192 && !code.trim().is_empty(),
+        "Supply one pairing code on stdin."
+    );
+    crate::metrics::agent_usage::pair_t3_usage(usage, server, code.trim())?;
+    println!("T3 usage paired with automatic renewal.");
+    Ok(())
 }
 
 fn transfer_profile(args: &StatusDisplayArgs) -> anyhow::Result<()> {

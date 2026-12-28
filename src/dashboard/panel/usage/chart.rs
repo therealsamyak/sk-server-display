@@ -12,7 +12,7 @@ use super::tokens;
 use crate::dashboard::elements::{status_column, status_text};
 use crate::dashboard::panel::{FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::agent_usage::{TokenBuckets, UsageSummary};
+use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;
 /// Part of the plot height kept free above the highest gridline.
@@ -162,12 +162,18 @@ pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
 fn bucket_label(data: &UsageSummary, index: usize) -> String {
     if let Some(start) = data.hourly_start {
         let at = start + Duration::hours(index as i64);
-        // Proxy times keep the reporting offset. Local offsets can change within a day.
-        let at = if data.history != crate::metrics::agent_usage::UsageHistory::Proxy {
-            at.to_offset(time::UtcOffset::local_offset_at(at).unwrap_or(at.offset()))
-        } else {
-            at
+        let offset = match &data.history {
+            UsageHistory::Proxy => Some(at.offset()),
+            UsageHistory::T3(zone) => jiff::Timestamp::from_second(at.unix_timestamp())
+                .ok()
+                .and_then(|timestamp| {
+                    time::UtcOffset::from_whole_seconds(zone.to_offset(timestamp).seconds()).ok()
+                }),
+            UsageHistory::Local | UsageHistory::NoSessions => {
+                time::UtcOffset::local_offset_at(at).ok()
+            }
         };
+        let at = at.to_offset(offset.unwrap_or(at.offset()));
         return format!("{:02}:{:02}", at.hour(), at.minute());
     }
     let day = data.start + Duration::days(index as i64);

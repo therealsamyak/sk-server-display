@@ -30,7 +30,7 @@ The **Usage** card shows a token total and graph for the last seven days by defa
 
 In local mode, the app reads JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. Totals stay in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
 
-By default, Usage reads local sessions only. Configure a [usage proxy](docs/configuration.md#usage_proxy) to read only its totals. If the proxy is unavailable, the card shows the error without switching to local sessions.
+By default, Usage reads local sessions only. Configure [T3 Usage](docs/configuration.md#t3-usage) to pool your T3 Code environments, or a [usage proxy](docs/configuration.md#usage_proxy) to read its totals. If the proxy is unavailable, the card shows the error without switching to local sessions.
 
 For older Codex forks, the app compares the opening token records with the parent session to avoid counting copied history twice. If the parent is missing, the totals may include copied tokens. The app shows “Some local session records could not be verified.”
 

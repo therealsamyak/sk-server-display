@@ -115,7 +115,7 @@ impl UsageProxyConfig {
 }
 
 /// Tailscale encrypts traffic to its own address ranges, so HTTP is safe there.
-fn is_tailscale_address(ip: IpAddr) -> bool {
+pub(super) fn is_tailscale_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, ..]),
         IpAddr::V6(ip) => matches!(ip.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),

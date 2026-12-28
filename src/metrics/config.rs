@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use ureq::http::Uri;
 
 use crate::{
-    metrics::agent_usage::{UsageCollector, UsageProxyConfig},
+    metrics::agent_usage::{T3UsageConfig, UsageCollector, UsageProxyConfig},
     metrics::collector::StatusCollector,
     metrics::collectors::glances::GlancesCollector,
     metrics::collectors::kuma::KumaCollector,
@@ -46,6 +46,7 @@ pub struct StatusConfig {
     /// Connect directly to metrics URLs with no proxy or redirects.
     pub direct_metrics_http: bool,
     pub(crate) usage_proxy: Option<UsageProxyConfig>,
+    pub(crate) usage_t3: Option<T3UsageConfig>,
     /// Host cards, in column order. Empty: one card for this machine.
     #[serde(rename = "host")]
     pub hosts: Vec<HostConfig>,
@@ -62,6 +63,7 @@ impl StatusConfig {
             && self.scrutiny == other.scrutiny
             && self.tailscale == other.tailscale
             && self.usage_proxy == other.usage_proxy
+            && self.usage_t3 == other.usage_t3
             && self.direct_metrics_http == other.direct_metrics_http
     }
 }
@@ -277,7 +279,10 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
     }
     feeds.push(StatusFeedSpec::new(
         "Usage".into(),
-        StatusCollector::Usage(UsageCollector::new(config.usage_proxy.clone())?),
+        StatusCollector::Usage(UsageCollector::new(
+            config.usage_proxy.clone(),
+            config.usage_t3.clone(),
+        )?),
     ));
     if let Some(scrutiny) = &config.scrutiny {
         feeds.push(StatusFeedSpec::new(
