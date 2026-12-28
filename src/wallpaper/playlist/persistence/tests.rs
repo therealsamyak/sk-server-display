@@ -191,7 +191,7 @@ fn hand_written_state_file_needs_only_the_changed_keys() {
 fn documented_state_file_loads() {
     let guide = include_str!("../../../../docs/configuration.md");
     let (_, section) = guide.split_once("## State file").unwrap();
-    let (_, example) = section.split_once("```toml\n").unwrap();
+    let (_, example) = section.split_once("```toml").unwrap();
     let (example, _) = example.split_once("```").unwrap();
     let (directory, path) = temporary_playlist_state();
     std::fs::write(&path, example).unwrap();
