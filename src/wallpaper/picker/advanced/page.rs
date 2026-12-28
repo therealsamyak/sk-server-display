@@ -69,7 +69,7 @@ impl StatusPicker {
                     .max_w(px(520.))
                     .gap_2()
                     .child(settings_help(
-                        "Wake the display when people are detected nearby. When everyone leaves, the display sleeps after a delay.",
+                        "The screen turns on when people are detected nearby and off after everyone leaves. While the camera is on, Stay awake has no effect.",
                     ))
                     .child(settings_help(
                         "Detection runs on this device. The app discards camera frames after use.",

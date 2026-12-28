@@ -224,6 +224,20 @@ pub(super) fn run_presence_camera(
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
         }
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("STATUS_DISPLAY_CAMERA_FRAME") {
+            if send(PresenceSignal::CameraReady { name: choice.name }) {
+                run_presence_loop(
+                    &mut capture::FixtureFrame(path.into()),
+                    &detector,
+                    preview,
+                    &stop,
+                    PRESENCE_FRAME_INTERVAL,
+                    &mut send,
+                );
+            }
+            return Ok(());
+        }
         let (mut camera, name) = open_presence_camera(choice, &stop)?;
         if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
             return Err(WorkerExit::Stopped);

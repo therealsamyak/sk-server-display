@@ -166,7 +166,8 @@ impl DisplaySleep {
         !std::mem::take(&mut self.sleep_pending) || self.wake_owed
     }
 
-    /// Camera sleep stops. Ends a waiting sleep, and returns whether to wake the display.
+    /// Camera sleep stops or is canceled. Ends a waiting sleep, and returns
+    /// whether to wake the display.
     pub(super) fn stop_display_sleep(&mut self) -> bool {
         // A waiting sleep never ran, but an earlier sleep can still leave the
         // display dark after a failed wake.

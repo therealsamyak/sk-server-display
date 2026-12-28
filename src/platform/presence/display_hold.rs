@@ -98,12 +98,16 @@ impl StatusPresence {
         true
     }
 
-    /// Keeps the display on, shows why, and starts a new absence period.
+    /// Keeps the display on, shows why, and starts a new absence period. Ends a
+    /// waiting sleep, and wakes the display if an earlier sleep left it dark.
     pub(super) fn cancel_display_sleep(&mut self, reason: String, cx: &mut Context<Self>) {
         self.display_error = Some(reason);
         if let Some(tracker) = &mut self.tracker {
             tracker.cancel_sleep(Instant::now());
             self.set_power_hold(PresenceHold::Awake, cx);
+        }
+        if self.display_sleep.stop_display_sleep() {
+            self.send_display_power(true, cx);
         }
         cx.notify();
     }
