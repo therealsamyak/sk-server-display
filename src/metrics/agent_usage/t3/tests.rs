@@ -58,7 +58,7 @@ fn combines_distinct_hosts_and_deduplicates_a_shared_source() {
 }
 
 #[test]
-fn every_range_uses_one_reporting_zone_and_elapsed_hour_buckets() {
+fn every_range_uses_calendar_days_in_one_reporting_zone() {
     let name = "America/Los_Angeles";
     let zone = TimeZone::get(name).unwrap();
     let now = time::macros::datetime!(2026-11-02 05:01:00 UTC);
@@ -67,21 +67,41 @@ fn every_range_uses_one_reporting_zone_and_elapsed_hour_buckets() {
         assert_eq!(window.end, time::macros::date!(2026 - 11 - 01));
         assert_eq!(
             (window.end - window.start).whole_days() + 1,
-            range.count() as i64
+            range.days() as i64
         );
         assert!(window.input(name).get("sinceTime").is_none());
     }
     let window = Window::new(UsageRange::Hours, now, &zone);
     let input = window.input(name);
-    assert_eq!(input["sinceTime"], "2026-11-01T05:01:00Z");
+    // Daylight saving time ended two hours after this midnight.
+    assert_eq!(input["sinceDay"], "2026-11-01");
+    assert_eq!(input["untilDay"], "2026-11-01");
+    assert_eq!(input["sinceTime"], "2026-11-01T07:00:00Z");
     assert_eq!(input["untilTime"], "2026-11-02T05:01:00Z");
     let mut report = report(window, now, "first", "ok");
     let mut reading = bucket(window.end, "model-a", 12);
-    reading["hourStart"] = json!("2026-11-02T04:01:00.000Z");
+    reading["hourStart"] = json!("2026-11-02T05:00:00.000Z");
     report["buckets"] = json!([reading]);
     let result = pool(&window, &zone, name, &[success(report)]).unwrap();
-    assert_eq!(result.days.len(), 24);
-    assert_eq!(result.days[23], 18);
+    assert_eq!(result.days.len(), 23);
+    assert_eq!(result.days[22], 18);
+}
+
+#[test]
+fn the_hourly_window_stays_within_the_limits_of_t3() {
+    let zone = TimeZone::get("America/Los_Angeles").unwrap();
+    let midnight = time::macros::datetime!(2026-11-01 07:00:00 UTC);
+    for (elapsed, length, count) in [
+        (Duration::ZERO, Duration::SECOND, 1),
+        (Duration::hours(1), Duration::hours(1), 1),
+        (Duration::minutes(61), Duration::minutes(61), 2),
+        (Duration::minutes(24 * 60 + 30), Duration::DAY, 24),
+    ] {
+        let window = Window::new(UsageRange::Hours, midnight + elapsed, &zone);
+        let (since, until) = window.hours.unwrap();
+        assert_eq!(since, midnight);
+        assert_eq!((until - since, window.count), (length, count), "{elapsed}");
+    }
 }
 
 #[test]

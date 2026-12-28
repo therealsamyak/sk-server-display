@@ -29,7 +29,7 @@ Use **Refresh** (R), the display selector (D), **Windowed** or **Fullscreen** (F
 
 ## Coding agent usage
 
-The **AI Usage** card shows a token total and graph for the last seven days by default. Select the card or press **U** to choose **Past 24h**, **7 days**, **30 days** or **90 days**. The compact card uses the same range, even after you restart the app. The expanded card shows provider shares and token types. Point at or tap the graph to inspect an hour or day. The card stays hidden until this computer has usage or a proxy is configured.
+The **AI Usage** card shows a token total and graph for the last seven days by default. Select the card or press **U** to choose **Past 24h**, **7 days**, **30 days** or **90 days**. **Past 24h** shows today by hour, starting at midnight. The other ranges count full calendar days, including today. The compact card uses the same range, even after you restart the app. The expanded card shows provider shares and token types. Point at or tap the graph to inspect an hour or day. The card stays hidden until this computer has usage or a proxy is configured.
 
 In local mode, the app reads JSONL records every minute from `~/.codex/sessions` and `~/.claude/projects`. It respects `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. T3 Code can stay closed. Totals stay in memory. Counts include cached tokens and archived Codex rollouts in `~/.codex/archived_sessions`. They describe recorded activity on this device, not an account quota or bill.
 

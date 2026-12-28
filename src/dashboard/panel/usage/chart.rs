@@ -86,12 +86,16 @@ fn paint_series(
     width: Pixels,
     window: &mut Window,
 ) {
-    let last = series.days.len() - 1;
-    let heights: Vec<_> = series
+    let mut heights: Vec<_> = series
         .days
         .iter()
         .map(|&count| vertical_fraction(count as f64, top))
         .collect();
+    // The first hour of a day has one total. Draw it as a level line.
+    if let [only] = heights[..] {
+        heights.push(only);
+    }
+    let last = heights.len() - 1;
     let slopes = monotone_slopes(&heights);
     let at = |x: f32, y: f32| -> Point<Pixels> {
         point(
@@ -195,7 +199,7 @@ fn day_details(
     clock: ClockFormat,
 ) -> Div {
     let last = data.days.len() - 1;
-    let position = day as f32 / last as f32;
+    let position = day as f32 / last.max(1) as f32;
     let entry = |name: &'static str, count: u64| {
         div()
             .flex()
@@ -298,7 +302,7 @@ pub(super) fn daily_chart(
                 paint_series(bounds, series, top, line_width, window);
             }
             if let Some(day) = selected {
-                let x = bounds.left() + bounds.size.width * (day as f32 / last as f32);
+                let x = bounds.left() + bounds.size.width * (day as f32 / last.max(1) as f32);
                 window.paint_quad(fill(
                     Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height)),
                     theme.muted(),
@@ -336,7 +340,9 @@ pub(super) fn daily_chart(
                 select_usage_day(&left, None, cx);
             }
         });
-    let day = |index| axis_label(bucket_label(data, index, clock));
+    // A middle label needs a total near the middle of the plot.
+    let middle = (last > 0 && (last.is_multiple_of(2) || last > 10)).then_some(last / 2);
+    let labels = [Some(0), middle, (last > 0).then_some(last)];
     status_column()
         .flex_1()
         .min_h(s(MIN_CHART_HEIGHT))
@@ -356,9 +362,12 @@ pub(super) fn daily_chart(
                 .justify_between()
                 .flex_none()
                 .pl(s(AXIS_WIDTH + AXIS_GAP))
-                .child(day(0))
-                .child(day(last / 2))
-                .child(day(last)),
+                .children(
+                    labels
+                        .into_iter()
+                        .flatten()
+                        .map(|index| axis_label(bucket_label(data, index, clock))),
+                ),
         )
 }
 

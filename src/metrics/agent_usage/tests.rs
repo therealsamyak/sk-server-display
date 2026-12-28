@@ -673,16 +673,22 @@ fn fork_skips_parent_snapshot_covered_by_request_before_final_newline() {
 }
 
 #[test]
-fn changing_ranges_restores_pruned_records_and_counts_rolling_hours() {
+fn changing_ranges_restores_pruned_records_and_counts_calendar_days() {
     let today = date!(2026 - 01 - 07);
-    let now = OffsetDateTime::parse(&at(today, 0), &Rfc3339).unwrap();
+    let midnight = local_midnight(
+        today,
+        OffsetDateTime::parse(&at(today, 0), &Rfc3339).unwrap(),
+    );
+    let now = midnight + Duration::minutes(20 * 60 + 30);
     let temp = tempfile::tempdir().unwrap();
-    let records: Vec<_> = [0, 23, 25, 24 * 10, 24 * 60, 24 * 91]
+    // Two records today, one just before midnight, then older days.
+    let records: Vec<_> = [20 * 60, 0, -1, -24 * 60 * 9, -24 * 60 * 60, -24 * 60 * 91]
         .into_iter()
         .enumerate()
-        .map(|(i, hours)| {
+        .map(|(i, minutes)| {
             let mut row = codex(today, 0, i as u64 + 1);
-            row["timestamp"] = json!((now - Duration::hours(hours)).format(&Rfc3339).unwrap());
+            let time = midnight + Duration::minutes(minutes);
+            row["timestamp"] = json!(time.format(&Rfc3339).unwrap());
             row
         })
         .collect();
@@ -697,11 +703,14 @@ fn changing_ranges_restores_pruned_records_and_counts_rolling_hours() {
             now,
         )
     };
-    assert_eq!(range_total(&read(UsageRange::Week).days), 345);
+    let week = read(UsageRange::Week);
+    assert_eq!((week.days[5], week.days[6]), (115, 230));
+    assert_eq!(range_total(&week.days), 345);
     let hours = read(UsageRange::Hours);
-    assert_eq!(hours.days.len(), 24);
+    assert_eq!(hours.hourly_start, Some(midnight));
+    assert_eq!(hours.days.len(), 21);
     assert_eq!(
-        (hours.days[1], hours.days[23], range_total(&hours.days)),
+        (hours.days[0], hours.days[20], range_total(&hours.days)),
         (115, 115, 230)
     );
     assert_eq!(range_total(&read(UsageRange::Month).days), 460);

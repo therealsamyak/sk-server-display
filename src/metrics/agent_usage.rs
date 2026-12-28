@@ -55,14 +55,20 @@ impl UsageRange {
         }
     }
 
-    fn count(self) -> usize {
+    /// Calendar days in the range, including today.
+    fn days(self) -> usize {
         match self {
-            Self::Hours => 24,
+            Self::Hours => 1,
             Self::Week => 7,
             Self::Month => 30,
             Self::Quarter => 90,
         }
     }
+}
+
+/// Hours of a day so far, including the current one.
+fn hours_since(midnight: OffsetDateTime, now: OffsetDateTime) -> usize {
+    (now - midnight).whole_hours().max(0) as usize + 1
 }
 
 /// Hourly or daily totals, oldest first.
@@ -79,6 +85,7 @@ pub(crate) enum UsageHistory {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsageSummary {
     pub start: Date,
+    /// Midnight today, when the totals are hourly.
     pub hourly_start: Option<OffsetDateTime>,
     pub history: UsageHistory,
     /// All providers. A proxy can count more than `codex` and `claude` together.
@@ -223,13 +230,9 @@ impl UsageReader {
         range: UsageRange,
         now: OffsetDateTime,
     ) -> UsageSummary {
-        let hourly_start = (range == UsageRange::Hours).then(|| {
-            let start = now - Duration::DAY;
-            start.to_offset(UtcOffset::local_offset_at(start).unwrap_or(UtcOffset::UTC))
-        });
-        let start = hourly_start
-            .map(local_date)
-            .unwrap_or_else(|| today - Duration::days(range.count() as i64 - 1));
+        let hourly_start = (range == UsageRange::Hours).then(|| local_midnight(today, now));
+        let start = today - Duration::days(range.days() as i64 - 1);
+        let count = hourly_start.map_or(range.days(), |midnight| hours_since(midnight, now));
         // Previously pruned records must be read again when widening the range.
         if self.cached_start.is_some_and(|old| start < old) {
             self.files.clear();
@@ -241,9 +244,9 @@ impl UsageReader {
             history: UsageHistory::NoSessions,
             start,
             hourly_start,
-            days: vec![0; range.count()],
-            codex: vec![0; range.count()],
-            claude: vec![0; range.count()],
+            days: vec![0; count],
+            codex: vec![0; count],
+            claude: vec![0; count],
             tokens: Some(Tokens::default()),
             incomplete: false,
         };
@@ -423,10 +426,10 @@ impl UsageSummary {
     fn bucket(&self, event: &Event) -> Option<usize> {
         let index = if let Some(start) = self.hourly_start {
             let elapsed = event.timestamp - start;
-            if elapsed.is_negative() || elapsed > Duration::DAY {
+            if elapsed.is_negative() {
                 return None;
             }
-            elapsed.whole_hours().min(23)
+            elapsed.whole_hours()
         } else {
             (event.day - self.start).whole_days()
         };
@@ -462,6 +465,13 @@ fn transcript_root(variable: &str, home: Option<&Path>, default: &str) -> Option
 fn local_date(timestamp: OffsetDateTime) -> Date {
     let offset = UtcOffset::local_offset_at(timestamp).unwrap_or(UtcOffset::UTC);
     timestamp.to_offset(offset).date()
+}
+
+fn local_midnight(today: Date, now: OffsetDateTime) -> OffsetDateTime {
+    let offset = |at| UtcOffset::local_offset_at(at).unwrap_or(UtcOffset::UTC);
+    let midnight = today.midnight();
+    // The offset can change between midnight and now.
+    midnight.assume_offset(offset(midnight.assume_offset(offset(now))))
 }
 
 fn codex_header(path: &Path, scanned_size: u64) -> io::Result<Option<u64>> {

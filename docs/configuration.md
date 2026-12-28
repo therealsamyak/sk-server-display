@@ -117,7 +117,7 @@ The endpoint returns a JSON object of at most 16 KB:
 
 The app displays the totals returned by the proxy. It accepts the `incomplete` field without showing a warning. Only local session reads can trigger a verification warning.
 
-For daily ranges, return `start_date` in `YYYY-MM-DD` format and 7, 30 or 90 entries in `days`, oldest first and ending today in the proxy's reporting calendar. For the rolling 24 hours, return `start_time` as an RFC 3339 timestamp with an offset and optional fractional seconds, beginning 24 elapsed hours before the request. Return 24 hourly entries in `days`, oldest first. Each supplied provider array must match the length of `days`. A seven-day-only proxy still works for the default range. The card shows tokens outside `codex` and `claude` as **Other**. The optional `tokens` object splits the selected range by type. Its `input` leaves out cached tokens. Omit it if the full breakdown is unavailable.
+For daily ranges, return `start_date` in `YYYY-MM-DD` format and 7, 30 or 90 entries in `days`, oldest first and ending today in the proxy's reporting calendar. For `24h`, return today's usage. Set `start_time` to midnight today as an RFC 3339 timestamp with an offset, and return one entry in `days` for each hour since then, oldest first and ending with the current hour. Each supplied provider array must match the length of `days`. A seven-day-only proxy still works for the default range. The card shows tokens outside `codex` and `claude` as **Other**. The optional `tokens` object splits the selected range by type. Its `input` leaves out cached tokens. Omit it if the full breakdown is unavailable.
 
 ## Host cards
 

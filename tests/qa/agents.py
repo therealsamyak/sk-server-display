@@ -31,7 +31,7 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
             },
         },
         f"{endpoint}?range=24h": {
-            "start_time": (now - timedelta(hours=24)).isoformat(timespec="milliseconds"),
+            "start_time": now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="milliseconds"),
             "days": [1_000_000] * 24,
             "providers": {"codex": [200_000] * 24, "claude": [300_000] * 24},
             "incomplete": True,

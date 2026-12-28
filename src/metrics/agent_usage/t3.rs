@@ -16,7 +16,9 @@ use time::{Date, Duration, OffsetDateTime, UtcOffset, format_description::well_k
 use tungstenite::{Message, client::IntoClientRequest as _, protocol::WebSocketConfig};
 use url::{Host, Url};
 
-use super::{Tokens, UsageHistory, UsageRange, UsageSummary, proxy::is_tailscale_address};
+use super::{
+    Tokens, UsageHistory, UsageRange, UsageSummary, hours_since, proxy::is_tailscale_address,
+};
 
 mod auth;
 #[cfg(test)]
@@ -246,24 +248,32 @@ struct Window {
 impl Window {
     fn new(range: UsageRange, now: OffsetDateTime, zone: &TimeZone) -> Self {
         let now = now.replace_nanosecond(0).expect("valid UTC timestamp");
-        let day = |instant: OffsetDateTime| {
+        let offset = |instant: OffsetDateTime| {
             let stamp =
                 Timestamp::from_second(instant.unix_timestamp()).expect("current timestamp");
-            let offset = UtcOffset::from_whole_seconds(zone.to_offset(stamp).seconds())
-                .unwrap_or(UtcOffset::UTC);
-            instant.to_offset(offset).date()
+            UtcOffset::from_whole_seconds(zone.to_offset(stamp).seconds()).unwrap_or(UtcOffset::UTC)
         };
-        let end = day(now);
-        let hours = (range == UsageRange::Hours).then(|| (now - Duration::DAY, now));
-        let start = hours.map_or_else(
-            || end - Duration::days(range.count() as i64 - 1),
-            |(since, _)| day(since),
-        );
+        let end = now.to_offset(offset(now)).date();
+        let start = end - Duration::days(range.days() as i64 - 1);
+        let hours = (range == UsageRange::Hours).then(|| {
+            // The offset can change between midnight and now.
+            let midnight = end.midnight().assume_offset(offset(now));
+            let midnight = end
+                .midnight()
+                .assume_offset(offset(midnight))
+                .to_offset(UtcOffset::UTC);
+            // T3 accepts more than zero and at most 24 hours. The last hour of
+            // a day with 25 hours is not counted.
+            let until = now.clamp(midnight + Duration::SECOND, midnight + Duration::DAY);
+            (midnight, until)
+        });
         Self {
             start,
             end,
             hours,
-            count: range.count(),
+            count: hours.map_or(range.days(), |(midnight, until)| {
+                hours_since(midnight, until - Duration::SECOND)
+            }),
         }
     }
 

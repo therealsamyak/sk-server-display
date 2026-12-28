@@ -79,7 +79,12 @@ impl UsageProxy {
             .map_err(|_| "Could not read the usage summary.")?;
         let payload: ProxySummary = serde_json::from_slice(&bytes)
             .map_err(|_| "The proxy returned an invalid usage summary.")?;
-        if payload.days.len() != range.count() {
+        // A day has 25 hours when daylight saving time ends.
+        let counts = match range {
+            UsageRange::Hours => 1..=25,
+            _ => range.days()..=range.days(),
+        };
+        if !counts.contains(&payload.days.len()) {
             return Err("This proxy does not provide the selected range.");
         }
         payload
@@ -148,8 +153,7 @@ struct ProviderDays {
 impl ProxySummary {
     fn into_summary(self, range: UsageRange) -> anyhow::Result<UsageSummary> {
         let payload = self;
-        let count = range.count();
-        ensure!(payload.days.len() == count);
+        let count = payload.days.len();
         let (start, hourly_start) = if range == UsageRange::Hours {
             let time = time::OffsetDateTime::parse(
                 payload
@@ -158,7 +162,11 @@ impl ProxySummary {
                     .context("missing start_time")?,
                 &time::format_description::well_known::Rfc3339,
             )?;
-            ensure!(time.checked_add(time::Duration::DAY).is_some());
+            ensure!(
+                time.time() == time::Time::MIDNIGHT,
+                "start_time must be midnight"
+            );
+            ensure!(time.checked_add(time::Duration::hours(25)).is_some());
             (time.date(), Some(time))
         } else {
             let date = Date::parse(
@@ -213,6 +221,20 @@ mod tests {
         assert_eq!(report.days, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(report.codex, [0; 7]);
         assert!(report.tokens.is_none());
+    }
+
+    #[test]
+    fn hourly_proxy_summary_starts_at_midnight() {
+        let read = |start: &str| {
+            let wire = format!(r#"{{"start_time":"{start}","days":[1,2,3]}}"#);
+            serde_json::from_str::<ProxySummary>(&wire)
+                .unwrap()
+                .into_summary(UsageRange::Hours)
+        };
+        let report = read("2026-12-19T00:00:00-08:00").unwrap();
+        assert_eq!(report.start, time::macros::date!(2026 - 12 - 19));
+        assert_eq!(report.days, [1, 2, 3]);
+        assert!(read("2026-12-19T09:30:00-08:00").is_err());
     }
 
     #[test]
