@@ -76,7 +76,9 @@ def read_qa_frame(
     finally:
         if region:
             source.unlink(missing_ok=True)
-    found = [word for word in csv.DictReader(words.splitlines(), delimiter="\t") if word["text"]]
+    # A recognized quote mark is plain text. By default, it would hide the rows after it.
+    rows = csv.DictReader(words.splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE)
+    found = [word for word in rows if word["text"]]
     if region:
         for word in found:
             for key, offset in (("left", region[0]), ("top", region[1])):
