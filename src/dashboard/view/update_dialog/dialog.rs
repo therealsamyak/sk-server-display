@@ -16,7 +16,11 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = StatusTheme(PLAIN_STATUS_STYLE.palette);
-        let controls = StatusControls { s: &px, theme };
+        let controls = StatusControls {
+            s: &px,
+            theme,
+            button_width: None,
+        };
         let (title, detail, close_label) = match dialog {
             StatusUpdateDialog::Available(update) => (
                 format!("Version {} is available", update.version),

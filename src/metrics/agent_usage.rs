@@ -14,6 +14,10 @@ mod proxy;
 use proxy::UsageProxy;
 pub(crate) use proxy::UsageProxyConfig;
 
+mod t3;
+use t3::T3Usage;
+pub(crate) use t3::T3UsageConfig;
+
 mod records;
 #[cfg(test)]
 mod tests;
@@ -26,129 +30,223 @@ type History<'a> = Cow<'a, [(OffsetDateTime, u64)]>;
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const GUARD_BYTES: usize = 256;
 
-/// Token totals for seven days, oldest first and ending today.
-pub(crate) type DailyTokens = [u64; 7];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum UsageRange {
+    #[serde(rename = "24h")]
+    Hours,
+    #[default]
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    #[serde(rename = "90d")]
+    Quarter,
+}
+
+impl UsageRange {
+    pub const ALL: [Self; 4] = [Self::Hours, Self::Week, Self::Month, Self::Quarter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hours => "Past 24h",
+            Self::Week => "7 days",
+            Self::Month => "30 days",
+            Self::Quarter => "90 days",
+        }
+    }
+
+    /// Calendar days in the range, including today.
+    fn days(self) -> usize {
+        match self {
+            Self::Hours => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Quarter => 90,
+        }
+    }
+}
+
+/// Hours of a day so far, including the current one.
+fn hours_since(midnight: OffsetDateTime, now: OffsetDateTime) -> usize {
+    (now - midnight).whole_hours().max(0) as usize + 1
+}
+
+/// Hourly or daily totals, oldest first.
+pub(crate) type TokenBuckets = Vec<u64>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum UsageHistory {
+    NoSessions,
+    Local,
+    Proxy,
+    T3(jiff::tz::TimeZone),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsageSummary {
     pub start: Date,
+    /// Midnight today, when the totals are hourly.
+    pub hourly_start: Option<OffsetDateTime>,
+    pub history: UsageHistory,
     /// All providers. A proxy can count more than `codex` and `claude` together.
-    pub days: DailyTokens,
-    pub codex: DailyTokens,
-    pub claude: DailyTokens,
-    /// The week by token type, when the source reports it.
+    pub days: TokenBuckets,
+    pub codex: TokenBuckets,
+    pub claude: TokenBuckets,
+    /// The selected range by token type, when the source reports it.
     pub tokens: Option<Tokens>,
     pub incomplete: bool,
 }
 
-/// Where a usage total comes from. The same request can appear in both, so the
-/// two are never added together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UsageSource {
-    Local,
-    Proxy,
-}
-
-/// One poll of the local sessions and of the usage proxy, if configured.
+/// Only the configured source is polled. A failed proxy stays visible.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct UsageReading {
-    pub local: UsageSummary,
-    pub proxy: Option<Result<UsageSummary, &'static str>>,
+pub(crate) enum UsageReading {
+    Local(UsageSummary),
+    Proxy(Result<UsageSummary, &'static str>),
+    T3(Result<UsageSummary, &'static str>),
 }
 
 impl UsageReading {
-    /// The source to show: the user's choice, or the proxy while it answers.
-    pub fn shown_source(&self, chosen: Option<UsageSource>) -> UsageSource {
-        match (chosen, &self.proxy) {
-            (_, None) | (None, Some(Err(_))) => UsageSource::Local,
-            (Some(source), Some(_)) => source,
-            (None, Some(Ok(_))) => UsageSource::Proxy,
+    pub fn summary(&self) -> Result<&UsageSummary, &'static str> {
+        match self {
+            Self::Local(summary) => Ok(summary),
+            Self::Proxy(result) | Self::T3(result) => result.as_ref().map_err(|error| *error),
         }
     }
 
-    pub fn summary(&self, source: UsageSource) -> Result<&UsageSummary, &'static str> {
-        match (source, &self.proxy) {
-            (UsageSource::Proxy, Some(proxy)) => proxy.as_ref().map_err(|error| *error),
-            _ => Ok(&self.local),
-        }
-    }
-
-    /// Whether the collapsed card has anything to show.
     pub fn is_empty(&self) -> bool {
-        self.proxy.is_none() && week_total(&self.local.days) == 0 && !self.local.incomplete
+        matches!(self, Self::Local(data) if data.history == UsageHistory::NoSessions && !data.incomplete)
     }
 }
 
-/// Usage collector. Its clones share one reader, so each poll reads only the
-/// new part of the session logs.
 #[derive(Clone)]
 pub(crate) struct UsageCollector {
-    reader: Arc<Mutex<UsageReader>>,
-    proxy: Option<Arc<UsageProxy>>,
+    source: Source,
+    pub range: UsageRange,
+}
+
+#[derive(Clone)]
+enum Source {
+    Local(Arc<Mutex<UsageReader>>),
+    Proxy(Arc<UsageProxy>),
+    T3(Arc<T3Usage>),
 }
 
 impl fmt::Debug for UsageCollector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UsageCollector")
-            .field("proxy", &self.proxy.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl UsageCollector {
-    pub fn new(proxy: Option<UsageProxyConfig>) -> Self {
-        Self {
-            reader: Arc::default(),
-            proxy: proxy.map(|config| Arc::new(UsageProxy::new(config))),
-        }
+    pub fn new(proxy: Option<UsageProxyConfig>, t3: Option<T3UsageConfig>) -> anyhow::Result<Self> {
+        Ok(Self {
+            range: UsageRange::default(),
+            source: match (proxy, t3) {
+                (Some(config), None) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
+                (None, Some(config)) => Source::T3(Arc::new(T3Usage::new(config)?)),
+                (None, None) => Source::Local(Arc::default()),
+                (Some(_), Some(_)) => anyhow::bail!("configure either usage_proxy or usage_t3"),
+            },
+        })
     }
 
     pub fn read_usage(&self) -> UsageReading {
-        UsageReading {
-            local: self
-                .reader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .read(),
-            proxy: self.proxy.as_ref().map(|proxy| proxy.read()),
+        match &self.source {
+            Source::Local(reader) => UsageReading::Local(
+                reader
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .read(self.range),
+            ),
+            Source::Proxy(proxy) => UsageReading::Proxy(proxy.read(self.range)),
+            Source::T3(t3) => UsageReading::T3(t3.read(self.range)),
         }
     }
 }
 
+pub(crate) fn pair_t3_usage(
+    config: T3UsageConfig,
+    server: usize,
+    code: &str,
+) -> anyhow::Result<()> {
+    T3Usage::new(config)?.pair(server, code)
+}
+
+pub(crate) fn check_t3_usage(config: T3UsageConfig) -> anyhow::Result<()> {
+    let t3 = T3Usage::new(config)?;
+    for range in UsageRange::ALL {
+        t3.read(range).map_err(|error| anyhow::anyhow!(error))?;
+        println!("T3 Usage OK · {}", range.label());
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct UsageReader {
+    cached_start: Option<Date>,
     headers: HashMap<PathBuf, CachedHeader>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
 
 impl UsageReader {
-    fn read(&mut self) -> UsageSummary {
+    fn read(&mut self, range: UsageRange) -> UsageSummary {
         let home = dirs::home_dir();
         let codex = transcript_root("CODEX_HOME", home.as_deref(), ".codex");
         let claude = transcript_root("CLAUDE_CONFIG_DIR", home.as_deref(), ".claude")
             .map(|home| home.join("projects"));
-        self.read_roots(
+        let now = OffsetDateTime::now_utc();
+        self.read_range(
             codex.as_deref(),
             claude.as_deref(),
-            local_date(OffsetDateTime::now_utc()),
+            local_date(now),
+            range,
+            now,
         )
     }
 
+    #[cfg(test)]
     fn read_roots(
         &mut self,
         codex: Option<&Path>,
         claude: Option<&Path>,
         today: Date,
     ) -> UsageSummary {
-        let start = today - Duration::days(6);
+        self.read_range(
+            codex,
+            claude,
+            today,
+            UsageRange::Week,
+            OffsetDateTime::now_utc(),
+        )
+    }
+
+    fn read_range(
+        &mut self,
+        codex: Option<&Path>,
+        claude: Option<&Path>,
+        today: Date,
+        range: UsageRange,
+        now: OffsetDateTime,
+    ) -> UsageSummary {
+        let hourly_start = (range == UsageRange::Hours).then(|| local_midnight(today, now));
+        let start = today - Duration::days(range.days() as i64 - 1);
+        let count = hourly_start.map_or(range.days(), |midnight| hours_since(midnight, now));
+        // Previously pruned records must be read again when widening the range.
+        if self.cached_start.is_some_and(|old| start < old) {
+            self.files.clear();
+        }
+        self.cached_start = Some(start);
         // Allow for the full range of timezone offsets when using filesystem timestamps.
         let modified_since = SystemTime::from((start - Duration::DAY).midnight().assume_utc());
         let mut summary = UsageSummary {
+            history: UsageHistory::NoSessions,
             start,
-            days: [0; 7],
-            codex: [0; 7],
-            claude: [0; 7],
+            hourly_start,
+            days: vec![0; count],
+            codex: vec![0; count],
+            claude: vec![0; count],
             tokens: Some(Tokens::default()),
             incomplete: false,
         };
@@ -167,6 +265,9 @@ impl UsageReader {
                 continue;
             };
             summary.incomplete |= !visit_transcripts(root, &mut |path, metadata| {
+                if metadata.len() > 0 {
+                    summary.history = UsageHistory::Local;
+                }
                 let modified = metadata.modified().ok();
                 let size = metadata.len();
                 if let Some(time) = modified.filter(|time| *time < modified_since) {
@@ -292,7 +393,7 @@ impl UsageReader {
                     if let Key::CodexSnapshot(_, timestamp, index, _) = key
                         && parser.parent.is_some()
                     {
-                        if index < shared {
+                        if index < shared || summary.bucket(event).is_none() {
                             continue;
                         }
                         if parent.is_none() {
@@ -317,23 +418,37 @@ impl UsageReader {
     }
 }
 
-pub(crate) fn week_total(days: &DailyTokens) -> u64 {
+pub(crate) fn range_total(days: &[u64]) -> u64 {
     days.iter().copied().fold(0, u64::saturating_add)
 }
 
 impl UsageSummary {
+    fn bucket(&self, event: &Event) -> Option<usize> {
+        let index = if let Some(start) = self.hourly_start {
+            let elapsed = event.timestamp - start;
+            if elapsed.is_negative() {
+                return None;
+            }
+            elapsed.whole_hours()
+        } else {
+            (event.day - self.start).whole_days()
+        };
+        (0..self.days.len() as i64)
+            .contains(&index)
+            .then_some(index as usize)
+    }
+
     fn add(&mut self, provider: Provider, event: Event) {
-        let index = (event.day - self.start).whole_days();
-        if !(0..7).contains(&index) {
+        let Some(index) = self.bucket(&event) else {
             return;
-        }
+        };
         let provider_days = match provider {
             Provider::Codex => &mut self.codex,
             Provider::Claude => &mut self.claude,
         };
         let total = event.tokens.total();
         for days in [&mut self.days, provider_days] {
-            let day = &mut days[index as usize];
+            let day = &mut days[index];
             *day = day.saturating_add(total);
         }
         self.tokens.get_or_insert_default().add(event.tokens);
@@ -350,6 +465,13 @@ fn transcript_root(variable: &str, home: Option<&Path>, default: &str) -> Option
 fn local_date(timestamp: OffsetDateTime) -> Date {
     let offset = UtcOffset::local_offset_at(timestamp).unwrap_or(UtcOffset::UTC);
     timestamp.to_offset(offset).date()
+}
+
+fn local_midnight(today: Date, now: OffsetDateTime) -> OffsetDateTime {
+    let offset = |at| UtcOffset::local_offset_at(at).unwrap_or(UtcOffset::UTC);
+    let midnight = today.midnight();
+    // The offset can change between midnight and now.
+    midnight.assume_offset(offset(midnight.assume_offset(offset(now))))
 }
 
 fn codex_header(path: &Path, scanned_size: u64) -> io::Result<Option<u64>> {
@@ -431,6 +553,8 @@ struct Transcript {
     parser: Parser,
     events: Vec<Event>,
     tail: Option<Event>,
+    // A request can cover the tokens while its snapshot still identifies fork history.
+    tail_snapshot: Option<(OffsetDateTime, u64)>,
     /// A committed line could not be read.
     incomplete: bool,
     /// The finalized file ends in a cut-off record. A later complete copy clears it.
@@ -440,10 +564,8 @@ struct Transcript {
 impl Transcript {
     fn history(&self) -> History<'_> {
         let mut history = Cow::Borrowed(&self.parser.snapshots[..]);
-        if let Some(Key::CodexSnapshot(_, time, _, fingerprint)) =
-            self.tail.and_then(|event| event.key)
-        {
-            history.to_mut().push((time, fingerprint));
+        if let Some(snapshot) = self.tail_snapshot {
+            history.to_mut().push(snapshot);
         }
         history
     }
@@ -469,6 +591,7 @@ impl Transcript {
         let mut reader = BufReader::new(&mut file);
         let mut line = Vec::new();
         self.tail = None;
+        self.tail_snapshot = None;
         self.truncated_tail = false;
         loop {
             if self.discarding_oversized_line {
@@ -508,7 +631,12 @@ impl Transcript {
                 self.discarding_oversized_line = true;
             } else {
                 // Count a valid final JSON record; keep its state provisional until the newline arrives.
-                let tail = self.parser.clone().parse(provider, &line);
+                let mut provisional = self.parser.clone();
+                let tail = provisional.parse(provider, &line);
+                self.tail_snapshot = provisional
+                    .snapshots
+                    .get(self.parser.snapshots.len())
+                    .copied();
                 // A finalized archive gets no more writes, so a tail that is not
                 // complete JSON means truncation, even before any usage marker.
                 self.truncated_tail = finalized

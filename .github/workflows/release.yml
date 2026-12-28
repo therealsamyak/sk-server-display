@@ -105,7 +105,7 @@ jobs:
       matrix:
         include:
           - name: Linux x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             asset: server-status-display-linux-x86_64
           - name: Linux ARM64
@@ -258,7 +258,7 @@ jobs:
               exit 1
             fi
           fi
-          # GitHub never marks a prerelease Latest, so the in-app update check skips it.
+          # GitHub never marks a prerelease Latest, so the in-app update check skips it unless the user turned on release candidates.
           channel=()
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             channel=(--prerelease --latest=false)

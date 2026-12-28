@@ -21,7 +21,8 @@ use crate::platform::{AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice};
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
 
 impl StatusPicker {
-    /// Advanced page: Sleep, and the app icon switch where the platform supports it.
+    /// Advanced page: Sleep, Updates, and the app icon switch where the platform
+    /// supports it.
     pub(in super::super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
         let content = div()
             .id("advanced-page")
@@ -37,6 +38,7 @@ impl StatusPicker {
                     .max_w(px(SETTINGS_CARD_WIDTH))
                     .mx_auto()
                     .child(self.sleep_section(cx))
+                    .child(self.updates_section(cx))
                     .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
@@ -67,7 +69,7 @@ impl StatusPicker {
                     .max_w(px(520.))
                     .gap_2()
                     .child(settings_help(
-                        "Wake the display when people are detected nearby. When everyone leaves, the display sleeps after a delay.",
+                        "The screen turns on when people are detected nearby and off after everyone leaves. While the camera is on, Stay awake has no effect.",
                     ))
                     .child(settings_help(
                         "Detection runs on this device. The app discards camera frames after use.",
@@ -105,6 +107,26 @@ impl StatusPicker {
                     }))
                     .child(model_license_line())
             })
+    }
+
+    /// Release candidate switch.
+    fn updates_section(&self, cx: &mut Context<Self>) -> Div {
+        let label = "Get release candidates";
+        let enabled = self.release_candidates;
+        settings_card("Updates")
+            .child(settings_switch_row(
+                label,
+                settings_switch("release-candidates-switch", label, enabled).on_click(cx.listener(
+                    move |picker, _, _, cx| {
+                        picker.release_candidates = !enabled;
+                        cx.emit(StatusPickerEvent::SaveReleaseCandidates { enabled: !enabled });
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(settings_help(
+                "Offers new versions early, before their final release. They can have more problems.",
+            ))
     }
 
     /// Hide Dock icon on macOS, or hide taskbar button on Windows.

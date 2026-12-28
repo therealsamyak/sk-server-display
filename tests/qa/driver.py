@@ -23,7 +23,7 @@ GALLERY_REGION = (345, 106, 1230, 330)
 
 def build_qa_input(output: Path) -> None:
     flags = subprocess.check_output(
-        ["pkg-config", "--cflags", "--libs", "Qt6Core", "wayland-client"],
+        ["pkg-config", "--cflags", "--libs", "Qt6DBus", "libei-1.0", "wayland-client"],
         text=True,
     )
     subprocess.run(
@@ -76,7 +76,9 @@ def read_qa_frame(
     finally:
         if region:
             source.unlink(missing_ok=True)
-    found = [word for word in csv.DictReader(words.splitlines(), delimiter="\t") if word["text"]]
+    # A recognized quote mark is plain text. By default, it would hide the rows after it.
+    rows = csv.DictReader(words.splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE)
+    found = [word for word in rows if word["text"]]
     if region:
         for word in found:
             for key, offset in (("left", region[0]), ("top", region[1])):
@@ -120,14 +122,15 @@ def click_qa_word(
     send_qa_input(helper, session, "click", str(x), str(y))
 
 
-def click_camera_detection_switch(
-    helper: Path, session: NestedSession, words: list[dict[str, str]],
+def click_settings_switch(
+    helper: Path, session: NestedSession, words: list[dict[str, str]], label: str,
 ) -> None:
     # The switch has no text. It ends the 640-pixel row that starts with its label.
-    for index, word in enumerate(words[:-2]):
-        if [entry["text"] for entry in words[index:index + 3]] == ["Use", "camera", "detection"]:
+    wanted = label.split()
+    for index, word in enumerate(words):
+        if [entry["text"] for entry in words[index:index + len(wanted)]] == wanted:
             x = int(word["left"]) + 640 - 22
             y = int(word["top"]) + int(word["height"]) // 2
             send_qa_input(helper, session, "click", str(x), str(y))
             return
-    raise DashboardCheckFailed("The camera detection switch is missing")
+    raise DashboardCheckFailed(f"The switch {label!r} is missing")

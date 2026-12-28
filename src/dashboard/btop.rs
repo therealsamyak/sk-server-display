@@ -16,7 +16,7 @@ use self::{palette::BtopPalette, panels::host_panels};
 use crate::{
     dashboard::{
         elements::{centered_row, outlined_panel_button, panel_button, status_column, status_text},
-        format::format_status_uptime,
+        format::{DisplayFormats, format_status_uptime},
         redraw::StatusRedrawTimer,
         theme::{Scale, StatusLayout},
     },
@@ -72,11 +72,13 @@ impl BtopWindowView {
             }
         });
         let viewport = window.viewport_size();
-        let size = size(
-            (viewport.width * BTOP_START_FRACTION).max(BTOP_MIN_SIZE.width),
-            (viewport.height * BTOP_START_FRACTION).max(BTOP_MIN_SIZE.height),
-        )
-        .min(&viewport);
+        let size = fit_btop_size(
+            size(
+                viewport.width * BTOP_START_FRACTION,
+                viewport.height * BTOP_START_FRACTION,
+            ),
+            viewport,
+        );
         Self {
             board,
             index,
@@ -170,7 +172,13 @@ impl Render for BtopWindowView {
             })
             .unwrap_or_default();
         let body = if let Some(host) = host {
-            host_panels(s, palette, host, feed.host_history())
+            host_panels(
+                s,
+                palette,
+                host,
+                feed.host_history(),
+                cx.global::<DisplayFormats>().temperature,
+            )
         } else {
             let (message, error) = match (freshness, reading) {
                 (FeedFreshness::Offline, _) => ("No data", feed.last_poll_error()),
@@ -195,7 +203,7 @@ impl Render for BtopWindowView {
         };
         self.redraw.schedule_status_redraw(cx);
         let viewport = window.viewport_size();
-        self.size = self.size.min(&viewport);
+        self.size = fit_btop_size(self.size, viewport);
         self.origin.x = self.origin.x.min(viewport.width - self.size.width);
         self.origin.y = self.origin.y.min(viewport.height - self.size.height);
         status_column()
@@ -306,5 +314,23 @@ impl Render for BtopWindowView {
                             .border_color(theme.muted()),
                     ),
             )
+    }
+}
+
+fn fit_btop_size(current: Size<Pixels>, viewport: Size<Pixels>) -> Size<Pixels> {
+    current.max(&BTOP_MIN_SIZE).min(&viewport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn btop_recovers_its_minimum_size_when_the_dashboard_grows() {
+        let small = size(px(310.), px(210.));
+        let large = size(px(1200.), px(800.));
+        let constrained = fit_btop_size(BTOP_MIN_SIZE, small);
+        assert_eq!(constrained, small);
+        assert_eq!(fit_btop_size(constrained, large), BTOP_MIN_SIZE);
     }
 }

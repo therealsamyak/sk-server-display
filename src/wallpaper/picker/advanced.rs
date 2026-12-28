@@ -140,6 +140,12 @@ impl StatusPicker {
         self.app_icon_hidden = hidden;
         cx.notify();
     }
+
+    /// Shows the saved release candidate choice after a failed save.
+    pub fn show_release_candidates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.release_candidates = enabled;
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

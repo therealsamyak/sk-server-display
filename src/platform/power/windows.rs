@@ -33,6 +33,8 @@ use super::{
 };
 use crate::platform::display_windows::active_display_target_count;
 
+mod idle_display;
+
 /// Owns the Windows idle requests and renews them after a manual suspend.
 pub(super) struct DisplayPowerMonitor {
     _sleep: Subscription,
@@ -183,7 +185,7 @@ impl Drop for IdlePowerRequests {
 #[expect(unsafe_code, reason = "GPUI has no Windows monitor power command")]
 pub(crate) async fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<()> {
     if on {
-        return send_wake_input();
+        return wake_display();
     }
     const MONITOR_OFF: isize = 2;
     // GPUI counts HMONITOR handles, and one handle can cover several cloned
@@ -191,6 +193,9 @@ pub(crate) async fn set_display_power(on: bool, window: DisplayPowerWindow) -> R
     let count = active_display_target_count()
         .ok_or_else(|| DisplaySleepRefused(anyhow!("could not count the active displays")))?;
     ensure_one_active_display(count).map_err(DisplaySleepRefused)?;
+    if modern_standby_present() {
+        return Ok(idle_display::turn_display_off_when_idle().map_err(DisplaySleepRefused)?);
+    }
     let hwnd = window.0.ok_or_else(|| {
         DisplaySleepRefused(anyhow!("no status window can send the monitor command"))
     })?;
@@ -207,7 +212,16 @@ pub(crate) async fn set_display_power(on: bool, window: DisplayPowerWindow) -> R
     Ok(())
 }
 
-/// Turns the monitors back on with a zero mouse move.
+/// Turns the monitors back on, also while the session is locked.
+///
+/// Only input wakes a dark display. A display power request keeps it on, but
+/// does not wake it.
+fn wake_display() -> Result<()> {
+    send_wake_input()?;
+    idle_display::ensure_display_turns_on()
+}
+
+/// Sends a zero mouse move.
 ///
 /// Windows 8 and later ignore the monitor-on command. A zero mouse move is
 /// user input, which turns the monitors back on without moving the pointer.

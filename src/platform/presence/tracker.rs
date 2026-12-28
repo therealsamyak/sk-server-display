@@ -24,7 +24,8 @@ pub(super) enum PresenceDisplayCommand {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PresenceTracker<T = Instant> {
     pub(super) timeout: Duration,
-    last_seen: T,
+    /// When a person was last seen, or when the display was last told to sleep.
+    absent_since: T,
     pub(super) asleep: bool,
 }
 
@@ -33,7 +34,7 @@ impl<T: PresenceTime> PresenceTracker<T> {
     pub(super) fn new(timeout: Duration, now: T) -> Self {
         Self {
             timeout,
-            last_seen: now,
+            absent_since: now,
             asleep: false,
         }
     }
@@ -41,11 +42,14 @@ impl<T: PresenceTime> PresenceTracker<T> {
     /// Records one checked frame.
     pub(super) fn observe_frame(&mut self, person: bool, now: T) -> Option<PresenceDisplayCommand> {
         if person {
-            self.last_seen = now;
+            self.absent_since = now;
             return std::mem::take(&mut self.asleep).then_some(PresenceDisplayCommand::Wake);
         }
-        if !self.asleep && self.time_until_sleep(now).is_zero() {
+        // Repeat the sleep while no one is in view, because input or the system
+        // can turn the display on again.
+        if self.time_until_sleep(now).is_zero() {
             self.asleep = true;
+            self.absent_since = now;
             return Some(PresenceDisplayCommand::Sleep);
         }
         None
@@ -54,13 +58,13 @@ impl<T: PresenceTime> PresenceTracker<T> {
     /// Time left before the display sleeps with no person.
     pub(super) fn time_until_sleep(&self, now: T) -> Duration {
         self.timeout
-            .saturating_sub(now.saturating_duration_since(self.last_seen))
+            .saturating_sub(now.saturating_duration_since(self.absent_since))
     }
 
     /// Keeps the display on and starts a new absence period.
     pub(super) fn cancel_sleep(&mut self, now: T) {
         self.asleep = false;
-        self.last_seen = now;
+        self.absent_since = now;
     }
 }
 
@@ -104,8 +108,17 @@ mod tests {
             tracker.observe_frame(false, start + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
-        assert_eq!(tracker.observe_frame(false, start + TIMEOUT * 2), None);
         assert!(tracker.asleep);
+        // The sleep repeats after each timeout.
+        let next = start + TIMEOUT * 2;
+        assert_eq!(
+            tracker.observe_frame(false, next - Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            tracker.observe_frame(false, next),
+            Some(PresenceDisplayCommand::Sleep)
+        );
     }
 
     #[test]
@@ -119,12 +132,12 @@ mod tests {
             tracker.observe_frame(false, seen + TIMEOUT),
             Some(PresenceDisplayCommand::Sleep)
         );
-        assert_eq!(tracker.observe_frame(false, seen + TIMEOUT * 2), None);
+        let returned = seen + TIMEOUT + Duration::from_secs(5);
         assert_eq!(
-            tracker.observe_frame(true, seen + TIMEOUT * 3),
+            tracker.observe_frame(true, returned),
             Some(PresenceDisplayCommand::Wake)
         );
-        assert_eq!(tracker.observe_frame(true, seen + TIMEOUT * 3), None);
+        assert_eq!(tracker.observe_frame(true, returned), None);
     }
 
     #[test]

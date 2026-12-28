@@ -1,3 +1,4 @@
+use super::FeedView;
 use super::frame::value_color;
 use super::layout::{
     CORE_GRID_ROW_GAP, HOST_CPU_HISTORY_HEIGHT, HOST_DETAIL_GAP, HOST_LABEL_SIZE, HOST_METRIC_SIZE,
@@ -5,12 +6,12 @@ use super::layout::{
 };
 use crate::dashboard::elements::{centered_row, end_cell, status_column, status_meter};
 use crate::dashboard::format::{
-    format_status_uptime, format_status_usage, status_percent_text, status_rate_text,
-    usage_fraction,
+    format_status_uptime, format_status_usage, format_temperature, status_percent_text,
+    status_rate_text, usage_fraction,
 };
 use crate::dashboard::graph::{cpu_graph, network_graph};
 use crate::dashboard::theme::{Scale, StatusTheme, threshold_color};
-use crate::metrics::{HostHistory, HostMetrics};
+use crate::metrics::HostMetrics;
 use crate::platform::BatteryReading;
 use gpui::{Div, IntoElement, ScrollHandle, div, prelude::*};
 
@@ -108,12 +109,13 @@ fn battery_details(s: Scale, theme: StatusTheme, reading: Option<&BatteryReading
 pub(super) fn host_body(
     theme: StatusTheme,
     s: Scale,
+    view: &FeedView,
     host: &HostMetrics,
-    history: &HostHistory,
-    dim: bool,
     battery: Option<Option<&BatteryReading>>,
     scroll: &ScrollHandle,
 ) -> impl IntoElement {
+    let dim = view.dim();
+    let history = view.feed.host_history();
     let temperature_color = match host.temperature_celsius {
         _ if dim => theme.muted(),
         Some(t) if t >= 85.0 => theme.bad(),
@@ -153,7 +155,7 @@ pub(super) fn host_body(
         .children(host.temperature_celsius.map(|t| {
             div()
                 .text_color(temperature_color)
-                .child(format!("{t:.0}°C"))
+                .child(format_temperature(t, view.formats.temperature))
         }))
         .children(host.load_1m.map(|load| {
             div()

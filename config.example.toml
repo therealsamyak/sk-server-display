@@ -1,5 +1,13 @@
-# Optional preset image folder, relative to this file. See WALLPAPERS.md.
+# Every setting is optional. Remove the leading "# " to turn one on, then press R in the app.
+# See docs/configuration.md for details.
+
+# Folder for the built-in wallpaper presets, relative to this file. See WALLPAPERS.md.
+# To use your own images, select Settings > Wallpapers > Import image in the app.
 # preset_wallpapers = "wallpapers"
+
+# Time of day as "24h" or "12h", and temperatures in "celsius" or "fahrenheit".
+# clock_format = "24h"
+# temperature_unit = "celsius"
 
 # An empty configuration also shows local metrics. Rename this card as needed.
 [[host]]
@@ -25,9 +33,32 @@ source = "local"
 # show_devices = true
 # command = "tailscale"
 
+# Services card. Use a status page that opens without signing in.
 # [uptime_kuma]
 # url = "https://status.example.com"
 # status_page = "home"
 
+# Disks card.
 # [scrutiny]
 # url = "https://disks.example.com"
+# glances_url = "http://glances.example.com:61208" # Optional used space.
+
+# Join the disks of a RAID array to their shared space. Add one block per array.
+# [[scrutiny.raid]]
+# level = 1
+# devices = ["sda", "sdb"]
+
+# AI Usage card. It reads the Codex and Claude Code sessions on this computer by default.
+# To read another source, turn on one of the two tables below.
+
+# Pool usage from the T3 Code servers you run. Pair once with each server.
+# [usage_t3]
+# time_zone = "America/New_York"
+# servers = ["http://127.0.0.1:3773", "https://t3.example.com"]
+# allow_http = false # Set to true for HTTP on a LAN without Tailscale.
+
+# Read totals from your own HTTP endpoint.
+# [usage_proxy]
+# url = "https://usage.example.com/v1/usage"
+# token_env = "STATUS_DISPLAY_USAGE_TOKEN" # Name of the variable, not the token.
+# allow_http = false

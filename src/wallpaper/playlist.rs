@@ -86,7 +86,7 @@ impl StatusPlaylist {
 
 /// Favorites and the user-created slideshows.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct PlaylistSettings {
     pub favorites: StatusPlaylist,
     pub slideshows: Vec<StatusPlaylist>,
@@ -150,24 +150,32 @@ pub enum StatusPlaybackMode {
 }
 
 /// Settings saved beside the hand-written server configuration.
+///
+/// Absent keys use the default, so older and hand-written files load.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct StatusPlayback {
-    /// Hide the Dock icon on macOS or the taskbar button on Windows. Off when absent.
-    #[serde(default)]
+    /// The user's Stay awake choice, even if the system refuses the request.
+    pub keep_awake: bool,
+    /// Hide the Dock icon on macOS or the taskbar button on Windows.
     pub hide_app_icon: bool,
+    /// Offer release candidates in the update check.
+    pub release_candidates: bool,
+    pub usage_range: crate::metrics::agent_usage::UsageRange,
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
     pub playback: StatusPlaybackMode,
-    /// Camera sleep from the Settings menu. Off when absent.
-    #[serde(default)]
+    /// Camera sleep from the Settings menu.
     pub presence: PresenceSettings,
 }
 
 impl Default for StatusPlayback {
     fn default() -> Self {
         Self {
+            keep_awake: false,
             hide_app_icon: false,
+            release_candidates: false,
+            usage_range: Default::default(),
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),
             imports: Vec::new(),

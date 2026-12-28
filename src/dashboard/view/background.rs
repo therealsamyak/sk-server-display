@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::{
-    StatusView,
+    StatusView, ToggleFullscreen,
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
@@ -447,6 +447,10 @@ impl StatusView {
                 cx.notify();
                 return;
             }
+            StatusPickerEvent::ToggleFullscreen => {
+                self.toggle_fullscreen(&ToggleFullscreen, window, cx);
+                return;
+            }
             StatusPickerEvent::Cancel => {
                 self.close_picker(window, cx);
                 return;
@@ -501,6 +505,24 @@ impl StatusView {
                     set_app_icon_hidden(hidden, window, cx);
                 } else {
                     picker.update(cx, |picker, cx| picker.show_app_icon_hidden(!hidden, cx));
+                }
+                result
+            }
+            StatusPickerEvent::SaveReleaseCandidates { enabled } => {
+                let enabled = *enabled;
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.release_candidates = enabled;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_ok() {
+                    self.settings.release_check.update(cx, |check, cx| {
+                        check.set_release_candidates(enabled, cx);
+                    });
+                } else {
+                    picker.update(cx, |picker, cx| {
+                        picker.show_release_candidates(!enabled, cx);
+                    });
                 }
                 result
             }

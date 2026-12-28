@@ -36,6 +36,11 @@ selection = "plain"
     assert_eq!(state.presence, PresenceSettings::default());
     assert!(!state.presence.enabled);
     assert!(!state.hide_app_icon);
+    assert!(!state.release_candidates);
+    assert!(!state.keep_awake);
+    use crate::metrics::agent_usage::UsageRange;
+    assert_eq!(state.usage_range, UsageRange::Week);
+    state.usage_range = UsageRange::Quarter;
 
     state.presence = PresenceSettings {
         enabled: true,
@@ -43,10 +48,15 @@ selection = "plain"
         camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
     };
     state.hide_app_icon = true;
+    state.release_candidates = true;
+    state.keep_awake = true;
     state.save_status_playback(&path).unwrap();
     let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
     assert_eq!(saved.presence, state.presence);
     assert!(saved.hide_app_icon);
+    assert!(saved.release_candidates);
+    assert!(saved.keep_awake);
+    assert_eq!(saved.usage_range, UsageRange::Quarter);
 
     state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
     assert!(state.save_status_playback(&path).is_err());
@@ -157,4 +167,41 @@ fn failed_import_yields_solid_background_and_preserves_saved_selection() {
     carousel.apply_saved_wallpaper(imported).unwrap();
     assert_eq!(carousel.current, imported);
     assert!(carousel.wallpaper_path(imported).is_some());
+}
+
+#[test]
+fn hand_written_state_file_needs_only_the_changed_keys() {
+    let (_directory, path) = temporary_playlist_state();
+    std::fs::write(&path, "").unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(state, StatusPlayback::default());
+
+    std::fs::write(&path, "keep_awake = true\n").unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(
+        state,
+        StatusPlayback {
+            keep_awake: true,
+            ..StatusPlayback::default()
+        }
+    );
+}
+
+#[test]
+fn documented_state_file_loads() {
+    let guide = include_str!("../../../../docs/configuration.md");
+    let (_, section) = guide.split_once("## State file").unwrap();
+    let (_, example) = section.split_once("```toml\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let (directory, path) = temporary_playlist_state();
+    std::fs::write(&path, example).unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(
+        state.imports[0].path,
+        directory.path().join("images/lake.jpg")
+    );
+    let playlist = state.playing_saved_playlist().unwrap();
+    assert_eq!(playlist.name, "Night");
+    assert_eq!(playlist.styles.len(), 2);
+    assert_eq!(playlist.styles[1], Preset(YolandaKokomi));
 }

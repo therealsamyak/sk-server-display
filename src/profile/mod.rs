@@ -67,8 +67,15 @@ fn copy_profile(
         .context("cannot resolve source profile")?;
     let mut config = load_status_config(source.as_deref())?;
     if portable_root.is_some() {
-        build_status_feeds(&config).context("portable profile has invalid data sources")?;
+        // Imported settings must not choose an executable or a credential on this machine.
+        config.tailscale.command = StatusConfig::default().tailscale.command;
+        if let Some(proxy) = &mut config.usage_proxy {
+            proxy.clear_credential();
+        }
     }
+    build_status_feeds(&config).context("portable profile has invalid data sources")?;
+    // T3 sessions and the environments they authorize are local to the display.
+    config.usage_t3 = None;
     let mut state =
         StatusPlayback::load_status_playback(status_state_path(source.as_deref()).as_deref())?;
     let parent = destination

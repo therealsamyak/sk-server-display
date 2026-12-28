@@ -16,12 +16,11 @@ pub const STATUS_MONO_FONT_FAMILY: &str = "IBM Plex Mono";
 
 /// Registers the bundled status display fonts with the GPUI text system.
 pub fn load_status_fonts(cx: &App) {
-    let fonts: [&[u8]; 7] = [
-        include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Light.ttf"),
+    let fonts: [&[u8]; 6] = [
         include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),
         include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"),
-        include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Light.ttf"),
         include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-Regular.ttf"),
+        include_bytes!("../assets/fonts/ibm-plex-serif/IBMPlexSerif-SemiBold.ttf"),
         include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf"),
         include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.ttf"),
     ];

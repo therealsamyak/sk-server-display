@@ -8,6 +8,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def stop_process(process: subprocess.Popen, *, timeout: float = 5) -> None:
@@ -53,6 +54,7 @@ class NestedSession:
     bus_address: str
     dbus: subprocess.Popen
     kwin: subprocess.Popen
+    kwin_config: TemporaryDirectory
 
     def session_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -67,6 +69,14 @@ class NestedSession:
             self.stop_bus_helpers()
         finally:
             stop_process(self.dbus, timeout=10)
+            self.kwin_config.cleanup()
+
+    def set_display_scale(self, scale: float) -> None:
+        subprocess.run(
+            ["kscreen-doctor", f"output.1.scale.{scale:g}"],
+            env=self.session_env(), check=True, capture_output=True, timeout=10,
+        )
+        time.sleep(0.5)
 
     def stop_bus_helpers(self) -> None:
         if not self.bus_address:
@@ -91,6 +101,7 @@ class NestedSession:
 
 
 def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
+    """Starts KWin with one virtual display of `width` x `height` physical pixels."""
     runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
     if (runtime_dir / socket).exists():
         raise FileExistsError(runtime_dir / socket)
@@ -107,6 +118,9 @@ def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
         env = dict(os.environ)
         env.pop("DISPLAY", None)
         env["DBUS_SESSION_BUS_ADDRESS"] = bus_address
+        # KWin saves display settings. Keep them out of the tester's own desktop.
+        kwin_config = TemporaryDirectory(prefix="qa-kwin-config-", ignore_cleanup_errors=True)
+        env["XDG_CONFIG_HOME"] = kwin_config.name
         kwin = subprocess.Popen(
             ["kwin_wayland", "--virtual", "--no-lockscreen", "--socket", socket,
              "--width", str(width), "--height", str(height)],
@@ -117,7 +131,7 @@ def start_nested_session(socket: str, width: int, height: int) -> NestedSession:
     except BaseException:
         stop_process(dbus, timeout=10)
         raise
-    session = NestedSession(socket, bus_address, dbus, kwin)
+    session = NestedSession(socket, bus_address, dbus, kwin, kwin_config)
     try:
         for _ in range(100):
             if (runtime_dir / socket).exists():

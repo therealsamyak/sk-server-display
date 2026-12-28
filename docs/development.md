@@ -1,12 +1,14 @@
-# Desktop development
+# Development
 
-Cargo builds one GPUI application. The entry point in `src/main.rs` handles platform startup. `src/app.rs` parses arguments, loads the profile and starts GPUI.
+This is one Rust app that uses GPUI. On Linux, first install the [Zed build dependencies](https://zed.dev/docs/development/linux).
 
-- `src/dashboard/` owns the root view, cached feed panels and windows.
-- `src/metrics/` collects readings and schedules polls.
-- `src/platform/` integrates with displays, power management, cameras and app updates.
-- `src/profile/` imports and exports portable profiles.
-- `src/wallpaper/` loads artwork and manages presets, slideshows and the picker.
+| Path | Content |
+| --- | --- |
+| `src/dashboard/` | Views, cards and windows |
+| `src/metrics/` | Data sources, polling and configuration |
+| `src/platform/` | Displays, power, cameras and updates |
+| `src/profile/` | Profile import and export |
+| `src/wallpaper/` | Presets, slideshows and the picker |
 
 ## Checks
 
@@ -16,11 +18,20 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The [Kani proofs](../proofs/README.md) compile selected modules separately to avoid pulling GPUI into the verifier.
+The UI checks run in a virtual KWin display. They need Python 3.12, Qt 6, KWayland, libei, Wayland headers, pkg-config, a C++ compiler, Spectacle, `kscreen-doctor`, ImageMagick, Tesseract, and PyGObject for the system Python.
 
-## Benchmarks
+```sh
+cargo build --locked
+python3 tests/qa/dashboard.py --app target/debug/server-status-display
+python3 tests/qa/camera_sleep.py --app target/debug/server-status-display
+python3 tests/qa/screen_sizes.py --app target/debug/server-status-display --out /tmp/screen-sizes
+```
 
-The Rust benchmark in `bench/` times the entire application. The build command uses an isolated target directory, touches the dashboard view for the second build and writes build-results.json plus the release executable. It runs Cargo offline, so build once with network access to populate the dependency cache. Install `strip` for the binary size comparison.
+The release workflow also runs the [Kani proofs](../proofs/README.md).
+
+## Benchmark
+
+Build once with network access first. The runtime part needs KWin Wayland.
 
 ```sh
 out=$(mktemp -d)
@@ -29,15 +40,6 @@ cargo bench --locked --bench display -- run --config config.example.toml \
   --app current="$out/target/release/server-status-display" --out "$out"
 ```
 
-The runtime command needs Linux, a desktop session with KWin Wayland, D-Bus and access to `/proc`. Spectacle captures a screenshot when available. Repeat `--app label=path` to compare builds on the same machine. The report in `run-results.json` includes startup milestones and steady-state CPU, GPU and memory samples. GPU measurements depend on driver support for DRM counters.
+## Forks
 
-## Desktop UI checks
-
-The separate Python driver uses synthetic profiles, a virtual KWin display and a small C++ input helper. It needs Python 3.12+, Qt 6, KWayland, Wayland client headers, pkg-config, a C++ compiler, Spectacle, ImageMagick and Tesseract. Camera checks use fixtures available only in debug builds.
-
-```sh
-cargo build --locked
-python3 tests/qa/dashboard.py --app target/debug/server-status-display
-```
-
-Pass `--out` with a new directory to keep screenshots.
+To publish your own builds, change the release URLs in `src/platform/release.rs` and the bundle identifier in `assets/macos/Info.plist`.

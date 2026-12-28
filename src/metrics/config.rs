@@ -4,6 +4,7 @@
 //! Git, because it names private hosts. See `config.example.toml`.
 
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use ureq::http::Uri;
 
 use crate::{
-    metrics::agent_usage::{UsageCollector, UsageProxyConfig},
+    metrics::agent_usage::{T3UsageConfig, UsageCollector, UsageProxyConfig},
     metrics::collector::StatusCollector,
     metrics::collectors::glances::GlancesCollector,
     metrics::collectors::kuma::KumaCollector,
@@ -43,9 +44,12 @@ pub struct StatusConfig {
     /// relative path starts from the folder of the configuration file.
     /// If omitted, the preset gallery stays hidden.
     pub preset_wallpapers: Option<PathBuf>,
+    pub clock_format: ClockFormat,
+    pub temperature_unit: TemperatureUnit,
     /// Connect directly to metrics URLs with no proxy or redirects.
     pub direct_metrics_http: bool,
     pub(crate) usage_proxy: Option<UsageProxyConfig>,
+    pub(crate) usage_t3: Option<T3UsageConfig>,
     /// Host cards, in column order. Empty: one card for this machine.
     #[serde(rename = "host")]
     pub hosts: Vec<HostConfig>,
@@ -62,8 +66,28 @@ impl StatusConfig {
             && self.scrutiny == other.scrutiny
             && self.tailscale == other.tailscale
             && self.usage_proxy == other.usage_proxy
+            && self.usage_t3 == other.usage_t3
             && self.direct_metrics_http == other.direct_metrics_http
     }
+}
+
+/// How the app writes the time of day.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub enum ClockFormat {
+    #[default]
+    #[serde(rename = "24h")]
+    Hours24,
+    #[serde(rename = "12h")]
+    Hours12,
+}
+
+/// Unit of the temperatures on screen. Readings stay in Celsius.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TemperatureUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
 }
 
 /// One named host card with an explicit data source.
@@ -103,6 +127,29 @@ pub struct KumaConfig {
 pub struct ScrutinyConfig {
     /// Scrutiny URL, such as `http://server.example.ts.net:8080`.
     pub url: String,
+    /// Glances URL of the computer with the disks, for used space.
+    pub glances_url: Option<String>,
+    /// Drives to join to one shared size.
+    #[serde(default, alias = "raid1", skip_serializing_if = "Vec::is_empty")]
+    pub raid: Vec<RaidConfig>,
+}
+
+/// Drives in one RAID array.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RaidConfig {
+    /// RAID level: 0, 1, 4, 5, 6 or 10.
+    #[serde(default = "default_raid_level")]
+    pub level: u8,
+    /// Name in configuration errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Device names in Scrutiny, such as `sda`.
+    pub devices: Vec<String>,
+}
+
+fn default_raid_level() -> u8 {
+    1
 }
 
 /// Tailscale device list.
@@ -276,15 +323,34 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         ));
     }
     feeds.push(StatusFeedSpec::new(
-        "Usage".into(),
-        StatusCollector::Usage(UsageCollector::new(config.usage_proxy.clone())),
+        "AI Usage".into(),
+        StatusCollector::Usage(UsageCollector::new(
+            config.usage_proxy.clone(),
+            config.usage_t3.clone(),
+        )?),
     ));
     if let Some(scrutiny) = &config.scrutiny {
+        check_raid_arrays(&scrutiny.raid)?;
+        let glances = scrutiny
+            .glances_url
+            .as_deref()
+            .map(|url| {
+                anyhow::Ok(GlancesCollector {
+                    base_url: source_url(url).context("invalid Glances URL for Scrutiny")?,
+                    agent: agent(DISK_POLL_INTERVAL),
+                    show_btop: false,
+                    use_v5: Default::default(),
+                    presence: None,
+                })
+            })
+            .transpose()?;
         feeds.push(StatusFeedSpec::new(
             "Disks".into(),
             StatusCollector::Scrutiny(ScrutinyCollector {
                 base_url: source_url(&scrutiny.url).context("invalid Scrutiny URL")?,
                 agent: agent(DISK_POLL_INTERVAL),
+                glances,
+                raid: scrutiny.raid.clone(),
             }),
         ));
     }
@@ -295,6 +361,30 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         ));
     }
     Ok(feeds)
+}
+
+fn check_raid_arrays(arrays: &[RaidConfig]) -> anyhow::Result<()> {
+    let mut devices = HashSet::new();
+    for array in arrays {
+        let level = array.level;
+        let name = array.name.clone().unwrap_or(format!("RAID {level}"));
+        ensure!(
+            matches!(level, 0 | 1 | 4 | 5 | 6 | 10),
+            "{name}: RAID level {level} is not supported, use 0, 1, 4, 5, 6 or 10"
+        );
+        let least = if level == 6 { 3 } else { 2 };
+        ensure!(
+            array.devices.len() >= least,
+            "{name} needs at least {least} devices"
+        );
+        for device in &array.devices {
+            ensure!(
+                devices.insert(device),
+                "device {device} is listed more than once in the RAID arrays"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Builds the feed of one host card.

@@ -52,11 +52,10 @@ pub(crate) enum IdlePowerState {
 /// Display hold that camera presence detection asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PresenceHold {
-    /// Presence detection is off or not watching. Normal idle rules apply.
+    /// Presence detection is off or not watching. The stay awake choice applies.
     #[default]
     Off,
-    /// A person was seen recently. The computer stays awake. The display
-    /// follows normal idle rules, so the operating system can still lock.
+    /// A person was seen recently. The display and the computer stay awake.
     Awake,
     /// No person was seen. The display sleeps, and the computer stays awake.
     Asleep,
@@ -71,16 +70,12 @@ enum IdleRequest {
     SystemOnly,
 }
 
-/// Selects the idle request for the stay awake choice and the presence hold.
-///
-/// Camera detection blocks only idle system sleep, so detection continues.
-/// A display idle request also stops the automatic screen lock on KDE
-/// Plasma, GNOME, and macOS, so only stay awake asks for it.
+/// Selects the idle request. While the camera watches, only the person in view
+/// decides, and the stay awake choice has no effect.
 fn idle_request(keep_awake: bool, presence: PresenceHold) -> Option<IdleRequest> {
     match presence {
         PresenceHold::Asleep => Some(IdleRequest::SystemOnly),
-        PresenceHold::Awake if keep_awake => Some(IdleRequest::DisplayAndSystem),
-        PresenceHold::Awake => Some(IdleRequest::SystemOnly),
+        PresenceHold::Awake => Some(IdleRequest::DisplayAndSystem),
         PresenceHold::Off => keep_awake.then_some(IdleRequest::DisplayAndSystem),
     }
 }
@@ -153,7 +148,7 @@ impl StatusPower {
     }
 
     fn start_idle_inhibition(&mut self, request: IdleRequest, cx: &mut Context<Self>) {
-        let reason = if self.keep_awake {
+        let reason = if self.presence == PresenceHold::Off {
             IDLE_INHIBITION_REASON
         } else {
             PRESENCE_INHIBITION_REASON

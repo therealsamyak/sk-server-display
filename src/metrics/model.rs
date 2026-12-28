@@ -73,15 +73,15 @@ impl ServiceHealth {
     }
 }
 
-/// Disk health state, as Scrutiny reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Disk health state, as Scrutiny reports it. Ordered from best to worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiskState {
-    Unknown,
     Passed,
-    /// The drive's own SMART check failed.
-    FailedSmart,
+    Unknown,
     /// A SMART attribute crossed a Scrutiny failure threshold.
     FailedScrutiny,
+    /// The drive's own SMART check failed.
+    FailedSmart,
     /// Both checks failed.
     FailedBoth,
 }
@@ -90,9 +90,33 @@ pub enum DiskState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskHealth {
     pub device: String,
+    /// Used space of the file systems on the disk, if known.
+    pub used_bytes: Option<u64>,
+    /// Size of those file systems, or of the drive when `used_bytes` is `None`.
     pub capacity_bytes: Option<u64>,
     pub state: DiskState,
     pub temperature_celsius: Option<f32>,
+}
+
+/// Disk volume: one drive, or the drives of one RAID array with their shared space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskVolume {
+    /// `None` for one drive.
+    pub raid_level: Option<u8>,
+    pub drives: Vec<DiskHealth>,
+    pub used_bytes: Option<u64>,
+    pub capacity_bytes: Option<u64>,
+}
+
+impl From<DiskHealth> for DiskVolume {
+    fn from(drive: DiskHealth) -> Self {
+        Self {
+            raid_level: None,
+            used_bytes: drive.used_bytes,
+            capacity_bytes: drive.capacity_bytes,
+            drives: vec![drive],
+        }
+    }
 }
 
 /// Tailnet device: one machine in the Tailscale network.
@@ -111,7 +135,7 @@ pub struct TailnetDevice {
 pub enum FeedData {
     Host(HostMetrics),
     Services(Vec<ServiceHealth>),
-    Disks(Vec<DiskHealth>),
+    Disks(Vec<DiskVolume>),
     Tailnet(Vec<TailnetDevice>),
     /// One host card without metrics: its Tailscale presence.
     HostPresence(HostPresence),

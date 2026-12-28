@@ -171,7 +171,7 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].state(), ServiceState::Up);
     assert_eq!(disks.len(), 1);
-    assert_eq!(disks[0].device, "sda");
+    assert_eq!(disks[0].drives[0].device, "sda");
     assert_eq!(disks[0].capacity_bytes, None);
     for feed in [&remote, &tailnet] {
         assert!(feed.last_poll_error().is_some());
@@ -321,4 +321,42 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
         assert_eq!(host.processes[0].memory_bytes, 1024);
     }
     assert_eq!(probes.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn disks_show_used_space_and_stay_live_when_glances_fails() {
+    const SUMMARY: &str = concat!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        r#"{"data":{"summary":{"a":{"device":{"device_name":"sda","capacity":9000,"device_status":0}}}}}"#,
+    );
+    let scrutiny = HttpFixture::start(|_| Some(SUMMARY));
+    let online = Arc::new(AtomicBool::new(false));
+    let glances = HttpFixture::start({
+        let online = online.clone();
+        move |path| {
+            online.load(Ordering::Relaxed).then(|| match path {
+                "/api/5/cpu" => metrics_reply("/api/4/cpu"),
+                "/api/5/fs" => concat!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                    r#"{"data":[{"device_name":"/dev/sda1","mnt_point":"/","size":8192,"used":2048}]}"#,
+                ),
+                _ => metrics_reply("/missing"),
+            })
+        }
+    });
+    let mut config = fixture_config(&scrutiny, &scrutiny);
+    config.scrutiny.as_mut().unwrap().glances_url = Some(glances.url.clone());
+    let feed = lan_feeds(&config)
+        .into_iter()
+        .find(|feed| feed.title == "Disks")
+        .unwrap();
+    let read_sizes = || {
+        let FeedData::Disks(disks) = feed.collector.collect_status_reading().unwrap() else {
+            panic!("expected disks");
+        };
+        (disks[0].used_bytes, disks[0].capacity_bytes)
+    };
+    assert_eq!(read_sizes(), (None, Some(9000)));
+    online.store(true, Ordering::Relaxed);
+    assert_eq!(read_sizes(), (Some(2048), Some(8192)));
 }

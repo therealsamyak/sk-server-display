@@ -111,6 +111,10 @@ pub(crate) fn prepare_app_update(update: &ReleaseUpdate) -> anyhow::Result<Prepa
     }
 }
 
+/// Whether a systemd service runs the app and would stop the update worker on exit.
+/// XDG autostart units of the user manager do not count. The units that
+/// `systemd-xdg-autostart-generator` writes set `ExitType=cgroup` (systemd 250
+/// and later), so they stay active while the worker and the new app run.
 #[cfg(target_os = "linux")]
 fn runs_as_systemd_service(groups: &str) -> bool {
     groups.lines().any(|line| {
@@ -124,9 +128,17 @@ fn runs_as_systemd_service(groups: &str) -> bool {
         {
             return false;
         }
+        let user_manager = path
+            .split('/')
+            .any(|component| component.starts_with("user@") && component.ends_with(".service"));
         path.rsplit('/')
             .find(|component| component.ends_with(".service") || component.ends_with(".scope"))
-            .is_some_and(|unit| unit.ends_with(".service"))
+            .is_some_and(|unit| {
+                unit.ends_with(".service")
+                    && !(user_manager
+                        && unit.starts_with("app-")
+                        && unit.ends_with("@autostart.service"))
+            })
     })
 }
 

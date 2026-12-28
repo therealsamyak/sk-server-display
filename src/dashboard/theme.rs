@@ -37,8 +37,6 @@ impl StatusTheme {
         background,
         /// Layer over the whole wallpaper.
         scrim,
-        /// Layer behind each panel area of the side arrangement.
-        shade,
         panel,
         panel_border,
         track,

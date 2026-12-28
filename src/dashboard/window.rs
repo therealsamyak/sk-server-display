@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHand
 #[cfg(target_os = "linux")]
 use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
-    dashboard::{release_check::StatusReleaseCheck, view::StatusView},
+    dashboard::{format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusView},
     metrics::{StatusBoard, StatusConfig, StatusConfigFile},
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
     wallpaper::{StatusCarousel, find_style_wallpapers},
@@ -127,7 +127,13 @@ impl StatusDisplayApp {
             let presence = cx.new(|cx| StatusPresence::new(presence_settings, power.clone(), cx));
             StatusPowerControls { power, presence }
         });
+        // A reload keeps the running power controller. An unchanged choice
+        // keeps its active request.
+        let keep_awake = carousel.read(cx).state.keep_awake;
+        power.update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
+        let release_candidates = carousel.read(cx).state.release_candidates;
         cx.set_global(super::StatusExitPresence(presence.downgrade()));
+        cx.set_global(DisplayFormats::from(&config));
         let app = cx.new(|cx| {
             let display_subscription = Self::observe_display_changes(cx);
             #[cfg(target_os = "linux")]
@@ -135,7 +141,7 @@ impl StatusDisplayApp {
             Self {
                 board,
                 carousel,
-                release_check: cx.new(|_| StatusReleaseCheck::default()),
+                release_check: cx.new(|_| StatusReleaseCheck::new(release_candidates)),
                 config,
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,
@@ -190,16 +196,19 @@ impl StatusDisplayApp {
                                 .update(cx, |board, cx| board.refresh_all_feeds(cx));
                             None
                         } else {
-                            app.board = StatusBoard::start(feeds, cx);
+                            app.board = StatusBoard::start(feeds, app.carousel.clone(), cx);
                             Some(app.board.clone())
                         };
                         app.settings.config_file = config_file;
+                        cx.set_global(DisplayFormats::from(&config));
                         app.config = config;
                         let presets_changed = app.carousel.update(cx, |carousel, _| {
                             carousel.replace_wallpaper_presets(presets)
                         });
                         app.update_status_view(cx, |view, window, cx| {
                             view.apply_status_profile(board, presets_changed, window, cx);
+                            // Cached panels show the new display formats too.
+                            window.refresh();
                         });
                     }
                     Err(error) => {

@@ -15,15 +15,16 @@ use std::time::Duration;
 #[cfg(kani)]
 use tracker::PresenceTime;
 
-/// Milliseconds since the app started. Kani cannot read the clock.
+/// Seconds since the app started. Kani cannot read the clock, and whole seconds
+/// keep the search small.
 #[cfg(kani)]
 #[derive(Clone, Copy)]
-struct Millis(u64);
+struct Seconds(u64);
 
 #[cfg(kani)]
-impl PresenceTime for Millis {
+impl PresenceTime for Seconds {
     fn saturating_duration_since(self, earlier: Self) -> Duration {
-        Duration::from_millis(self.0.saturating_sub(earlier.0))
+        Duration::from_secs(self.0.saturating_sub(earlier.0))
     }
 }
 
@@ -33,15 +34,16 @@ mod proofs {
         DisplayHoldStep, DisplayPowerResult, DisplayPowerStart, DisplaySleep,
     };
     use super::tracker::{PresenceDisplayCommand, PresenceTracker};
-    use super::{Duration, Millis};
+    use super::{Duration, Seconds};
 
-    const TIMEOUT: Duration = Duration::from_secs(10);
+    /// Steps of 0 to 2 seconds reach every order of frames and timeouts.
+    const TIMEOUT: Duration = Duration::from_secs(2);
 
     /// The app's camera sleep state, and the display it controls.
     struct World {
         sleep: DisplaySleep,
-        tracker: Option<PresenceTracker<Millis>>,
-        now: Millis,
+        tracker: Option<PresenceTracker<Seconds>>,
+        now: Seconds,
         /// The display command that runs: `(on, wake_was_owed)`.
         running: Option<(bool, bool)>,
         /// The physical display is off.
@@ -58,8 +60,8 @@ mod proofs {
         fn new() -> Self {
             Self {
                 sleep: DisplaySleep::default(),
-                tracker: Some(PresenceTracker::new(TIMEOUT, Millis(0))),
-                now: Millis(0),
+                tracker: Some(PresenceTracker::new(TIMEOUT, Seconds(0))),
+                now: Seconds(0),
                 running: None,
                 dark: false,
                 hold_ready: kani::any(),
@@ -80,32 +82,59 @@ mod proofs {
             }
         }
 
-        /// `StatusPresence::start_display_power`. Displays and power policy can change.
+        /// `StatusPresence::start_display_power`. Wakes and sleeps are separate,
+        /// because Kani expands a function that calls itself many times over.
         fn start_display_power(&mut self, on: bool) {
-            let blocked_by_system = !on && !self.exiting && kani::any::<bool>();
+            if on {
+                self.start_wake();
+            } else {
+                self.start_sleep();
+            }
+        }
+
+        fn start_wake(&mut self) {
+            match self.sleep.start_display_power(true, false) {
+                DisplayPowerStart::Run { wake_was_owed } => self.run(true, wake_was_owed),
+                DisplayPowerStart::Skip { .. } => panic!("a wake was skipped"),
+            }
+        }
+
+        /// Displays and power policy can change before a sleep starts.
+        fn start_sleep(&mut self) {
+            let blocked_by_system = !self.exiting && kani::any::<bool>();
             if blocked_by_system {
                 self.cancel_display_sleep();
             }
-            let sleep_blocked = !on && (self.exiting || blocked_by_system);
-            match self.sleep.start_display_power(on, sleep_blocked) {
+            match self
+                .sleep
+                .start_display_power(false, self.exiting || blocked_by_system)
+            {
                 DisplayPowerStart::Run { wake_was_owed } => {
-                    assert!(self.running.is_none(), "two display commands run at once");
-                    assert!(on || !self.exiting, "a sleep started while quitting");
-                    self.wake_retry = false;
-                    self.running = Some((on, wake_was_owed));
+                    assert!(!self.exiting, "a sleep started while quitting");
+                    self.run(false, wake_was_owed);
                 }
                 DisplayPowerStart::Skip { next } => {
                     if let Some(next) = next {
-                        self.start_display_power(next);
+                        assert!(next, "a sleep followed a skipped sleep");
+                        self.start_wake();
                     }
                 }
             }
+        }
+
+        fn run(&mut self, on: bool, wake_was_owed: bool) {
+            assert!(self.running.is_none(), "two display commands run at once");
+            self.wake_retry = false;
+            self.running = Some((on, wake_was_owed));
         }
 
         /// `StatusPresence::cancel_display_sleep`.
         fn cancel_display_sleep(&mut self) {
             if let Some(tracker) = &mut self.tracker {
                 tracker.cancel_sleep(self.now);
+            }
+            if self.sleep.stop_display_sleep() && self.sleep.request_display_power(true).is_some() {
+                self.start_wake();
             }
         }
 
@@ -151,8 +180,8 @@ mod proofs {
 
         /// One camera frame, a little later.
         fn camera_frame(&mut self) {
-            let step: u16 = kani::any();
-            self.now = Millis(self.now.0 + u64::from(step) * 100);
+            let step = kani::any::<u8>() % 3;
+            self.now = Seconds(self.now.0 + u64::from(step));
             let person: bool = kani::any();
             let command = self
                 .tracker
@@ -232,6 +261,15 @@ mod proofs {
                 "dark display with no wake owed"
             );
             assert_eq!(self.running.is_some(), self.sleep.command_running());
+            // While a person counts as present, a dark display is about to wake.
+            assert!(
+                !self.dark
+                    || self.tracker.is_none()
+                    || self.tracker_asleep()
+                    || self.running.is_some()
+                    || self.wake_retry,
+                "dark display with a person in view"
+            );
         }
     }
 
@@ -265,28 +303,24 @@ mod proofs {
 #[cfg(kani)]
 mod tracker_proofs {
     use super::tracker::{PresenceDisplayCommand, PresenceTracker};
-    use super::{Duration, Millis};
+    use super::{Duration, Seconds};
 
-    /// Sleep and wake alternate, a sleep comes only after a full timeout with
-    /// no person, and a wake only when a person returns.
+    /// A sleep comes only after a full timeout with no person, and repeats after
+    /// each further timeout. A wake comes only when a person returns.
     #[kani::proof]
     #[kani::unwind(7)]
     fn absence_timer_sleeps_after_the_timeout_and_wakes_for_a_person() {
-        // Times in steps of 100 ms keep the search small without losing orderings.
-        let timeout = Duration::from_millis(u64::from(kani::any::<u8>()) * 100);
-        let mut tracker = PresenceTracker::new(timeout, Millis(0));
+        let timeout = Duration::from_secs(u64::from(kani::any::<u8>()));
+        let mut tracker = PresenceTracker::new(timeout, Seconds(0));
         let mut now = 0u64;
         let mut last_reset = 0u64;
         let mut asleep = false;
         for _ in 0..6 {
-            now += u64::from(kani::any::<u8>()) * 100;
-            let at = Millis(now);
+            now += u64::from(kani::any::<u8>());
+            let at = Seconds(now);
             let left = tracker.time_until_sleep(at);
             assert!(left <= timeout);
-            assert_eq!(
-                left.is_zero(),
-                now - last_reset >= timeout.as_millis() as u64
-            );
+            assert_eq!(left.is_zero(), now - last_reset >= timeout.as_secs());
             match kani::any::<u8>() % 3 {
                 0 => {
                     let command = tracker.observe_frame(true, at);
@@ -296,9 +330,12 @@ mod tracker_proofs {
                 }
                 1 => {
                     let command = tracker.observe_frame(false, at);
-                    let due = !asleep && left.is_zero();
+                    let due = left.is_zero();
                     assert_eq!(command, due.then_some(PresenceDisplayCommand::Sleep));
                     asleep |= due;
+                    if due {
+                        last_reset = now;
+                    }
                 }
                 _ => {
                     tracker.cancel_sleep(at);

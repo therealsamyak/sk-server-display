@@ -17,8 +17,12 @@ fn presence_hold_selects_the_idle_request() {
     let examples = [
         (false, PresenceHold::Off, None),
         (true, PresenceHold::Off, Some(IdleRequest::DisplayAndSystem)),
-        // Without stay awake, the screen lock timeout stays active.
-        (false, PresenceHold::Awake, Some(IdleRequest::SystemOnly)),
+        // While the camera watches, stay awake changes nothing.
+        (
+            false,
+            PresenceHold::Awake,
+            Some(IdleRequest::DisplayAndSystem),
+        ),
         (
             true,
             PresenceHold::Awake,

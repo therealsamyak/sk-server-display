@@ -1,48 +1,31 @@
-# `config.toml`
+# Configuration
 
-The app works without a config file. To customize it, copy the [example config](../config.example.toml) to the path in the [quick start](../README.md#quick-start). Press **R** in the app after saving your edits.
+[config.example.toml](../config.example.toml) lists every key. This page has the facts that it does not show. To start, follow the [setup steps](setup.md).
 
-Use `--config <file>` to select a different file. On Linux, if you set `XDG_CONFIG_HOME`, the default path is `$XDG_CONFIG_HOME/server-status-display/config.toml`.
+## Scrutiny
 
-To reread all settings and artwork with the original launch options, hover over **Refresh** and select **Reload App** below it. On Linux, the app opens a fresh dashboard in the current process so a supervising service keeps running.
+- `glances_url` adds used space. It is the Glances URL of the computer with the disks.
+- Glances must list a file system on the disk's own device, such as `/dev/sda1`. If not, the card shows only the capacity.
+- Glances in a container sees only mounted file systems. Mount one read-only folder from each disk.
+- `[[scrutiny.raid]]` joins the disks of one array. `level` is 0, 1, 4, 5, 6 or 10.
 
-## General
+## AI Usage
 
-Put top-level settings before the first table.
+Without a table, the app reads `~/.codex` and `~/.claude/projects`, or `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Use one table at most. Ranges are calendar days that end today. The card stays hidden until there is usage to show.
 
-### `preset_wallpapers`
+Both tables need HTTPS, or HTTP over loopback or Tailscale. `allow_http = true` permits other HTTP, which sends tokens unencrypted.
 
-Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`.
+### `usage_t3`
 
-```toml
-preset_wallpapers = "wallpapers"
-```
+This table adds up the usage of 1 to 8 T3 Code servers. `time_zone` is an IANA name. Pair each server once:
 
-In **Settings**, press **Ctrl+F** (**Command+F** on macOS) to search the current gallery by name. Select **Clear** to show all entries again. Search also works when adding wallpapers to a slideshow. Select a thumbnail to preview it or **Favorite** to add it to the Favorites slideshow.
+1. On the server, run `t3 auth pairing create --scope diagnostics:read --ttl 5m --label "Server Status Display" --json`. The code is `credential` in the output.
+2. On the display, run `server-status-display --pair-t3-usage 1`. The number is the position in `servers`. Send the code on standard input, not as an argument.
+3. Run `server-status-display --check-t3-usage` to test all ranges.
 
-### `direct_metrics_http`
+### `usage_proxy`
 
-Connect directly to Glances, Uptime Kuma, and Scrutiny. Default `false`. When enabled, the app skips proxies and requires URLs that work without redirects.
-
-```toml
-direct_metrics_http = true
-```
-
-For a LAN-only display, start with the [LAN example](../config.lan.example.toml) and use addresses reachable from the display. The clock, local metrics, and local wallpapers work offline.
-
-## `usage_proxy`
-
-An optional read-only usage summary for the **Usage** card. The app requests it every minute. The card shows the proxy's totals while the proxy answers, and local totals otherwise. Choose **Local** or **Proxy** in the expanded card to keep one source until the app restarts.
-
-```toml
-[usage_proxy]
-url = "https://usage.example.org/summary"
-token_env = "STATUS_DISPLAY_USAGE_TOKEN"
-```
-
-The app requests the exact URL with GET over HTTPS. Loopback and Tailscale addresses, including `*.ts.net` names, also accept HTTP. Set `token_env` to the name of the environment variable that holds the read-only bearer token before launching the app. Omit it for an endpoint authenticated by the network. HTTP redirects are rejected.
-
-The endpoint returns a JSON object of at most 16 KB:
+The app sends GET to `url` each minute, with the token from the variable that `token_env` names. It adds `?range=24h`, `?range=30d` or `?range=90d`. No query means 7 days.
 
 ```json
 {
@@ -52,153 +35,61 @@ The endpoint returns a JSON object of at most 16 KB:
     "codex": [4, 8, 12, 16, 20, 24, 28],
     "claude": [6, 12, 18, 24, 30, 36, 42]
   },
-  "tokens": { "input": 40, "cache_read": 200, "cache_write": 10, "output": 30 },
-  "incomplete": false
+  "tokens": { "input": 40, "cache_read": 200, "cache_write": 10, "output": 30 }
 }
 ```
 
-Only `start_date` and `days` are required. `days` holds the total tokens of seven consecutive days in the proxy's reporting calendar, oldest first and ending today. The card shows tokens outside `codex` and `claude` as **Other**. `tokens` splits the whole week by type, and its `input` leaves out cached tokens.
+- `days` has one total for each day, oldest first, ending today. The arrays in `providers` have the same length.
+- For `24h`, replace `start_date` with `start_time`: midnight today in RFC 3339 with an offset. `days` then has one total for each hour so far.
+- `providers` and `tokens` are optional. `input` leaves out cached tokens. The response limit is 16 KB.
 
-## Host cards
+## State file
 
-Add one `[[host]]` block per card. Cards appear in file order. Without any host blocks, the app shows one local card named **This machine**.
-
-### `host.name` and `host.source`
-
-Both keys are required. `name` sets the card label. Choose a `source` for the information you want to see.
-
-- `local` shows system metrics and power status for the display computer.
-- `glances` shows system metrics for a remote host.
-- `tailscale` shows a device's online status, OS, and last-seen time when available.
+The app saves in-app choices in `status-display-state.toml`, next to `config.toml`. Quit the app before you edit it. Write only the keys you need.
 
 ```toml
-[[host]]
-name = "This machine"
-source = "local"
+usage_range = "7d" # "24h", "7d", "30d" or "90d"
+keep_awake = false
+hide_app_icon = false # macOS and Windows
+release_candidates = false # Also offer release candidates as updates
+
+[presence] # Camera sleep
+enabled = false
+absence_timeout_seconds = 300 # 10 to 86400
+
+[[imports]]
+id = 1
+name = "Lake"
+path = "images/lake.jpg" # Absolute, or relative to this file
+placement = "split" # "bottom", "left", "right" or "split"
+appearance = "glass" # "glass" or "opaque"
+
+[[settings.slideshows]]
+name = "Night"
+styles = [1, "yolanda-kokomi"] # Import IDs and preset IDs
+interval_minutes = 30
+
+[playback]
+mode = "slideshow"
+selection = { custom = "Night" } # Or "all" or "favorites"
 ```
 
-### `host.url`
-
-Glances v4 or v5 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
-
-```toml
-[[host]]
-name = "Server"
-source = "glances"
-url = "http://glances.example.com:61208"
-```
-
-### `host.fallback_device` and `host.show_btop`
-
-Local cards always offer **btop**. The app samples local processes only while that view is open.
-
-For Glances hosts, both settings are optional. `fallback_device` shows the named Tailscale device's presence when Glances is unavailable. `show_btop` adds a **btop** button to the expanded card. Its default is `false`.
-
-```toml
-[[host]]
-name = "Server"
-source = "glances"
-url = "http://glances.example.com:61208"
-fallback_device = "server"
-show_btop = true
-```
-
-### `host.device`
-
-Tailscale device name. Required for `source = "tailscale"`. It can differ from the card label.
-
-```toml
-[[host]]
-name = "Travel laptop"
-source = "tailscale"
-device = "laptop"
-```
-
-## Uptime Kuma
-
-Add `[uptime_kuma]` to show the **Services** panel.
-
-### `uptime_kuma.url` and `uptime_kuma.status_page`
-
-Both keys are required. `url` is the Kuma base URL. `status_page` is the last part of the status page address, such as `display` for `/status/display`. Use a page the display can open without signing in. Add the monitors you want to see to that page.
-
-```toml
-[uptime_kuma]
-url = "https://status.example.com"
-status_page = "display"
-```
-
-## Scrutiny
-
-Add `[scrutiny]` to show the **Disks** panel.
-
-### `scrutiny.url`
-
-Required Scrutiny base URL.
-
-```toml
-[scrutiny]
-url = "https://disks.example.com"
-```
-
-## Tailscale
-
-The `[tailscale]` table is optional.
-
-### `tailscale.show_devices`
-
-Show the **Tailnet** panel. Default `false`. Devices that already have their own cards are omitted.
-
-```toml
-[tailscale]
-show_devices = true
-```
-
-### `tailscale.command`
-
-Tailscale executable name or path. Default `"tailscale"`. Applies to the Tailnet panel and Tailscale host cards.
-
-```toml
-[tailscale]
-command = "tailscale"
-```
-
-## Launch options
-
-Run the executable with `--help` to list its flags or `--version` to see the installed version.
-
-- `--config <file>` selects an existing config file.
-- `--display <selector>` accepts `last` (default), `auto`, `primary`, or a number starting at `1`. The default selects the highest-numbered display. On Windows, `auto` prefers a physical display. With multiple Wayland displays, the fullscreen dashboard uses the selected output if the compositor supports wlr layer-shell version 4 or later and the app connects through a named Wayland socket. Other windows can appear in front of the dashboard on that output. The compositor controls placement for normal windows and connections without layer-shell support.
-- `--windowed` starts the app in a window. The default is fullscreen.
-- `--export-profile <directory>` copies the config, artwork, and slideshow settings to a portable directory.
-- `--import-profile <directory>` restores a portable profile. Use `--config` to select a new path.
+For one wallpaper, use `mode = "fixed"` and an ID as the `selection`.
 
 ## Sleep
 
-Camera detection is off by default. To turn it on, select **Settings**, select **Advanced**, and turn on **Use camera detection**. If more than one camera is connected, select a camera under **Camera**. The default is the first camera that the system reports. Enter a time under **Sleep after**, then select **Save**. The app saves these settings in the app state file, not in `config.toml`.
+With camera detection on, the screen turns off when the camera sees no person for the set time, and on when a person returns. The computer stays awake. `keep_awake` then has no effect. Frames stay on the device.
 
-When camera detection is on and no person is seen for the set time, the display sleeps. When a person returns, the display wakes. The computer stays awake, so detection continues. Camera detection does not stop the automatic screen lock. To lock the computer when you walk away, set your screen lock in your system settings. While a person is in view, the system idle time can still turn off the display. To keep the display on, also turn on **Stay awake**, which stops the automatic screen lock on most systems. The time can be from 10 seconds to 24 hours. The default is 5 minutes. When camera detection is off, the app does not open the camera.
+- Only one display can be connected.
+- Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
+- Windows and macOS need camera permission in the system settings.
+- While a person is in view, the computer does not lock itself for inactivity.
+- On Windows laptops, the computer must be plugged in. The screen also turns on and off while the computer is locked.
 
-A [person detector](../assets/models/README.md) built into the app checks one frame each second on this device. The app does not save or upload frames. The camera light stays on while detection runs.
+## Command line
 
-The app turns the display off with a command that turns off every display of the session. For this reason, it sleeps the display only when one display is connected. With more displays, the dashboard stays on and the **Advanced** page shows the limitation.
+Run `--help` for all options. Release files have longer names, such as `server-status-display-linux-x86_64`. In PowerShell, add `| Out-Host` to wait for the output.
 
-| OS | Sleep and wake | Camera access |
-| --- | --- | --- |
-| Windows | Monitor power command. A zero mouse move wakes the display. | Allow desktop apps in **Settings > Privacy & security > Camera**. |
-| macOS | `pmset displaysleepnow`. `caffeinate -u` wakes the display. | Allow the app or its terminal in **System Settings > Privacy & Security > Camera**. |
-| Linux | `kscreen-doctor --dpms` on KDE Plasma (Wayland), the Mutter power mode on GNOME, or `xset dpms` on X11. Other desktops are not supported. | Your user needs read and write access to the camera device, such as `/dev/video0`. |
-
-If the camera is denied, missing, or disconnected, the page shows the reason. The app does not use another camera in place of a selected camera that is disconnected. While camera detection is on, the app tries the camera again every 30 seconds, so a camera that you connect later starts to work. If detection stops while the display sleeps, the app wakes the display. If the display cannot sleep, it stays on.
-
-`--export-profile` keeps the sleep time but turns camera detection off and clears the selected camera. Turn it on again on the new device.
-
-## App icon
-
-On macOS and Windows, you can hide the app icon while the app is open. Select **Settings**, select **Advanced**, and turn on **Hide Dock icon** on macOS or **Hide taskbar button** on Windows. The setting is off by default, and the app saves it in the app state file.
-
-| OS | Effect |
-| --- | --- |
-| macOS | The app has no Dock icon, no menu bar, and no entry in the app switcher. Use the dashboard toolbar to change settings or quit. |
-| Windows | The app has no taskbar button. Alt+Tab still shows the app. |
-| Linux | Not available. Wayland does not let an app hide its own taskbar entry. |
+- `--config <file>` uses another configuration.
+- `--display <last|auto|primary|number>` selects the display. `--windowed` starts in a window.
+- `--export-profile <folder>` and `--import-profile <folder>` move a setup to another device, without credentials or `[usage_t3]`.

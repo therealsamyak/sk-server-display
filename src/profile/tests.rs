@@ -47,6 +47,7 @@ fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
     let selection = WallpaperId::Imported(original.imports[0].id);
     original.settings.favorites.styles.push(selection);
     original.playback = StatusPlaybackMode::Fixed(selection);
+    original.keep_awake = true;
     original.presence.enabled = true;
     original.presence.absence_timeout_seconds = NonZeroU32::new(90).unwrap();
     original.presence.camera = Some("/dev/v4l/by-id/usb-camera-video-index0".into());
@@ -139,4 +140,31 @@ fn export_does_not_replace_an_existing_profile() {
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(existing).unwrap(), "# keep me\n");
+}
+
+#[test]
+fn imported_profiles_cannot_select_local_commands_or_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let config = write_profile_config(
+        &root.join("source"),
+        "[tailscale]\ncommand='custom'\n[usage_proxy]\nurl='https://usage.example.org/summary'\ntoken_env='FIXTURE_USAGE_TOKEN'",
+    );
+    let dest = root.join("restored").join(PROFILE_CONFIG_NAME);
+    let exported = root.join("exported");
+    export_profile(Some(&config), &exported).unwrap();
+    import_profile(&exported, &dest).unwrap();
+    let restored = load_status_config(Some(&dest)).unwrap();
+    assert_eq!(
+        restored.tailscale.command,
+        StatusConfig::default().tailscale.command
+    );
+    let proxy = toml::to_string(&restored.usage_proxy.unwrap()).unwrap();
+    assert!(proxy.contains("https://usage.example.org/summary"));
+    assert!(!proxy.contains("token_env"));
+
+    fs::write(&config, "[usage_proxy]\nurl='invalid'").unwrap();
+    let portable = root.join("portable");
+    assert!(export_profile(Some(&config), &portable).is_err());
+    assert!(!portable.exists());
 }

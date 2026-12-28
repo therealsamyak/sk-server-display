@@ -1,8 +1,28 @@
-//! Status value formatting: bytes, rates, uptime, ages, and clock text.
+//! Status value formatting: bytes, rates, temperatures, uptime, ages, and clock text.
 
 use std::time::Duration;
 
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
+
+use crate::metrics::{ClockFormat, StatusConfig, TemperatureUnit};
+
+/// Clock format and temperature unit from the active configuration.
+#[derive(Clone, Copy)]
+pub struct DisplayFormats {
+    pub clock: ClockFormat,
+    pub temperature: TemperatureUnit,
+}
+
+impl gpui::Global for DisplayFormats {}
+
+impl From<&StatusConfig> for DisplayFormats {
+    fn from(config: &StatusConfig) -> Self {
+        Self {
+            clock: config.clock_format,
+            temperature: config.temperature_unit,
+        }
+    }
+}
 
 const KIB: f64 = 1024.0;
 
@@ -58,6 +78,14 @@ pub(super) fn status_percent_text(percent: Option<f32>) -> String {
     percent.map_or_else(|| "—".into(), |percent| format!("{percent:.0}%"))
 }
 
+/// Formats a Celsius reading in the chosen unit, such as `40°C` or `104°F`.
+pub(super) fn format_temperature(celsius: f32, unit: TemperatureUnit) -> String {
+    match unit {
+        TemperatureUnit::Celsius => format!("{celsius:.0}°C"),
+        TemperatureUnit::Fahrenheit => format!("{:.0}°F", celsius * 1.8 + 32.),
+    }
+}
+
 /// Formats an uptime, such as `41d 6h` or `3h 12m`.
 pub fn format_status_uptime(seconds: u64) -> String {
     let days = seconds / 86_400;
@@ -103,11 +131,16 @@ pub fn status_clock_text_valid_for(at: OffsetDateTime) -> Duration {
     Duration::from_secs(60) - into_minute
 }
 
-/// Formats a wall-clock time in the local offset, such as `14:02`.
-pub fn format_status_clock(at: OffsetDateTime, offset: UtcOffset) -> String {
-    at.to_offset(offset)
-        .format(format_description!("[hour]:[minute]"))
-        .unwrap_or_default()
+/// Formats a wall-clock time in the local offset, such as `14:02` or `2:02 PM`.
+pub fn format_status_clock(at: OffsetDateTime, offset: UtcOffset, clock: ClockFormat) -> String {
+    let at = at.to_offset(offset);
+    match clock {
+        ClockFormat::Hours24 => at.format(format_description!("[hour]:[minute]")),
+        ClockFormat::Hours12 => at.format(format_description!(
+            "[hour repr:12 padding:none]:[minute] [period]"
+        )),
+    }
+    .unwrap_or_default()
 }
 
 /// Formats the local date, such as `Monday | November 23, 2026`.
@@ -170,10 +203,39 @@ mod tests {
     #[test]
     fn formats_clock_in_local_offset() {
         let at = datetime!(2027-01-02 04:02:11 UTC);
-        assert_eq!(format_status_clock(at, offset!(-8)), "20:02");
+        assert_eq!(
+            format_status_clock(at, offset!(-8), ClockFormat::Hours24),
+            "20:02"
+        );
         assert_eq!(
             format_status_date(at, offset!(-8)),
             "Friday | January 1, 2027"
         );
+    }
+
+    #[test]
+    fn twelve_hour_clock_handles_midnight_noon_and_afternoon() {
+        for (at, text) in [
+            (datetime!(2027-01-02 00:00 UTC), "12:00 AM"),
+            (datetime!(2027-01-02 09:07 UTC), "9:07 AM"),
+            (datetime!(2027-01-02 12:00 UTC), "12:00 PM"),
+            (datetime!(2027-01-02 13:05 UTC), "1:05 PM"),
+        ] {
+            assert_eq!(
+                format_status_clock(at, UtcOffset::UTC, ClockFormat::Hours12),
+                text
+            );
+        }
+    }
+
+    #[test]
+    fn formats_temperatures_in_the_chosen_unit() {
+        assert_eq!(format_temperature(48.6, TemperatureUnit::Celsius), "49°C");
+        for (celsius, text) in [(0., "32°F"), (36.6, "98°F"), (37., "99°F"), (40., "104°F")] {
+            assert_eq!(
+                format_temperature(celsius, TemperatureUnit::Fahrenheit),
+                text
+            );
+        }
     }
 }

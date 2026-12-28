@@ -25,7 +25,7 @@ enum ReloadProfile {
     Invalid(String),
 }
 
-/// Return the original argv and whether the process was started by Reload App.
+/// Return the original argv and whether the process was started by Reload.
 pub(crate) fn status_startup_args() -> (bool, impl Iterator<Item = OsString>) {
     let mut args = env::args_os().peekable();
     let executable = args.next();

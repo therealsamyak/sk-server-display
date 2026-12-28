@@ -106,6 +106,20 @@ impl PresenceFrameSource for Camera {
     }
 }
 
+/// Image file that stands in for a camera in debug builds. QA replaces the
+/// file to make a person arrive or leave.
+#[cfg(debug_assertions)]
+pub(super) struct FixtureFrame(pub(super) std::path::PathBuf);
+
+#[cfg(debug_assertions)]
+impl PresenceFrameSource for FixtureFrame {
+    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
+        image::open(&self.0)
+            .map(|image| image.to_rgb8())
+            .map_err(|error| PresenceFailure::CameraError(error.to_string()))
+    }
+}
+
 /// Opens the chosen camera. Stops before the stream starts when detection stopped.
 pub(super) fn open_presence_camera(
     choice: PresenceCameraChoice,

@@ -9,7 +9,6 @@ use gpui::{
 
 use super::{
     IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
-    ToggleFullscreen,
     layout::{
         CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, CONTROL_VERTICAL_PADDING, SCREEN_PADDING,
         StatusControls,
@@ -26,38 +25,50 @@ use crate::{
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
 const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
-const FULLSCREEN_LABEL: &str = "Fullscreen";
-const WINDOWED_LABEL: &str = "Windowed";
-const USAGE_LABEL: &str = "Usage";
 const REFRESH_LABEL: &str = "Refresh";
-const RELOAD_LABEL: &str = "Reload App";
+const RELOAD_LABEL: &str = "Reload";
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
 
-/// Every label of the stay awake button. The button keeps the width of the
-/// widest one, so a state change never shifts the toolbar.
-const KEEP_AWAKE_LABELS: &[&str] = &[
-    keep_awake_label(IdlePowerState::Off),
+/// Every label of the toolbar buttons. All buttons are as wide as the widest one,
+/// so a state change never shifts the toolbar.
+const BUTTON_LABELS: &[&str] = &[
+    keep_awake_label(IdlePowerState::Off).0,
     #[cfg(target_os = "linux")]
-    keep_awake_label(IdlePowerState::Pending),
-    keep_awake_label(IdlePowerState::Active),
-    keep_awake_label(IdlePowerState::Failed),
+    keep_awake_label(IdlePowerState::Pending).0,
+    keep_awake_label(IdlePowerState::Active).0,
+    keep_awake_label(IdlePowerState::Failed).0,
+    REFRESH_LABEL,
+    RELOAD_LABEL,
+    VERSION_LABEL,
+    UPDATE_LABEL,
+    QUIT_LABEL,
+    SETTINGS_LABEL,
 ];
+/// Stay awake, Refresh, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 5;
 
-const fn keep_awake_label(state: IdlePowerState) -> &'static str {
+/// Short button label, and its description for screen readers.
+const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
     match state {
-        IdlePowerState::Off => "Stay awake",
+        IdlePowerState::Off => ("Stay awake", "Stay awake"),
         #[cfg(target_os = "linux")]
-        IdlePowerState::Pending => "Cancel stay awake",
-        IdlePowerState::Active => "Allow sleep",
-        IdlePowerState::Failed => "Retry stay awake",
+        IdlePowerState::Pending => ("Starting…", "Cancel stay awake"),
+        IdlePowerState::Active => ("Allow sleep", "Allow sleep"),
+        IdlePowerState::Failed => ("Retry awake", "Retry stay awake"),
     }
 }
 
+/// Scale that fits the controls in the window, and the width of each button.
+struct ToolbarFit {
+    scale: f32,
+    button_width: Pixels,
+}
+
 /// The centered display selector uses half its width on each side of the window.
-fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> f32 {
+fn fit_toolbar(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> ToolbarFit {
     let text_width = |label: &str| {
         let run = TextRun {
             len: label.len(),
@@ -73,30 +84,22 @@ fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTh
             .width()
             .ceil()
     };
-    let labels: &[&[&str]] = &[
-        &[FULLSCREEN_LABEL, WINDOWED_LABEL],
-        KEEP_AWAKE_LABELS,
-        &[USAGE_LABEL],
-        &[REFRESH_LABEL, RELOAD_LABEL],
-        &[VERSION_LABEL, UPDATE_LABEL],
-        &[QUIT_LABEL],
-        &[SETTINGS_LABEL],
-    ];
-    let button_count = labels.len();
-    let buttons = labels.iter().fold(px(0.), |sum, choices| {
-        let text = choices
-            .iter()
-            .map(|label| text_width(label))
-            .max()
-            .unwrap_or_default();
-        sum + text + s(2. * CONTROL_HORIZONTAL_PADDING)
-    });
+    let button = BUTTON_LABELS
+        .iter()
+        .map(|label| text_width(label))
+        .max()
+        .unwrap_or_default()
+        + s(2. * CONTROL_HORIZONTAL_PADDING);
     let selector = text_width(display_label) + s(2. * DISPLAY_SELECTOR_PADDING);
     let gap = s(TOOLBAR_CONTROL_GAP);
-    let desired = buttons + gap * button_count + selector * 0.5;
+    let desired = (button + gap) * BUTTON_COUNT + selector * 0.5;
     // The one-pixel borders and a pixel per button for layout rounding do not scale.
-    let available = window.viewport_size().width * 0.5 - s(SCREEN_PADDING) - px(3.) * button_count;
-    (available / desired).clamp(0., 1.)
+    let available = window.viewport_size().width * 0.5 - s(SCREEN_PADDING) - px(3.) * BUTTON_COUNT;
+    let scale = (available / desired).clamp(0., 1.);
+    ToolbarFit {
+        scale,
+        button_width: (button * scale).ceil() + px(2.),
+    }
 }
 
 /// The area around the controls, extended to the top and right window edges so that
@@ -129,24 +132,25 @@ impl StatusView {
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
         let visible = self.toolbar_hovered || self.refresh_controls_hovered;
-        let fit = if show_window_controls {
-            toolbar_scale(s, &self.settings.display_label, window, theme)
-        } else {
-            1.
-        };
-        let control_scale = |value| s(value) * fit;
+        let ToolbarFit {
+            scale,
+            button_width,
+        } = fit_toolbar(s, &self.settings.display_label, window, theme);
+        let control_scale = |value| s(value) * scale;
         let controls = StatusControls {
             s: &control_scale,
             theme,
+            button_width: Some(button_width),
         };
         let button_height = px(44.)
             .max(control_scale(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.));
         let right = centered_row()
             .flex_none()
+            .whitespace_nowrap()
             .gap(control_scale(TOOLBAR_CONTROL_GAP))
             .when(show_window_controls, |row| {
                 row.child(
-                    self.window_controls(controls, window, cx)
+                    self.window_controls(controls, cx)
                         .when(!visible, |controls| controls.invisible()),
                 )
             })
@@ -267,43 +271,23 @@ impl StatusView {
             )
     }
 
-    fn window_controls(
-        &self,
-        controls: StatusControls,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
-        let s = controls.s;
+    fn window_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
+        let (awake_label, awake_description) =
+            keep_awake_label(self.settings.power.read(cx).idle_power_state());
         div()
             .flex()
             .flex_none()
-            .whitespace_nowrap()
             .items_center()
-            .gap(s(TOOLBAR_CONTROL_GAP))
-            .child(controls.control_button(
-                "control-fullscreen",
-                if self.status_is_fullscreen(window) {
-                    WINDOWED_LABEL
-                } else {
-                    FULLSCREEN_LABEL
-                },
-                cx.listener(|view, _, window, cx| {
-                    view.toggle_fullscreen(&ToggleFullscreen, window, cx)
-                }),
-            ))
-            .child(controls.fixed_width_control_button(
-                "control-keep-awake",
-                keep_awake_label(self.settings.power.read(cx).idle_power_state()),
-                KEEP_AWAKE_LABELS,
-                cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
-            ))
-            .child(controls.control_button(
-                "control-agent-usage",
-                USAGE_LABEL,
-                cx.listener(|view, _, window, cx| {
-                    view.toggle_agent_usage(&super::ToggleAgentUsage, window, cx)
-                }),
-            ))
+            .gap((controls.s)(TOOLBAR_CONTROL_GAP))
+            .child(
+                controls
+                    .control_button(
+                        "control-keep-awake",
+                        awake_label,
+                        cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
+                    )
+                    .aria_label(awake_description),
+            )
             .child(self.refresh_controls(controls, cx))
             .child(self.version_control(controls, cx))
             .child(controls.control_button(
@@ -326,14 +310,12 @@ impl StatusView {
             ),
         };
         controls
-            .fixed_width_control_button(
+            .control_button(
                 "control-update",
                 label,
-                &[VERSION_LABEL, UPDATE_LABEL],
                 cx.listener(|view, _, _, cx| view.check_for_updates(cx)),
             )
             .aria_label(accessible_label)
-            .justify_center()
             .when(version.is_some(), |button| {
                 button
                     .border_color(controls.theme.info().opacity(0.65))
@@ -347,16 +329,11 @@ impl StatusView {
         div()
             .relative()
             .flex_none()
-            .child(
-                buttons
-                    .fixed_width_control_button(
-                        "control-refresh",
-                        REFRESH_LABEL,
-                        &[REFRESH_LABEL, RELOAD_LABEL],
-                        cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-                    )
-                    .justify_center(),
-            )
+            .child(buttons.control_button(
+                "control-refresh",
+                REFRESH_LABEL,
+                cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
+            ))
             .child(
                 div()
                     .absolute()
@@ -394,9 +371,7 @@ impl StatusView {
                         .absolute()
                         .top(relative(1.))
                         .mt(gap)
-                        .left_0()
-                        .w_full()
-                        .justify_center(),
+                        .left_0(),
                 ))
             })
     }
