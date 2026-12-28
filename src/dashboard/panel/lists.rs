@@ -68,6 +68,26 @@ pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
     feed_panel(s, view, summary, body.into_any_element(), false)
 }
 
+fn disk_state_label(state: DiskState) -> &'static str {
+    match state {
+        DiskState::Unknown => "unknown",
+        DiskState::Passed => "",
+        DiskState::FailedSmart => "SMART failed",
+        DiskState::FailedScrutiny => "threshold",
+        DiskState::FailedBoth => "failed",
+    }
+}
+
+/// Width of the state column. Zero when every disk passes, so sizes end at the card edge.
+fn disk_state_width(disks: &[DiskHealth]) -> f32 {
+    const CHARACTER_WIDTH: f32 = 8.6;
+    let characters = disks
+        .iter()
+        .map(|disk| disk_state_label(disk.state).len())
+        .max();
+    characters.unwrap_or_default() as f32 * CHARACTER_WIDTH
+}
+
 pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
     let theme = StatusTheme(view.style.palette);
     let Some(FeedData::Disks(disks)) = view.reading() else {
@@ -78,13 +98,14 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
         .iter()
         .filter(|d| d.state == DiskState::Passed)
         .count();
+    let state_width = disk_state_width(disks);
     let rows = disks.iter().map(|disk: &DiskHealth| {
-        let (color, state) = match disk.state {
-            DiskState::Unknown => (theme.muted(), "unknown"),
-            DiskState::Passed => (theme.ok(), ""),
-            DiskState::FailedSmart => (theme.bad(), "SMART failed"),
-            DiskState::FailedScrutiny => (theme.warn(), "threshold"),
-            DiskState::FailedBoth => (theme.bad(), "failed"),
+        let state = disk_state_label(disk.state);
+        let color = match disk.state {
+            DiskState::Unknown => theme.muted(),
+            DiskState::Passed => theme.ok(),
+            DiskState::FailedScrutiny => theme.warn(),
+            DiskState::FailedSmart | DiskState::FailedBoth => theme.bad(),
         };
         let color = if dim { theme.faint() } else { color };
         list_row(s, color, disk.device.clone(), None).children(
@@ -99,14 +120,19 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
                     disk.capacity_bytes
                         .map(format_status_bytes)
                         .unwrap_or_default(),
-                    64.,
+                    72.,
                     theme.muted(),
                 ),
-                (state.to_string(), 80., color),
+                (state.to_string(), state_width, color),
             ]
             .into_iter()
+            .filter(|(_, width, _)| *width > 0.)
             .map(|(text, width, color)| {
-                end_cell(s(width)).flex_none().text_color(color).child(text)
+                end_cell(s(width))
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(color)
+                    .child(text)
             }),
         )
     });
@@ -164,4 +190,23 @@ pub(super) fn tailnet_panel(s: Scale, view: &FeedView, carded: &CardedTailnetDev
         list_body(s, rows),
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_state_column_appears_only_for_a_disk_that_did_not_pass() {
+        let disk = |state| DiskHealth {
+            device: "sda".into(),
+            capacity_bytes: None,
+            state,
+            temperature_celsius: None,
+        };
+        assert_eq!(disk_state_width(&[]), 0.);
+        assert_eq!(disk_state_width(&[disk(DiskState::Passed)]), 0.);
+        let mixed = [disk(DiskState::Passed), disk(DiskState::FailedSmart)];
+        assert!(disk_state_width(&mixed) > 100.);
+    }
 }

@@ -2,8 +2,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton,
-    Role, Stateful, StyleRefinement, Window, div, linear_color_stop, linear_gradient, prelude::*,
-    px, relative, rgb,
+    Role, Stateful, StyleRefinement, Window, div, prelude::*, px, relative, rgb,
 };
 use time::OffsetDateTime;
 
@@ -374,23 +373,9 @@ impl StatusView {
             StyleArrangement::Band => {
                 self.band_content(s, layout, clock, notices.w(relative(0.5)), panels, cx)
             }
-            StyleArrangement::Sides { left, right } => div()
-                .size_full()
-                .relative()
-                .children(
-                    [(left, false), (right, true)]
-                        .into_iter()
-                        .filter(|(area, _)| area.width > 0.)
-                        .map(|(area, is_right)| area_shade(s, theme, layout, area, is_right)),
-                )
-                .child(self.sides_content(
-                    s,
-                    layout,
-                    clock.child(notices),
-                    [left, right],
-                    panels,
-                    cx,
-                )),
+            StyleArrangement::Sides { left, right } => {
+                self.sides_content(s, layout, clock.child(notices), [left, right], panels, cx)
+            }
         }
     }
 
@@ -602,9 +587,6 @@ pub(super) fn side_area_width(layout: StatusLayout, area: StyleArea) -> f32 {
     area.width * (layout.width - 2. * SCREEN_PADDING)
 }
 
-/// Width of the shade fade beyond a side area, in design pixels.
-const SHADE_FADE: f32 = 200.;
-
 fn panel_column(grow: f32) -> Div {
     status_column()
         .min_w_0()
@@ -652,28 +634,32 @@ fn side_column(
     }
 }
 
-/// Shade behind one side area. It fades out toward the middle of the screen.
-fn area_shade(
-    s: Scale,
-    theme: StatusTheme,
-    layout: StatusLayout,
-    area: StyleArea,
-    is_right: bool,
-) -> Div {
-    let solid = SCREEN_PADDING + side_area_width(layout, area);
-    let total = solid + SHADE_FADE;
-    let shade = theme.shade();
-    let gradient = linear_gradient(
-        if is_right { 270. } else { 90. },
-        linear_color_stop(shade, solid / total),
-        linear_color_stop(shade.opacity(0.), 1.),
-    );
-    let strip = div().absolute().top_0().bottom_0().w(s(total)).bg(gradient);
-    if is_right {
-        strip.right_0()
+/// Text with a thin contrasting edge around its letters, for text directly on a wallpaper.
+/// The art beside the letters keeps its own colors.
+fn edged_text(s: Scale, color: Hsla, text: String) -> Div {
+    const EDGE: f32 = 1.2;
+    let edge = if color.l > 0.5 {
+        gpui::black()
     } else {
-        strip.left_0()
+        gpui::white()
     }
+    .opacity(0.16);
+    let offsets = [-EDGE, 0., EDGE]
+        .into_iter()
+        .flat_map(|x| [-EDGE, 0., EDGE].map(|y| (x, y)))
+        .filter(|offset| *offset != (0., 0.));
+    let text = gpui::SharedString::from(text);
+    div()
+        .relative()
+        .children(offsets.map(|(x, y)| {
+            div()
+                .absolute()
+                .left(s(x))
+                .top(s(y))
+                .text_color(edge)
+                .child(text.clone())
+        }))
+        .child(div().relative().text_color(color).child(text.clone()))
 }
 
 fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime) -> Div {
@@ -692,15 +678,18 @@ fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime) -> Div {
                     .when(kind.clock_light, |clock| {
                         clock.font_weight(FontWeight::LIGHT)
                     })
-                    .text_color(theme.clock())
-                    .child(format_status_clock(now, offset)),
+                    .child(edged_text(
+                        s,
+                        theme.clock(),
+                        format_status_clock(now, offset),
+                    )),
             )
             .child(
                 div()
                     .px(s(4.))
                     .text_size(s(28.))
-                    .text_color(theme.date())
-                    .child(format_status_date(now, offset)),
+                    .whitespace_nowrap()
+                    .child(edged_text(s, theme.date(), format_status_date(now, offset))),
             ),
     )
 }

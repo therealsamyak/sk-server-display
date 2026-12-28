@@ -137,8 +137,6 @@ pub struct StylePalette {
     pub background: StyleTone,
     /// Layer over the whole wallpaper.
     pub scrim: StyleTone,
-    /// Layer behind each panel area. It fades out toward the art.
-    pub shade: StyleTone,
     pub panel: StyleTone,
     pub panel_border: StyleTone,
     pub track: StyleTone,
@@ -172,7 +170,6 @@ impl PaletteColors {
         let [text, muted, _] = self.text;
         self.with_overlays([
             StyleTone(self.background, 0.08),
-            StyleTone(self.background, 0.55),
             StyleTone(muted, 0.24),
             StyleTone(text, 0.14),
         ])
@@ -182,22 +179,17 @@ impl PaletteColors {
         let [text, _, _] = self.text;
         self.with_overlays([
             StyleTone(0xffffff, 0.0),
-            StyleTone(self.panel.0, 0.32),
             StyleTone(text, 0.16),
             StyleTone(text, 0.12),
         ])
     }
 
-    const fn with_overlays(
-        &self,
-        [scrim, shade, panel_border, track]: [StyleTone; 4],
-    ) -> StylePalette {
+    const fn with_overlays(&self, [scrim, panel_border, track]: [StyleTone; 3]) -> StylePalette {
         let [text, muted, faint] = self.text;
         let [ok, warn, bad] = self.status;
         StylePalette {
             background: solid(self.background),
             scrim,
-            shade,
             panel: self.panel,
             panel_border,
             track,
@@ -228,7 +220,6 @@ impl StylePalette {
         blend_tones!(
             background,
             scrim,
-            shade,
             panel,
             panel_border,
             track,
@@ -444,7 +435,6 @@ const HILLS: StatusStyle = StatusStyle {
     palette: StylePalette {
         background: solid(0x10151c),
         scrim: StyleTone(0x000000, 0.28),
-        shade: StyleTone(0x000000, 0.0),
         panel: StyleTone(0x0c1016, 0.78),
         panel_border: StyleTone(0xffffff, 0.10),
         track: StyleTone(0xffffff, 0.10),

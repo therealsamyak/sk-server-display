@@ -366,7 +366,7 @@ impl StatusView {
         })
     }
 
-    /// Move each wallpaper, shade, clock, and set of feed cards as one page.
+    /// Move each wallpaper, clock, and set of feed cards as one page.
     pub(super) fn slideshow_pages(
         &self,
         window: &Window,

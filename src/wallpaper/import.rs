@@ -129,12 +129,11 @@ impl ImportedWallpaper {
     /// Derive the complete display style for this image.
     pub fn wallpaper_style(&self) -> StatusStyle {
         let mut style = PLAIN_STATUS_STYLE;
-        let (scrim, panel, shade) = match self.appearance {
-            PanelAppearance::Glass => (0.32, 0.78, 0.20),
-            PanelAppearance::Opaque => (0.48, 1.0, 0.30),
+        let (scrim, panel) = match self.appearance {
+            PanelAppearance::Glass => (0.32, 0.78),
+            PanelAppearance::Opaque => (0.48, 1.0),
         };
         style.palette.scrim = StyleTone(0, scrim);
-        style.palette.shade = StyleTone(0, shade);
         style.palette.panel.1 = panel;
         style.arrangement = self.placement.wallpaper_arrangement();
         style
