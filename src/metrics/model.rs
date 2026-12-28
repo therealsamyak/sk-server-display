@@ -86,7 +86,7 @@ pub enum DiskState {
     FailedBoth,
 }
 
-/// Disk health: SMART status of one drive or one RAID 1 mirror.
+/// Disk health: SMART status of one drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskHealth {
     pub device: String,
@@ -96,6 +96,27 @@ pub struct DiskHealth {
     pub capacity_bytes: Option<u64>,
     pub state: DiskState,
     pub temperature_celsius: Option<f32>,
+}
+
+/// Disk volume: one drive, or the drives of one RAID 1 mirror with their shared space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskVolume {
+    /// Label of the mirror. `None` for one drive.
+    pub mirror_name: Option<String>,
+    pub drives: Vec<DiskHealth>,
+    pub used_bytes: Option<u64>,
+    pub capacity_bytes: Option<u64>,
+}
+
+impl From<DiskHealth> for DiskVolume {
+    fn from(drive: DiskHealth) -> Self {
+        Self {
+            mirror_name: None,
+            used_bytes: drive.used_bytes,
+            capacity_bytes: drive.capacity_bytes,
+            drives: vec![drive],
+        }
+    }
 }
 
 /// Tailnet device: one machine in the Tailscale network.
@@ -114,7 +135,7 @@ pub struct TailnetDevice {
 pub enum FeedData {
     Host(HostMetrics),
     Services(Vec<ServiceHealth>),
-    Disks(Vec<DiskHealth>),
+    Disks(Vec<DiskVolume>),
     Tailnet(Vec<TailnetDevice>),
     /// One host card without metrics: its Tailscale presence.
     HostPresence(HostPresence),

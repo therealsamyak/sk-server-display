@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::metrics::{
     config::Raid1Config,
-    model::{DiskHealth, DiskState},
+    model::{DiskHealth, DiskState, DiskVolume},
 };
 
 use super::glances::{GlancesCollector, GlancesFilesystem};
@@ -52,7 +52,7 @@ pub(crate) struct ScrutinySmart {
 
 impl ScrutinyCollector {
     /// Reads disk health. This call blocks; run it on a background thread.
-    pub fn fetch_scrutiny_disks(&self) -> anyhow::Result<Vec<DiskHealth>> {
+    pub fn fetch_scrutiny_disks(&self) -> anyhow::Result<Vec<DiskVolume>> {
         let url = format!("{}/api/summary", self.base_url);
         let mut disks = request_metrics(&self.agent, &url)
             .context("Scrutiny request failed")?
@@ -116,52 +116,54 @@ fn add_used_space(disks: &mut [DiskHealth], filesystems: &[GlancesFilesystem]) {
     }
 }
 
-/// Replaces the members of each mirror with one row. Expects disks sorted by
-/// device name.
-fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) -> Vec<DiskHealth> {
-    let mut rows = Vec::new();
+/// Groups the drives of each mirror, and sorts the volumes by their first drive.
+fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) -> Vec<DiskVolume> {
+    let mut volumes = Vec::new();
     for mirror in mirrors {
-        let (members, others): (Vec<_>, Vec<_>) = disks
+        let (mut drives, others): (Vec<_>, Vec<_>) = disks
             .into_iter()
             .partition(|disk| mirror.devices.contains(&disk.device));
         disks = others;
-        // The same name on several hosts: keep all disks visible instead of guessing.
-        if members
-            .windows(2)
-            .any(|pair| pair[0].device == pair[1].device)
-        {
-            rows.extend(members);
+        // The same name on several hosts: keep the drives apart instead of guessing.
+        let mut names = HashSet::new();
+        if !drives.iter().all(|drive| names.insert(&drive.device)) {
+            volumes.extend(drives.into_iter().map(DiskVolume::from));
             continue;
         }
-        let missing = (members.len() < mirror.devices.len()).then_some(DiskState::Unknown);
-        // A btrfs mirror is listed under one member. Another member can still
+        // A btrfs mirror is listed under one drive. Another drive can still
         // hold a small boot partition, so use the largest.
-        let filesystem = members
+        let filesystem = drives
             .iter()
-            .filter(|disk| disk.used_bytes.is_some())
-            .max_by_key(|disk| disk.capacity_bytes);
-        rows.push(DiskHealth {
-            device: mirror.name.trim().into(),
-            used_bytes: filesystem.and_then(|disk| disk.used_bytes),
-            capacity_bytes: match filesystem {
-                Some(disk) => disk.capacity_bytes,
-                None => members.iter().filter_map(|disk| disk.capacity_bytes).min(),
-            },
-            state: members
-                .iter()
-                .map(|disk| disk.state)
-                .chain(missing)
-                .max()
-                .unwrap_or(DiskState::Unknown),
-            temperature_celsius: members
-                .iter()
-                .filter_map(|disk| disk.temperature_celsius)
-                .reduce(f32::max),
+            .filter(|drive| drive.used_bytes.is_some())
+            .max_by_key(|drive| drive.capacity_bytes);
+        let used_bytes = filesystem.and_then(|drive| drive.used_bytes);
+        let capacity_bytes = match filesystem {
+            Some(drive) => drive.capacity_bytes,
+            None => drives.iter().filter_map(|drive| drive.capacity_bytes).min(),
+        };
+        // A drive that Scrutiny does not report stays visible as unknown.
+        for device in &mirror.devices {
+            if !drives.iter().any(|drive| drive.device == *device) {
+                drives.push(DiskHealth {
+                    device: device.clone(),
+                    used_bytes: None,
+                    capacity_bytes: None,
+                    state: DiskState::Unknown,
+                    temperature_celsius: None,
+                });
+            }
+        }
+        drives.sort_by(|a, b| a.device.cmp(&b.device));
+        volumes.push(DiskVolume {
+            mirror_name: Some(mirror.name.trim().into()),
+            drives,
+            used_bytes,
+            capacity_bytes,
         });
     }
-    disks.extend(rows);
-    disks.sort_by(|a, b| a.device.cmp(&b.device));
-    disks
+    volumes.extend(disks.into_iter().map(DiskVolume::from));
+    volumes.sort_by(|a, b| a.drives[0].device.cmp(&b.drives[0].device));
+    volumes
 }
 
 /// Converts a Scrutiny summary to disks, sorted by device name.
@@ -292,44 +294,56 @@ mod tests {
     }
 
     #[test]
-    fn mirror_shows_the_worst_state_and_the_shared_file_system() {
+    fn mirror_keeps_its_drives_and_shares_one_file_system() {
         let mut disks = vec![
             disk("sda", 1000, DiskState::Passed, 31.),
             disk("sdb", 900, DiskState::FailedScrutiny, 36.),
             disk("sdc", 500, DiskState::Passed, 30.),
         ];
-        let rows = combine_raid1_mirrors(disks.clone(), &mirror());
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], disk("RAID 1", 900, DiskState::FailedScrutiny, 36.));
-        assert_eq!(rows[1], disks[2]);
+        let volumes = combine_raid1_mirrors(disks.clone(), &mirror());
+        assert_eq!(volumes.len(), 2);
+        assert_eq!(volumes[0].mirror_name.as_deref(), Some("RAID 1"));
+        assert_eq!(volumes[0].drives, disks[..2]);
+        assert_eq!(volumes[0].used_bytes, None);
+        assert_eq!(volumes[0].capacity_bytes, Some(900));
+        assert_eq!(volumes[1], disks[2].clone().into());
 
         let filesystems = [
             filesystem("/dev/sda1", 1, 10),
             filesystem("/dev/sdb1", 300, 850),
         ];
         add_used_space(&mut disks, &filesystems);
-        let rows = combine_raid1_mirrors(disks, &mirror());
-        assert_eq!(rows[0].used_bytes, Some(300));
-        assert_eq!(rows[0].capacity_bytes, Some(850));
+        let volumes = combine_raid1_mirrors(disks, &mirror());
+        assert_eq!(volumes[0].used_bytes, Some(300));
+        assert_eq!(volumes[0].capacity_bytes, Some(850));
     }
 
     #[test]
-    fn mirror_with_a_missing_member_does_not_pass() {
-        let passed = disk("sda", 1000, DiskState::Passed, 31.);
-        let failed = disk("sda", 1000, DiskState::FailedSmart, 31.);
-        let state = |disks| combine_raid1_mirrors(disks, &mirror())[0].state;
-        assert_eq!(state(vec![passed]), DiskState::Unknown);
-        assert_eq!(state(vec![failed]), DiskState::FailedSmart);
-        assert_eq!(state(vec![]), DiskState::Unknown);
+    fn mirror_shows_a_missing_drive_as_unknown() {
+        let states = |disks| {
+            combine_raid1_mirrors(disks, &mirror())[0]
+                .drives
+                .iter()
+                .map(|drive| (drive.device.clone(), drive.state))
+                .collect::<Vec<_>>()
+        };
+        let unknown = |device: &str| (device.to_string(), DiskState::Unknown);
+        let passed = disk("sdb", 1000, DiskState::Passed, 31.);
+        assert_eq!(
+            states(vec![passed]),
+            [unknown("sda"), ("sdb".into(), DiskState::Passed)]
+        );
+        assert_eq!(states(vec![]), [unknown("sda"), unknown("sdb")]);
     }
 
     #[test]
-    fn mirror_with_repeated_member_names_keeps_all_disks() {
+    fn mirror_with_repeated_drive_names_keeps_all_disks() {
         let disks = vec![
             disk("sda", 1000, DiskState::Passed, 31.),
             disk("sda", 2000, DiskState::Passed, 32.),
             disk("sdb", 1000, DiskState::Passed, 33.),
         ];
-        assert_eq!(combine_raid1_mirrors(disks.clone(), &mirror()), disks);
+        let separate: Vec<DiskVolume> = disks.iter().cloned().map(DiskVolume::from).collect();
+        assert_eq!(combine_raid1_mirrors(disks, &mirror()), separate);
     }
 }

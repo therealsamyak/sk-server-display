@@ -1,16 +1,19 @@
-use super::frame::{empty_body, feed_panel, list_row};
+use super::frame::{empty_body, feed_panel, list_row, status_dot};
 use super::{CardedTailnetDevices, FeedView};
-use crate::dashboard::elements::{end_cell, status_column};
+use crate::dashboard::elements::{centered_row, end_cell, status_column};
 use crate::dashboard::format::{format_status_bytes, format_status_usage, format_temperature};
 use crate::dashboard::service_history::{service_history_strip, service_state_color};
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::{
-    DiskHealth, DiskState, FeedData, ServiceHealth, ServiceState, TemperatureUnit,
+    DiskHealth, DiskState, DiskVolume, FeedData, ServiceHealth, ServiceState, TemperatureUnit,
 };
-use gpui::{AnyElement, Div, div, prelude::*, relative};
+use gpui::{AnyElement, Div, Hsla, PathBuilder, canvas, div, point, prelude::*, relative};
 
 fn list_body(s: Scale, rows: impl IntoIterator<Item = Div>) -> AnyElement {
-    status_column().gap(s(8.)).children(rows).into_any_element()
+    status_column()
+        .gap(s(LIST_ROW_GAP))
+        .children(rows)
+        .into_any_element()
 }
 
 pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
@@ -74,23 +77,31 @@ fn disk_state_label(state: DiskState) -> &'static str {
     match state {
         DiskState::Unknown => "unknown",
         DiskState::Passed => "",
-        DiskState::FailedSmart => "SMART failed",
+        DiskState::FailedSmart => "SMART fail",
         DiskState::FailedScrutiny => "threshold",
         DiskState::FailedBoth => "failed",
     }
 }
 
-fn disk_size_text(disk: &DiskHealth) -> String {
-    match (disk.used_bytes, disk.capacity_bytes) {
+fn disk_size_text(volume: &DiskVolume) -> String {
+    match (volume.used_bytes, volume.capacity_bytes) {
         (Some(used), Some(size)) => format_status_usage(used, size),
         (_, Some(capacity)) => format_status_bytes(capacity),
         _ => String::new(),
     }
 }
 
-fn disk_temperature_text(disk: &DiskHealth, unit: TemperatureUnit) -> String {
-    disk.temperature_celsius
-        .map_or(String::new(), |celsius| format_temperature(celsius, unit))
+/// Temperature of a drive that passed, or the state of another drive.
+fn disk_detail_text(drive: &DiskHealth, unit: TemperatureUnit, shows_usage: bool) -> String {
+    let state = disk_state_label(drive.state);
+    let temperature = drive
+        .temperature_celsius
+        .map_or(String::new(), |celsius| format_temperature(celsius, unit));
+    // The narrowest card has no room for both next to used space.
+    if shows_usage && !state.is_empty() {
+        return state.into();
+    }
+    format!("{temperature} {state}").trim().into()
 }
 
 fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
@@ -98,69 +109,127 @@ fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
     lengths.max().unwrap_or_default() as f32 * CHARACTER_WIDTH
 }
 
-/// Widths of the temperature, size, and state columns. A zero width hides a column.
-fn disk_column_widths(disks: &[DiskHealth], unit: TemperatureUnit) -> [f32; 3] {
-    let size = longest_text_width(disks.iter().map(|disk| disk_size_text(disk).len())).max(72.);
-    let state = longest_text_width(disks.iter().map(|disk| disk_state_label(disk.state).len()));
-    // The narrowest card has no room for all three next to the disk name.
-    let shows_usage = disks.iter().any(|disk| disk.used_bytes.is_some());
-    let temperature = if shows_usage && state > 0. {
-        0.
-    } else {
-        let lengths = disks
-            .iter()
-            .map(|disk| disk_temperature_text(disk, unit).chars().count());
-        longest_text_width(lengths).max(40.)
-    };
-    [temperature, size, state]
+/// Space between two list rows, in design pixels.
+const LIST_ROW_GAP: f32 = 8.;
+
+/// Lines from the drives of a volume to its size. The lines of a mirror meet
+/// in one, and one drive has a straight line.
+fn disk_volume_lines(s: Scale, drives: usize, color: Hsla) -> impl IntoElement {
+    let [gap, joint, radius, width] = [LIST_ROW_GAP, 12., 5., 1.5].map(s);
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let row = (bounds.size.height + gap) / drives as f32;
+            let first = bounds.top() + (row - gap) / 2.;
+            let last = first + row * (drives - 1) as f32;
+            let middle = (first + last) / 2.;
+            let (left, right) = (bounds.left(), bounds.right());
+            let joint = left + joint;
+            let mut lines = PathBuilder::stroke(width);
+            if drives > 1 {
+                lines.move_to(point(left, first));
+                lines.line_to(point(joint - radius, first));
+                lines.curve_to(point(joint, first + radius), point(joint, first));
+                lines.line_to(point(joint, last - radius));
+                lines.curve_to(point(joint - radius, last), point(joint, last));
+                lines.line_to(point(left, last));
+                for inner in 1..drives - 1 {
+                    let y = first + row * inner as f32;
+                    lines.move_to(point(left, y));
+                    lines.line_to(point(joint, y));
+                }
+            }
+            lines.move_to(point(if drives > 1 { joint } else { left }, middle));
+            lines.line_to(point(right, middle));
+            match lines.build() {
+                Ok(path) => window.paint_path(path, color),
+                Err(error) => log::debug!("disk lines not drawn: {error}"),
+            }
+        },
+    )
+    .flex_1()
+    .min_w(s(18.))
+    .self_stretch()
 }
 
 pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
     let theme = StatusTheme(view.style.palette);
-    let Some(FeedData::Disks(disks)) = view.reading() else {
+    let Some(FeedData::Disks(volumes)) = view.reading() else {
         return feed_panel(s, view, None, empty_body(s, view, false), false);
     };
     let dim = view.dim();
     let unit = view.formats.temperature;
-    let passed = disks
-        .iter()
-        .filter(|d| d.state == DiskState::Passed)
-        .count();
-    let [temperature_width, size_width, state_width] = disk_column_widths(disks, unit);
-    let rows = disks.iter().map(|disk: &DiskHealth| {
-        let state = disk_state_label(disk.state);
-        let color = match disk.state {
+    let drives = || volumes.iter().flat_map(|volume| &volume.drives);
+    let passed = drives().filter(|d| d.state == DiskState::Passed).count();
+    let shows_usage = volumes.iter().any(|volume| volume.used_bytes.is_some());
+    let name_width = longest_text_width(drives().map(|drive| drive.device.chars().count()));
+    let detail_width = longest_text_width(
+        drives().map(|drive| disk_detail_text(drive, unit, shows_usage).chars().count()),
+    );
+    let drive_row = |drive: &DiskHealth| {
+        let color = match drive.state {
+            _ if dim => theme.faint(),
             DiskState::Unknown => theme.muted(),
             DiskState::Passed => theme.ok(),
             DiskState::FailedScrutiny => theme.warn(),
             DiskState::FailedSmart | DiskState::FailedBoth => theme.bad(),
         };
-        let color = if dim { theme.faint() } else { color };
-        list_row(s, color, disk.device.clone(), None).children(
-            [
-                (
-                    disk_temperature_text(disk, unit),
-                    temperature_width,
-                    theme.muted(),
-                ),
-                (disk_size_text(disk), size_width, theme.muted()),
-                (state.to_string(), state_width, color),
-            ]
-            .into_iter()
-            .filter(|(_, width, _)| *width > 0.)
-            .map(|(text, width, color)| {
-                end_cell(s(width))
+        let detail_color = match drive.state {
+            DiskState::Passed => theme.muted(),
+            _ => color,
+        };
+        centered_row()
+            .gap(s(10.))
+            .child(status_dot(s, color))
+            .child(
+                div()
+                    .w(s(name_width))
+                    .min_w_0()
+                    .truncate()
+                    .child(drive.device.clone()),
+            )
+            .child(
+                end_cell(s(detail_width))
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_color(color)
-                    .child(text)
-            }),
-        )
+                    .text_color(detail_color)
+                    .child(disk_detail_text(drive, unit, shows_usage)),
+            )
+    };
+    let rows = volumes.iter().map(|volume| {
+        let line_color = if dim { theme.faint() } else { theme.muted() }.opacity(0.6);
+        div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .text_size(s(14.))
+            .child(
+                status_column()
+                    .min_w_0()
+                    .gap(s(LIST_ROW_GAP))
+                    .children(volume.drives.iter().map(drive_row)),
+            )
+            .child(disk_volume_lines(s, volume.drives.len(), line_color))
+            .child(
+                status_column()
+                    .flex_none()
+                    .items_end()
+                    .whitespace_nowrap()
+                    .text_color(theme.muted())
+                    .children(volume.mirror_name.clone().map(|name| {
+                        div()
+                            .max_w(s(146.))
+                            .truncate()
+                            .text_size(s(12.))
+                            .child(name)
+                    }))
+                    .child(disk_size_text(volume)),
+            )
     });
     feed_panel(
         s,
         view,
-        Some(format!("{passed}/{} passed", disks.len())),
+        Some(format!("{passed}/{} passed", drives().count())),
         list_body(s, rows),
         false,
     )
@@ -218,39 +287,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disk_columns_fit_the_longest_text() {
-        const GIB: u64 = 1 << 30;
-        let disk_column_widths =
-            |disks: &[DiskHealth]| super::disk_column_widths(disks, TemperatureUnit::Fahrenheit);
-        let disk = |state, used_bytes| DiskHealth {
+    fn disk_details_show_the_state_and_fit_beside_used_space() {
+        let drive = |state| DiskHealth {
             device: "sda".into(),
-            used_bytes,
-            capacity_bytes: Some(900 * GIB),
+            used_bytes: None,
+            capacity_bytes: None,
             state,
-            temperature_celsius: None,
-        };
-        assert_eq!(disk_column_widths(&[]), [40., 72., 0.]);
-        let passed = disk(DiskState::Passed, None);
-        assert_eq!(
-            disk_column_widths(std::slice::from_ref(&passed)),
-            [40., 72., 0.]
-        );
-        let failed = disk(DiskState::FailedSmart, None);
-        let [temperature, size, state] = disk_column_widths(&[passed.clone(), failed.clone()]);
-        assert_eq!([temperature, size], [40., 72.]);
-        assert!(state > 100.);
-
-        let used = disk(DiskState::Passed, Some(450 * GIB));
-        assert_eq!(disk_size_text(&used), "450.0 / 900.0 GiB");
-        let [temperature, size, state] = disk_column_widths(&[passed, used.clone()]);
-        assert!(size > 140.);
-        assert_eq!([temperature, state], [40., 0.]);
-        assert_eq!(disk_column_widths(&[used, failed.clone()])[0], 0.);
-
-        let hot = DiskHealth {
             temperature_celsius: Some(40.),
-            ..failed
         };
-        assert!(disk_column_widths(&[hot])[0] >= 5. * 8.4, "104°F fits");
+        let text = |state, shows_usage| {
+            disk_detail_text(&drive(state), TemperatureUnit::Fahrenheit, shows_usage)
+        };
+        assert_eq!(text(DiskState::Passed, true), "104°F");
+        assert_eq!(text(DiskState::FailedSmart, true), "SMART fail");
+        assert_eq!(text(DiskState::FailedSmart, false), "104°F SMART fail");
+        for state in [
+            DiskState::Unknown,
+            DiskState::FailedScrutiny,
+            DiskState::FailedBoth,
+        ] {
+            assert!(text(state, true).len() <= "SMART fail".len());
+        }
+    }
+
+    #[test]
+    fn disk_size_shows_used_space_when_known() {
+        const GIB: u64 = 1 << 30;
+        let mut volume = DiskVolume {
+            mirror_name: None,
+            drives: vec![],
+            used_bytes: Some(450 * GIB),
+            capacity_bytes: Some(900 * GIB),
+        };
+        assert_eq!(disk_size_text(&volume), "450.0 / 900.0 GiB");
+        volume.used_bytes = None;
+        assert_eq!(disk_size_text(&volume), "900 GiB");
+        volume.capacity_bytes = None;
+        assert_eq!(disk_size_text(&volume), "");
     }
 }

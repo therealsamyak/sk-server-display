@@ -43,7 +43,7 @@ source = "local"
 # url = "https://disks.example.com"
 # glances_url = "http://glances.example.com:61208" # Optional used space.
 
-# Show the disks of a RAID 1 mirror as one row. Add one block per mirror.
+# Join the disks of a RAID 1 mirror to their shared space. Add one block per mirror.
 # [[scrutiny.raid1]]
 # name = "RAID 1"
 # devices = ["sda", "sdb"]

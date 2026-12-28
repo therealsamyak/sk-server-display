@@ -20,6 +20,6 @@ pub(crate) use freshness::FeedFreshness;
 #[cfg(test)]
 pub(crate) use model::ServiceHeartbeat;
 pub(crate) use model::{
-    DiskHealth, DiskState, FeedData, HostMetrics, HostPresence, ServiceHealth, ServiceState,
-    TailnetDevice,
+    DiskHealth, DiskState, DiskVolume, FeedData, HostMetrics, HostPresence, ServiceHealth,
+    ServiceState, TailnetDevice,
 };

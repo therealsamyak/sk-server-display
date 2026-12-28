@@ -101,7 +101,9 @@ pub fn side_panel_height(feed: &StatusFeed, carded: &CardedTailnetDevices) -> f3
         (StatusCollector::Kuma(_) | StatusCollector::Usage(_), _) => {
             return SERVICE_SUMMARY_HEIGHT;
         }
-        (_, Some(FeedData::Disks(disks))) => disks.len(),
+        (_, Some(FeedData::Disks(volumes))) => {
+            volumes.iter().map(|volume| volume.drives.len()).sum()
+        }
         (_, Some(FeedData::Tailnet(devices))) => carded.visible_devices(devices).count(),
         _ => 0,
     };

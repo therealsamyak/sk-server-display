@@ -171,7 +171,7 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].state(), ServiceState::Up);
     assert_eq!(disks.len(), 1);
-    assert_eq!(disks[0].device, "sda");
+    assert_eq!(disks[0].drives[0].device, "sda");
     assert_eq!(disks[0].capacity_bytes, None);
     for feed in [&remote, &tailnet] {
         assert!(feed.last_poll_error().is_some());
