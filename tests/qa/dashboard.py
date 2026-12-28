@@ -211,7 +211,7 @@ def check_window_mode(
         words = wait_for_qa_frame(session, frames / "mode-toolbar.png", "settings", absent="windowed")
         click_qa_word(helper, session, words, "Settings")
         # Settings stays open while the app replaces its window.
-        buttons = (WIDTH // 2, 0, WIDTH // 2, HEIGHT // 2)
+        buttons = (WIDTH // 2, 40, WIDTH // 2, HEIGHT // 2)  # Below a light title bar.
         words = wait_for_qa_frame(session, frames / "mode-fullscreen.png", "windowed", "close", region=buttons)
         click_qa_word(helper, session, words, "Windowed")
         words = wait_for_qa_frame(session, frames / "mode-windowed.png", "fullscreen", "close", region=buttons)

@@ -18,12 +18,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The UI checks run in a virtual KWin display. They need Python 3.12, Qt 6, KWayland, libei, Wayland headers, pkg-config, a C++ compiler, Spectacle, ImageMagick, Tesseract, and PyGObject for the system Python.
+The UI checks run in a virtual KWin display. They need Python 3.12, Qt 6, KWayland, libei, Wayland headers, pkg-config, a C++ compiler, Spectacle, `kscreen-doctor`, ImageMagick, Tesseract, and PyGObject for the system Python.
 
 ```sh
 cargo build --locked
 python3 tests/qa/dashboard.py --app target/debug/server-status-display
 python3 tests/qa/camera_sleep.py --app target/debug/server-status-display
+python3 tests/qa/screen_sizes.py --app target/debug/server-status-display --out /tmp/screen-sizes
 ```
 
 The release workflow also runs the [Kani proofs](../proofs/README.md).
