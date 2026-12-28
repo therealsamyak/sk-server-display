@@ -96,13 +96,12 @@ def check_controls_with_expanded_card(
 def check_unavailable_idle_inhibition(
     binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
 ) -> None:
-    running = start_app(
-        binary, None, session,
-        env_overrides={
-            "XDG_CONFIG_HOME": str(home),
-            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'missing-session-bus'}",
-        },
-    )
+    state = home / "server-status-display" / "status-display-state.toml"
+    env = {
+        "XDG_CONFIG_HOME": str(home),
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={home / 'missing-session-bus'}",
+    }
+    running = start_app(binary, None, session, env_overrides=env)
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
@@ -121,8 +120,24 @@ def check_unavailable_idle_inhibition(
         )
         if abs(qa_word_left(words, "windowed") - qa_word_left(failed, "windowed")) > 3:
             raise DashboardCheckFailed("The stay awake label change moved the toolbar")
+        if read_qa_state(state).get("keep_awake") is not True:
+            raise DashboardCheckFailed("The stay awake choice was not saved")
     finally:
         stop_process(running)
+    # The saved choice applies at the next start, and a retry keeps it on.
+    running = start_app(binary, None, session, env_overrides=env)
+    try:
+        wait_for_qa_frame(session, frames / "idle-restart.png", "updated display")
+        send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+        words = wait_for_qa_frame(session, frames / "idle-restored.png", "retry stay awake")
+        click_qa_word(helper, session, words, "Retry")
+        time.sleep(1)
+        wait_for_qa_frame(session, frames / "idle-retried.png", "retry stay awake")
+        if read_qa_state(state).get("keep_awake") is not True:
+            raise DashboardCheckFailed("A retry turned off the saved stay awake choice")
+    finally:
+        stop_process(running)
+        state.unlink(missing_ok=True)
 
 
 def check_gallery_search(
@@ -191,12 +206,16 @@ def open_advanced_tab(
     return running, words
 
 
-def read_qa_presence(state: Path) -> dict[str, object]:
+def read_qa_state(state: Path) -> dict[str, object]:
     try:
         with state.open("rb") as file:
-            return tomllib.load(file).get("presence", {})
+            return tomllib.load(file)
     except FileNotFoundError:
         return {}
+
+
+def read_qa_presence(state: Path) -> dict[str, object]:
+    return read_qa_state(state).get("presence", {})
 
 
 def wait_for_qa_state(state: Path, key: str, expected: object, failure: str) -> None:
@@ -305,7 +324,7 @@ def main() -> None:
             check_controls_with_expanded_card(binary, session, helper, home, frames)
             print("PASS: Show the controls while a card is expanded.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
-            print("PASS: Show retry in place when the desktop cannot confirm idle inhibition.")
+            print("PASS: Show retry in place when the desktop cannot confirm idle inhibition. Save and restore Stay awake.")
             check_sleep_without_camera(binary, session, helper, home, frames)
             print("PASS: Save camera detection and report a missing camera.")
             check_sleep_camera_choice(binary, session, helper, home, frames)

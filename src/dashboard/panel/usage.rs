@@ -7,8 +7,8 @@ use super::frame::{feed_panel, summary_panel};
 use super::{FeedPanelView, FeedView, PANEL_LINE_HEIGHT};
 use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::FeedData;
 use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
+use crate::metrics::{ClockFormat, FeedData};
 use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -172,7 +172,15 @@ pub(super) fn usage_panel(
         }));
     let content = match reading {
         Some(reading) => match reading.summary() {
-            Ok(data) => usage_details(s, theme, data, usage_note(reading), selected_day, panel),
+            Ok(data) => usage_details(
+                s,
+                theme,
+                data,
+                usage_note(reading),
+                selected_day,
+                panel,
+                view.formats.clock,
+            ),
             Err(message) => {
                 status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(message))
             }
@@ -205,6 +213,7 @@ fn usage_details(
     note: Option<&'static str>,
     selected_day: Option<usize>,
     panel: &WeakEntity<FeedPanelView>,
+    clock: ClockFormat,
 ) -> Div {
     let total_tokens = range_total(&data.days);
     let series = provider_series(theme.text(), data);
@@ -218,7 +227,15 @@ fn usage_details(
         .min_h_0()
         .gap(s(SECTION_GAP))
         .child(summary)
-        .child(daily_chart(s, theme, series, data, selected_day, panel))
+        .child(daily_chart(
+            s,
+            theme,
+            series,
+            data,
+            selected_day,
+            panel,
+            clock,
+        ))
         .child(
             status_column()
                 .min_h(s(BREAKDOWN_HEIGHT))

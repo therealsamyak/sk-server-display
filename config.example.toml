@@ -5,6 +5,10 @@
 # To use your own images, select Settings > Wallpapers > Import image in the app.
 # preset_wallpapers = "wallpapers"
 
+# Time of day as "24h" or "12h", and temperatures in "celsius" or "fahrenheit".
+# clock_format = "24h"
+# temperature_unit = "celsius"
+
 # An empty configuration also shows local metrics. Rename this card as needed.
 [[host]]
 name = "This machine"

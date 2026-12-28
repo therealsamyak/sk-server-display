@@ -5,6 +5,7 @@
 //! result of its feed, or by its redraw timer when its time-based text
 //! changes.
 
+use crate::dashboard::format::DisplayFormats;
 use crate::dashboard::redraw::StatusRedrawTimer;
 use crate::dashboard::theme::{Scale, StatusLayout};
 use crate::metrics::{
@@ -34,7 +35,7 @@ pub(super) use tailnet_rows::CardedTailnetDevices;
 use host::{HostSummary, host_panel, presence_panel};
 #[cfg(test)]
 use layout::list_panel_height;
-pub use layout::{expanded_panel_height, side_panel_height};
+pub use layout::{MIN_EXPANDED_HEIGHT, expanded_panel_height, side_panel_height};
 use lists::{disks_panel, services_panel, tailnet_panel};
 use usage::usage_panel;
 
@@ -182,6 +183,7 @@ impl Render for FeedPanelView {
                 style: self.style,
                 freshness,
                 redraw: &self.redraw,
+                formats: *cx.global(),
                 now: OffsetDateTime::now_utc(),
                 close_details,
                 detail_scroll: self.detail_scroll.as_ref(),
@@ -223,6 +225,7 @@ struct FeedView<'a> {
     freshness: FeedFreshness,
     /// Redraw timer of the panel. Age text asks it for a redraw.
     redraw: &'a StatusRedrawTimer,
+    formats: DisplayFormats,
     now: OffsetDateTime,
     close_details: Option<WeakEntity<FeedPanelView>>,
     detail_scroll: Option<&'a ScrollHandle>,

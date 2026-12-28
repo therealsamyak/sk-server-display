@@ -36,15 +36,7 @@ pub(super) fn host_panel(
         }
     };
     if let Some(scroll) = view.detail_scroll {
-        let body = host_body(
-            theme,
-            s,
-            host,
-            view.feed.host_history(),
-            view.dim(),
-            battery,
-            scroll,
-        );
+        let body = host_body(theme, s, view, host, battery, scroll);
         return feed_panel(s, view, None, body.into_any_element(), false);
     }
     let HostSummary { uptime, values } = HostSummary::from_metrics(host);

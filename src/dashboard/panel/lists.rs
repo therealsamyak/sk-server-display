@@ -1,10 +1,12 @@
 use super::frame::{empty_body, feed_panel, list_row};
 use super::{CardedTailnetDevices, FeedView};
 use crate::dashboard::elements::{end_cell, status_column};
-use crate::dashboard::format::{format_status_bytes, format_status_usage};
+use crate::dashboard::format::{format_status_bytes, format_status_usage, format_temperature};
 use crate::dashboard::service_history::{service_history_strip, service_state_color};
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::{DiskHealth, DiskState, FeedData, ServiceHealth, ServiceState};
+use crate::metrics::{
+    DiskHealth, DiskState, FeedData, ServiceHealth, ServiceState, TemperatureUnit,
+};
 use gpui::{AnyElement, Div, div, prelude::*, relative};
 
 fn list_body(s: Scale, rows: impl IntoIterator<Item = Div>) -> AnyElement {
@@ -86,18 +88,30 @@ fn disk_size_text(disk: &DiskHealth) -> String {
     }
 }
 
+fn disk_temperature_text(disk: &DiskHealth, unit: TemperatureUnit) -> String {
+    disk.temperature_celsius
+        .map_or(String::new(), |celsius| format_temperature(celsius, unit))
+}
+
 fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
     const CHARACTER_WIDTH: f32 = 8.6;
     lengths.max().unwrap_or_default() as f32 * CHARACTER_WIDTH
 }
 
 /// Widths of the temperature, size, and state columns. A zero width hides a column.
-fn disk_column_widths(disks: &[DiskHealth]) -> [f32; 3] {
+fn disk_column_widths(disks: &[DiskHealth], unit: TemperatureUnit) -> [f32; 3] {
     let size = longest_text_width(disks.iter().map(|disk| disk_size_text(disk).len())).max(72.);
     let state = longest_text_width(disks.iter().map(|disk| disk_state_label(disk.state).len()));
     // The narrowest card has no room for all three next to the disk name.
     let shows_usage = disks.iter().any(|disk| disk.used_bytes.is_some());
-    let temperature = if shows_usage && state > 0. { 0. } else { 40. };
+    let temperature = if shows_usage && state > 0. {
+        0.
+    } else {
+        let lengths = disks
+            .iter()
+            .map(|disk| disk_temperature_text(disk, unit).chars().count());
+        longest_text_width(lengths).max(40.)
+    };
     [temperature, size, state]
 }
 
@@ -107,11 +121,12 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
         return feed_panel(s, view, None, empty_body(s, view, false), false);
     };
     let dim = view.dim();
+    let unit = view.formats.temperature;
     let passed = disks
         .iter()
         .filter(|d| d.state == DiskState::Passed)
         .count();
-    let [temperature_width, size_width, state_width] = disk_column_widths(disks);
+    let [temperature_width, size_width, state_width] = disk_column_widths(disks, unit);
     let rows = disks.iter().map(|disk: &DiskHealth| {
         let state = disk_state_label(disk.state);
         let color = match disk.state {
@@ -124,8 +139,7 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
         list_row(s, color, disk.device.clone(), None).children(
             [
                 (
-                    disk.temperature_celsius
-                        .map_or(String::new(), |t| format!("{t:.0}°C")),
+                    disk_temperature_text(disk, unit),
                     temperature_width,
                     theme.muted(),
                 ),
@@ -206,6 +220,8 @@ mod tests {
     #[test]
     fn disk_columns_fit_the_longest_text() {
         const GIB: u64 = 1 << 30;
+        let disk_column_widths =
+            |disks: &[DiskHealth]| super::disk_column_widths(disks, TemperatureUnit::Fahrenheit);
         let disk = |state, used_bytes| DiskHealth {
             device: "sda".into(),
             used_bytes,
@@ -229,6 +245,12 @@ mod tests {
         let [temperature, size, state] = disk_column_widths(&[passed, used.clone()]);
         assert!(size > 140.);
         assert_eq!([temperature, state], [40., 0.]);
-        assert_eq!(disk_column_widths(&[used, failed])[0], 0.);
+        assert_eq!(disk_column_widths(&[used, failed.clone()])[0], 0.);
+
+        let hot = DiskHealth {
+            temperature_celsius: Some(40.),
+            ..failed
+        };
+        assert!(disk_column_widths(&[hot])[0] >= 5. * 8.4, "104°F fits");
     }
 }

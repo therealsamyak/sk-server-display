@@ -1,7 +1,8 @@
 use super::usage::USAGE_DETAIL_HEIGHT;
-use super::{CardedTailnetDevices, PANEL_LINE_HEIGHT};
+use super::{CardedTailnetDevices, FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{HOST_CARD_HEIGHT, StatusLayout};
 use crate::metrics::{FeedData, StatusCollector, StatusFeed};
+use gpui::px;
 
 /// Height of the card title row. Header buttons match it, so a button
 /// does not make the row taller than its title text.
@@ -29,6 +30,20 @@ const HOST_DETAIL_BASE_HEIGHT: f32 = 2.
     + HOST_NETWORK_HISTORY_HEIGHT
     + 2. * HOST_METRIC_SIZE * PANEL_LINE_HEIGHT
     + 5. * HOST_DETAIL_GAP;
+
+/// An expanded card shrinks to this height to leave room for the other cards,
+/// before its column starts to scroll. The complete Usage chart needs 245.
+pub const MIN_EXPANDED_HEIGHT: f32 = 248.;
+
+impl FeedPanelView {
+    /// Whether the expanded content is between its two scroll ends.
+    pub fn detail_scrolls_further(&self) -> bool {
+        self.detail_scroll.as_ref().is_some_and(|scroll| {
+            let y = scroll.offset().y;
+            y < px(0.) && y > -scroll.max_offset().y
+        })
+    }
+}
 
 /// Height of an expanded feed card within its column.
 pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {

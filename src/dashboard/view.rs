@@ -42,7 +42,7 @@ use super::{
 };
 use background::{PickerSession, StatusWallpaper, WallpaperPreview};
 use feed_expansion::FeedExpansions;
-use slideshow_swipe::{IncomingPanels, SlideshowSwipe};
+use slideshow_swipe::{CardStacks, IncomingPanels, SlideshowSwipe};
 use update_dialog::{StatusUpdateDialog, UpdateDialogFocus};
 
 actions!(
@@ -114,6 +114,7 @@ pub struct StatusView {
     details: FeedExpansions<FeedDetailsSession>,
     btop: Option<BtopSession>,
     pointer_pressed: bool,
+    card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
     incoming_panels: Option<IncomingPanels>,
     /// A swipe moved the pointer since the last press, so its release is not a tap.
@@ -179,6 +180,7 @@ impl StatusView {
             details: FeedExpansions::default(),
             btop: None,
             pointer_pressed: false,
+            card_stacks: CardStacks::default(),
             swipe: None,
             incoming_panels: None,
             swipe_consumed: false,
@@ -260,14 +262,30 @@ impl StatusView {
         cx.notify();
     }
 
+    /// Save the stay awake choice, then apply it. Retry keeps the choice on.
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         let keep_awake = matches!(
             self.settings.power.read(cx).idle_power_state(),
             IdlePowerState::Off | IdlePowerState::Failed
         );
-        self.settings
-            .power
-            .update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
+        let saved = self.carousel.update(cx, |carousel, _| {
+            let mut next = carousel.state.clone();
+            next.keep_awake = keep_awake;
+            carousel.update_status_playback(next)
+        });
+        match saved {
+            Ok(()) => self
+                .settings
+                .power
+                .update(cx, |power, cx| power.set_keep_awake(keep_awake, cx)),
+            Err(error) => {
+                self.update_dialog = Some(StatusUpdateDialog::Notice(
+                    "Could not save Stay awake",
+                    Some(format!("{error:#}")),
+                ));
+                cx.notify();
+            }
+        }
     }
 
     fn quit(&mut self, _: &QuitStatusDisplay, _: &mut Window, cx: &mut Context<Self>) {
@@ -344,6 +362,8 @@ impl Render for StatusView {
         let slideshow_taps = !modal && self.carousel.read(cx).playing_playlist().is_some();
         if !slideshow_taps {
             self.swipe = None;
+        }
+        if modal {
             self.pointer_pressed = false;
             self.swipe_consumed = false;
         }
@@ -398,9 +418,7 @@ impl Render for StatusView {
                     .child(self.slideshow_side_hitbox(layout, true, cx))
             })
             .child(self.slideshow_pages(window, layout, now, cx))
-            .when(slideshow_taps, |root| {
-                root.child(self.slideshow_drag_surface(cx))
-            })
+            .when(!modal, |root| root.child(self.dashboard_drag_surface(cx)))
             .when(toolbar_present, |root| {
                 let theme = self.fixed_controls_theme(window, cx);
                 root.child(self.toolbar(s, theme, window, show_window_controls, cx))

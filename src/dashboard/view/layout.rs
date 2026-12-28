@@ -1,24 +1,25 @@
 //! Dashboard layout and interactive overlays.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton,
-    Role, Stateful, StyleRefinement, Window, div, prelude::*, px, relative, rgb,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement,
+    MouseButton, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill, point,
+    prelude::*, px, relative, rgb, size,
 };
 use time::OffsetDateTime;
 
 use super::{
     FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
-    slideshow_swipe::mouse_click_exceeded_slop,
+    slideshow_swipe::{StackScrolls, mouse_click_exceeded_slop, stack_overflows},
 };
 use crate::dashboard::elements::{centered_row, status_column, status_text};
 use crate::{
     dashboard::{
-        format::{format_status_age, format_status_clock, format_status_date},
-        panel::{FeedPanelView, expanded_panel_height, side_panel_height},
+        format::{DisplayFormats, format_status_age, format_status_clock, format_status_date},
+        panel::{FeedPanelView, MIN_EXPANDED_HEIGHT, expanded_panel_height, side_panel_height},
         redraw::StatusRedrawTimer,
         theme::{HOST_CARD_HEIGHT, PANEL_GAP, Scale, StatusLayout, StatusTheme},
     },
-    metrics::{FeedData, FeedFreshness, StatusCollector, StatusFeed},
+    metrics::{ClockFormat, FeedData, FeedFreshness, StatusCollector, StatusFeed},
     wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, WallpaperId},
 };
 
@@ -224,7 +225,9 @@ impl StatusView {
             let style = if matches!(feed.spec.collector, StatusCollector::TailnetHost(_)) {
                 style.flex_none().h(layout.scale(HOST_CARD_HEIGHT))
             } else {
-                style.flex_1().min_h_0()
+                style
+                    .flex_1()
+                    .min_h(layout.scale(side_panel_height(feed, &self.carded)))
             };
             return panel.clone().cached(style).into_any_element();
         }
@@ -235,12 +238,21 @@ impl StatusView {
             side_panel_height(feed, &self.carded)
         };
         let card = div()
-            .occlude()
+            .block_mouse_except_scroll()
             .w_full()
             .h(layout.scale(height))
             .flex_none()
             // An expanded card scrolls, so it can leave room for the other cards.
-            .when(detail.is_some(), |card| card.flex_shrink(1.).min_h_0());
+            .when_some(detail.cloned(), |card, detail| {
+                card.flex_shrink(1.)
+                    .min_h(layout.scale(height.min(MIN_EXPANDED_HEIGHT)))
+                    // The card stack scrolls only after the content of the card.
+                    .on_scroll(move |_, _, cx| {
+                        if detail.read(cx).detail_scrolls_further() {
+                            cx.stop_propagation();
+                        }
+                    })
+            });
         let panel = detail
             .unwrap_or(panel)
             .clone()
@@ -364,18 +376,30 @@ impl StatusView {
             }
         }
 
-        let clock = status_clock(s, style, now);
+        let clock = status_clock(s, style, now, cx.global::<DisplayFormats>().clock);
         let notices = status_column().w_full().gap(s(8.)).children(alerts);
+        let page = panels.incoming.unwrap_or(self.wallpaper.shown);
+        let stacks = PageStacks {
+            s,
+            scrolls: self.card_stacks.page_scrolls(page),
+            reveal: self.card_stacks.reveal.take(),
+            mark: theme.clock().opacity(0.35),
+        };
         let arrangement = style.arrangement;
         #[cfg(debug_assertions)]
         let arrangement = qa_corner_arrangement().unwrap_or(arrangement);
         match arrangement {
             StyleArrangement::Band => {
-                self.band_content(s, layout, clock, notices.w(relative(0.5)), panels, cx)
+                self.band_content(stacks, layout, clock, notices.w(relative(0.5)), panels, cx)
             }
-            StyleArrangement::Sides { left, right } => {
-                self.sides_content(s, layout, clock.child(notices), [left, right], panels, cx)
-            }
+            StyleArrangement::Sides { left, right } => self.sides_content(
+                stacks,
+                layout,
+                clock.child(notices),
+                [left, right],
+                panels,
+                cx,
+            ),
         }
     }
 
@@ -383,13 +407,14 @@ impl StatusView {
     /// a band at the bottom.
     fn band_content(
         &self,
-        s: Scale,
+        stacks: PageStacks<'_>,
         layout: StatusLayout,
         clock: Div,
         notices: Div,
         panels: PagePanels<'_>,
         cx: &Context<Self>,
     ) -> Div {
+        let s = stacks.s;
         let board = self.board.read(cx);
         let top = div()
             .flex_1()
@@ -412,7 +437,7 @@ impl StatusView {
             if self.hides_empty_usage(index, feed) {
                 continue;
             }
-            let panel = self.feed_card(index, feed, panels, true, layout, cx);
+            let panel = (index, self.feed_card(index, feed, panels, true, layout, cx));
             match &feed.spec.collector {
                 StatusCollector::Glances(_)
                 | StatusCollector::Local(_)
@@ -423,8 +448,10 @@ impl StatusView {
                 }
             }
         }
-        let column = |panels: Vec<AnyElement>, grow: f32| {
-            (!panels.is_empty()).then(|| panel_column(grow).gap(s(PANEL_GAP)).children(panels))
+        let mut stack_index = 0..;
+        let mut column = |panels: Vec<StackCard>, grow: f32| {
+            let index = stack_index.next()?;
+            (!panels.is_empty()).then(|| stacks.card_stack(panel_column(grow), index, panels))
         };
         let host_columns = if host_panels.len() == 2 {
             host_panels
@@ -454,13 +481,14 @@ impl StatusView {
     /// the art. `clock` holds the clock and the notices.
     fn sides_content(
         &self,
-        s: Scale,
+        stacks: PageStacks<'_>,
         layout: StatusLayout,
         clock: Div,
         [left, right]: [StyleArea; 2],
         panels: PagePanels<'_>,
         cx: &Context<Self>,
     ) -> Div {
+        let s = stacks.s;
         let board = self.board.read(cx);
         let mut hosts = Vec::new();
         let mut others = Vec::new();
@@ -473,7 +501,10 @@ impl StatusView {
             if self.hides_empty_usage(index, feed) {
                 continue;
             }
-            let panel = self.feed_card(index, feed, panels, false, layout, cx);
+            let panel = (
+                index,
+                self.feed_card(index, feed, panels, false, layout, cx),
+            );
             if feed.spec.collector.is_host_collector() {
                 hosts.push(panel);
             } else {
@@ -490,9 +521,9 @@ impl StatusView {
                     .groups
                     .iter()
                     .map(|group| match group {
-                        PanelGroup::Hosts => (None, std::mem::take(&mut hosts), 1.),
+                        PanelGroup::Hosts => (None, (0, std::mem::take(&mut hosts)), 1.),
                         PanelGroup::Others => {
-                            (None, std::mem::take(&mut others), OTHERS_COLUMN_GROW)
+                            (None, (1, std::mem::take(&mut others)), OTHERS_COLUMN_GROW)
                         }
                     })
                     .collect();
@@ -504,7 +535,7 @@ impl StatusView {
                     .unwrap_or(0);
                 match columns.get_mut(clock_column) {
                     Some(column) => column.0 = area_clock,
-                    None => columns.push((area_clock, Vec::new(), 1.)),
+                    None => columns.push((area_clock, (0, Vec::new()), 1.)),
                 }
                 if is_right {
                     columns.reverse();
@@ -516,7 +547,7 @@ impl StatusView {
                     .flex()
                     .gap(s(PANEL_GAP))
                     .children(columns.into_iter().map(|(clock, panels, grow)| {
-                        side_column(s, clock, panels, area.panels, grow)
+                        side_column(&stacks, clock, panels, area.panels, grow)
                     }))
             })
         };
@@ -573,7 +604,72 @@ fn qa_corner_arrangement() -> Option<StyleArrangement> {
     })
 }
 
-type SideColumn = (Option<(StyleAnchor, Div)>, Vec<AnyElement>, f32);
+/// A feed index and its card.
+type StackCard = (usize, AnyElement);
+
+/// What the card stacks of one page share.
+struct PageStacks<'a> {
+    s: Scale<'a>,
+    scrolls: StackScrolls,
+    reveal: Option<usize>,
+    /// Color of the mark beside a stack with hidden cards.
+    mark: Hsla,
+}
+
+impl PageStacks<'_> {
+    /// Put cards in `column`. They scroll when they are higher than the column.
+    fn card_stack(&self, column: Div, index: usize, cards: Vec<StackCard>) -> Div {
+        let scroll = &self.scrolls[index];
+        if let Some(card) = cards
+            .iter()
+            .position(|(feed, _)| Some(*feed) == self.reveal)
+        {
+            scroll.scroll_to_item(card);
+        }
+        column
+            .child(
+                status_column()
+                    .id(("card-stack", index))
+                    .w_full()
+                    .min_h_0()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .gap((self.s)(PANEL_GAP))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .children(cards.into_iter().map(|(_, card)| card)),
+            )
+            .child(scroll_mark(self.s, scroll.clone(), self.mark))
+    }
+}
+
+/// Thin bar in the gap beside a stack with hidden cards, at the scroll position.
+/// It paints after the stack, so it reads the stack size of the same frame.
+fn scroll_mark(s: Scale, scroll: ScrollHandle, color: Hsla) -> impl IntoElement {
+    let (gap, width, min_height) = (s(5.), s(3.), s(24.));
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            if !stack_overflows(&scroll) {
+                return;
+            }
+            let stack = scroll.bounds();
+            let hidden = scroll.max_offset().y;
+            let visible = stack.size.height;
+            let height = (visible * (visible / (visible + hidden))).max(min_height);
+            let top = (visible - height) * (-scroll.offset().y / hidden);
+            let bar = Bounds::new(
+                point(stack.right() + gap, stack.top() + top),
+                size(width, height),
+            );
+            window.paint_quad(fill(bar, color).corner_radii(width / 2.));
+        },
+    )
+    .absolute()
+}
+
+/// The clock, the stack index with its cards, and the width share.
+type SideColumn = (Option<(StyleAnchor, Div)>, (usize, Vec<StackCard>), f32);
 
 /// Width share of the services, disks, and tailnet column next to a host
 /// column. Its rows have more columns than the host cards.
@@ -597,21 +693,17 @@ fn panel_column(grow: f32) -> Div {
 
 /// One column of a side area: the clock block, if any, and a panel stack.
 fn side_column(
-    s: Scale,
+    stacks: &PageStacks<'_>,
     clock: Option<(StyleAnchor, Div)>,
-    panels: Vec<AnyElement>,
+    (index, panels): (usize, Vec<StackCard>),
     anchor: StyleAnchor,
     grow: f32,
 ) -> Div {
     let stack = (!panels.is_empty()).then(|| {
-        status_column()
-            .w_full()
-            .min_h_0()
-            .flex_shrink(1.)
-            .gap(s(PANEL_GAP))
-            .children(panels)
+        let stack = status_column().w_full().min_h_0().flex_shrink(1.);
+        stacks.card_stack(stack, index, panels)
     });
-    let column = panel_column(grow).gap(s(24.));
+    let column = panel_column(grow).gap((stacks.s)(24.));
     match (clock, stack) {
         (Some((clock_anchor, clock)), Some(stack)) => {
             let clock = clock.flex_none();
@@ -662,27 +754,45 @@ fn edged_text(s: Scale, color: Hsla, text: String) -> Div {
         .child(div().relative().text_color(color).child(text.clone()))
 }
 
-fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime) -> Div {
+fn status_clock(s: Scale, style: StatusStyle, now: OffsetDateTime, format: ClockFormat) -> Div {
     let offset = now.offset();
     let kind = style.kind;
     let theme = StatusTheme(style.palette);
+    // A smaller 12-hour clock leaves room for AM or PM in the narrowest column.
+    let clock_size = match format {
+        ClockFormat::Hours24 => kind.clock_size,
+        ClockFormat::Hours12 => kind.clock_size * 0.88,
+    };
+    let period_size = clock_size * 0.22;
+    // The bundled Plex fonts have their baseline this far above the line box bottom.
+    const BASELINE: f32 = 0.125;
+    let text = format_status_clock(now, offset, format);
+    let (time, period) = match text.split_once(' ') {
+        Some((time, period)) => (time, Some(period)),
+        None => (text.as_str(), None),
+    };
     status_column().min_w_0().gap(s(16.)).child(
         status_column()
             .occlude()
             .font_family(kind.clock_family)
             .child(
                 div()
-                    .text_size(s(kind.clock_size))
+                    .flex()
+                    .items_end()
+                    .text_size(s(clock_size))
                     .line_height(relative(1.))
                     .whitespace_nowrap()
                     .when(kind.clock_light, |clock| {
                         clock.font_weight(FontWeight::LIGHT)
                     })
-                    .child(edged_text(
-                        s,
-                        theme.clock(),
-                        format_status_clock(now, offset),
-                    )),
+                    .child(edged_text(s, theme.clock(), time.into()))
+                    .children(period.map(|period| {
+                        div()
+                            .pl(s(clock_size * 0.06))
+                            .pb(s((clock_size - period_size) * BASELINE))
+                            .text_size(s(period_size))
+                            .child(edged_text(s, theme.clock(), period.into()))
+                    })),
             )
             .child(
                 div()

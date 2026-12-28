@@ -12,13 +12,29 @@ Put top-level settings before the first table.
 
 ### `preset_wallpapers`
 
-Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`. The app ignores files with other names. To use your own images, select **Settings** > **Wallpapers** > **Import image**, or [edit the state file](#wallpaper-state-file).
+Folder of JPEG or PNG presets for the **Settings** menu. Relative paths start at the config file's folder. Name each image after its [style ID](../WALLPAPERS.md), such as `yolanda-kokomi.png`. The app ignores files with other names. To use your own images, select **Settings** > **Wallpapers** > **Import image**, or [edit the state file](#state-file).
 
 ```toml
 preset_wallpapers = "wallpapers"
 ```
 
 In **Settings**, press **Ctrl+F** (**Command+F** on macOS) to search the current gallery by name. Select **Clear** to show all entries again. Search also works when adding wallpapers to a slideshow. Select a thumbnail to preview it or **Favorite** to add it to the Favorites slideshow.
+
+### `clock_format`
+
+Format of the clock and the hour labels in the Usage chart, `"24h"` or `"12h"`. Default `"24h"`.
+
+```toml
+clock_format = "12h"
+```
+
+### `temperature_unit`
+
+Unit of all temperatures, `"celsius"` or `"fahrenheit"`. Default `"celsius"`.
+
+```toml
+temperature_unit = "fahrenheit"
+```
 
 ### `direct_metrics_http`
 
@@ -33,6 +49,8 @@ For a LAN-only display, start with the [LAN example](../config.lan.example.toml)
 ## T3 Usage
 
 Use `[usage_t3]` to pool usage from T3 Code servers you already run. List each environment once and choose the IANA time zone you use in T3's Usage view. Omit `[usage_proxy]` when using T3. With neither table, the app reads local sessions.
+
+`servers` takes up to 8 entries. The app is tested with T3 Code 0.1.18. See the [certificate limits](setup.md#1-prepare-your-services) for HTTPS.
 
 ```toml
 [usage_t3]
@@ -52,10 +70,18 @@ Do these steps once for each server:
    t3 auth pairing create --scope diagnostics:read --ttl 5m --label "Server Status Display" --json
    ```
 
-2. On the display, run this command as the user who runs the dashboard. Supply the code on standard input. Do not put it in the command.
+2. On the display, run this command as the user who runs the dashboard. See [Run commands](setup.md#run-commands) for the program name.
 
    ```sh
    server-status-display --config <path> --pair-t3-usage 1
+   ```
+
+   The command reads standard input to the end. Paste the code, press **Enter**, then press **Ctrl+D**. Do not put the code in the command.
+
+   On Windows, do not paste the code after the command, because the shell does not wait. Use PowerShell, and paste the code at its prompt:
+
+   ```powershell
+   Read-Host "Pairing code" | .\server-status-display-windows-x86_64.exe --config <path> --pair-t3-usage 1 | Out-Host
    ```
 
 The number is the server's position in `servers`. Use `2` for the second server. The app keeps a device-bound key and automatically renews its T3 session. Pair again if that session is revoked or its renewal window lapses. Portable profiles omit T3 Usage settings, and credentials stay in the display user's local data directory.
@@ -113,7 +139,7 @@ source = "local"
 
 ### `host.url`
 
-Glances v4 or v5 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment.
+Glances v4 or v5 base URL. Required for `source = "glances"`. Use an HTTP or HTTPS URL without credentials, query parameters, or a fragment. See the [password and certificate limits](setup.md#1-prepare-your-services).
 
 ```toml
 [[host]]
@@ -154,7 +180,7 @@ Add `[uptime_kuma]` to show the **Services** panel.
 
 ### `uptime_kuma.url` and `uptime_kuma.status_page`
 
-Both keys are required. `url` is the Kuma base URL. `status_page` is the last part of the status page address, such as `display` for `/status/display`. Use a page the display can open without signing in. Add the monitors you want to see to that page.
+Both keys are required. `url` is the Kuma base URL. `status_page` is the last part of the status page address, such as `display` for `/status/display`. Use a page the display can open without signing in. Add the monitors you want to see to that page. See the [certificate limits](setup.md#1-prepare-your-services) for HTTPS.
 
 ```toml
 [uptime_kuma]
@@ -223,9 +249,11 @@ Tailscale executable name or path. Default `"tailscale"`. Applies to the Tailnet
 command = "tailscale"
 ```
 
-## Wallpaper state file
+## State file
 
-The app saves the choices from **Settings** in `status-display-state.toml`, next to `config.toml`. You can edit this file to set up wallpapers without the menus. Quit the app first, because it replaces the file when it saves a setting.
+The app saves the choices you make in the dashboard in `status-display-state.toml`, next to `config.toml`. You can edit this file to set up the app without the menus. Quit the app first, because it replaces the file when it saves a setting. Write only the keys you need. The app uses the defaults for the others and rejects unknown keys.
+
+This example sets up wallpapers:
 
 ```toml
 [settings]
@@ -260,6 +288,30 @@ selection = "favorites"
 - `placement` is `bottom`, `left`, `right` or `split`. `split` puts devices on the left and services on the right.
 - `appearance` is `glass` or `opaque`.
 - To show one wallpaper, set `mode = "fixed"` and `selection = 1`.
+
+To play a slideshow of your own, add it under `settings.slideshows` and select it by name. Each name must be unique, and `Favorites` is taken. All three keys are required.
+
+```toml
+[[settings.slideshows]]
+name = "Night"
+styles = ["yolanda-kokomi", "cyrene-bow"]
+interval_minutes = 30
+
+[playback]
+mode = "slideshow"
+selection = { custom = "Night" }
+```
+
+With `mode = "slideshow"`, `selection` is `"all"` for all presets, `"favorites"`, or `{ custom = "<name>" }`.
+
+The file also holds these settings. Put `keep_awake`, `usage_range` and `hide_app_icon` at the top, before the first table.
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `keep_awake` | `true` or `false`. The **Stay awake** choice from the toolbar. The app applies it at each start. | `false` |
+| `usage_range` | `"24h"`, `"7d"`, `"30d"` or `"90d"`. The range on the **Usage** card. | `"7d"` |
+| `hide_app_icon` | `true` or `false`. See [App icon](#app-icon). | `false` |
+| `[presence]` | Camera detection. See [Sleep](#sleep). Set both `enabled` (`true` or `false`) and `absence_timeout_seconds` (`10` to `86400`). `camera` is an optional camera ID. | Off, `300` |
 
 ## Launch options
 

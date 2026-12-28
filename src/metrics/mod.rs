@@ -12,8 +12,8 @@ mod model;
 pub(crate) use board::{StatusBoard, StatusFeedUpdated};
 pub(crate) use collector::{FeedExpansionGroup, StatusCollector};
 pub(crate) use config::{
-    StatusConfig, StatusConfigFile, StatusFeedSpec, build_status_feeds, default_status_config_path,
-    load_status_config, status_state_path,
+    ClockFormat, StatusConfig, StatusConfigFile, StatusFeedSpec, TemperatureUnit,
+    build_status_feeds, default_status_config_path, load_status_config, status_state_path,
 };
 pub(crate) use feed::{HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
 pub(crate) use freshness::FeedFreshness;

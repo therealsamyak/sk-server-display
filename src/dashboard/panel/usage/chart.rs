@@ -10,8 +10,10 @@ use time::Duration;
 
 use super::tokens;
 use crate::dashboard::elements::{status_column, status_text};
+use crate::dashboard::format::format_status_clock;
 use crate::dashboard::panel::{FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{Scale, StatusTheme};
+use crate::metrics::ClockFormat;
 use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;
@@ -162,7 +164,7 @@ pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
         )
 }
 
-fn bucket_label(data: &UsageSummary, index: usize) -> String {
+fn bucket_label(data: &UsageSummary, index: usize, clock: ClockFormat) -> String {
     if let Some(start) = data.hourly_start {
         let at = start + Duration::hours(index as i64);
         let offset = match &data.history {
@@ -176,8 +178,7 @@ fn bucket_label(data: &UsageSummary, index: usize) -> String {
                 time::UtcOffset::local_offset_at(at).ok()
             }
         };
-        let at = at.to_offset(offset.unwrap_or(at.offset()));
-        return format!("{:02}:{:02}", at.hour(), at.minute());
+        return format_status_clock(at, offset.unwrap_or(at.offset()), clock);
     }
     let day = data.start + Duration::days(index as i64);
     format!("{} {}", &day.month().to_string()[..3], day.day())
@@ -190,6 +191,7 @@ fn day_details(
     series: &[Series],
     data: &UsageSummary,
     day: usize,
+    clock: ClockFormat,
 ) -> Div {
     let last = data.days.len() - 1;
     let position = day as f32 / last as f32;
@@ -227,7 +229,7 @@ fn day_details(
         .child(
             div()
                 .text_color(theme.muted())
-                .child(bucket_label(data, day)),
+                .child(bucket_label(data, day, clock)),
         )
         .children(
             series
@@ -258,10 +260,11 @@ pub(super) fn daily_chart(
     data: &UsageSummary,
     selected: Option<usize>,
     panel: &WeakEntity<FeedPanelView>,
+    clock: ClockFormat,
 ) -> Div {
     let last = data.days.len() - 1;
     let selected = selected.filter(|&day| day <= last);
-    let details = selected.map(|day| day_details(s, theme, &series, data, day));
+    let details = selected.map(|day| day_details(s, theme, &series, data, day, clock));
     let (ticks, layers) = chart_layers(series);
     let top = ticks.last().copied().unwrap_or_default();
     let axis_label = |text: String| status_text(s(AXIS_LABEL_SIZE), theme.muted()).child(text);
@@ -332,7 +335,7 @@ pub(super) fn daily_chart(
                 select_usage_day(&left, None, cx);
             }
         });
-    let day = |index| axis_label(bucket_label(data, index));
+    let day = |index| axis_label(bucket_label(data, index, clock));
     status_column()
         .flex_1()
         .min_h(s(MIN_CHART_HEIGHT))

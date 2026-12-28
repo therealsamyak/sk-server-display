@@ -17,7 +17,11 @@ Set up only the services that you want to see. The display must be able to reach
 | **Disks** | [Scrutiny](https://github.com/AnalogJ/scrutiny) | Its URL. For used space, also a Glances URL. |
 | **Usage** | Codex or Claude Code on the display computer, T3 Code servers, or your own usage endpoint | See [step 3](#3-choose-a-usage-source) |
 
-Glances shows system details without a password by default. Keep it on a private network. Tailscale is optional. On a LAN without Tailscale, start with the [LAN example](../config.lan.example.toml).
+The app cannot sign in to Glances, Uptime Kuma or Scrutiny. Each must answer without a password or sign-in page. Keep them on a private network.
+
+HTTPS certificates must come from a public certificate authority. The app does not read your system's certificates. For a private or self-signed certificate, use HTTP on your LAN instead. T3 Usage and a usage proxy then need [`allow_http`](configuration.md#t3-usage).
+
+Tailscale is optional. On a LAN without Tailscale, start with the [LAN example](../config.lan.example.toml).
 
 The Disks card can also show used space and [RAID 1 mirrors](configuration.md#scrutiny). Glances in a container sees only the file systems that are mounted into the container.
 
@@ -58,7 +62,7 @@ time_zone = "America/New_York"
 servers = ["http://127.0.0.1:3773", "https://home-server.example.ts.net"]
 ```
 
-The [configuration reference](configuration.md) describes every setting.
+Put top-level keys, such as `preset_wallpapers`, above the first `[table]` or `[[host]]` line. The [configuration reference](configuration.md) describes every setting.
 
 ## 3. Choose a usage source
 
@@ -66,13 +70,17 @@ The [configuration reference](configuration.md) describes every setting.
 - **Several computers with T3 Code:** add `[usage_t3]`, then [pair the display](configuration.md#pair-with-a-t3-code-server) once with each server.
 - **Another tool:** add `[usage_proxy]` and serve the [documented JSON](configuration.md#usage_proxy) from your own endpoint.
 
+To keep the **Usage** card hidden, add neither table. Then start the app with `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set to an empty folder.
+
 ## 4. Choose wallpapers
 
 Select **Settings** > **Wallpapers** > **Import image** to add your own image. Then choose where the panels appear. To make a slideshow, select **Settings** > **Slideshows**.
 
 The built-in presets contain layouts and colors but no images. To use them, save the artwork from [WALLPAPERS.md](../WALLPAPERS.md) under each style ID and set [`preset_wallpapers`](configuration.md#preset_wallpapers). The app ignores other filenames in that folder.
 
-To set up wallpapers without the menus, [edit the state file](configuration.md#wallpaper-state-file).
+You can also give your own image a preset's style ID. The image then gets that preset's complete look: clock position, colors and fonts. Imported images have only four placements and two appearances.
+
+To set up wallpapers without the menus, [edit the state file](configuration.md#state-file).
 
 ## 5. Start the dashboard with the computer
 
@@ -81,5 +89,11 @@ Add the app to your login items on macOS, the Startup folder on Windows, or your
 ## 6. Check the result
 
 - A card with an error shows the reason. Open the same URL in a browser on the display computer.
-- After you pair T3 Code, run `server-status-display --check-t3-usage`.
+- After you pair T3 Code, run `server-status-display --check-t3-usage`. See [Run commands](#run-commands).
 - To copy the setup to another display, use [`--export-profile`](configuration.md#launch-options). It leaves out credentials and T3 Usage settings.
+
+## Run commands
+
+The docs write `server-status-display` for the program. A downloaded file has a longer name, such as `server-status-display-linux-x86_64`, and is not on your `PATH`. Type its path instead, such as `./server-status-display-linux-x86_64`.
+
+On Windows, the shell does not wait for the program. In PowerShell, add `| Out-Host` to a command to wait for its output.

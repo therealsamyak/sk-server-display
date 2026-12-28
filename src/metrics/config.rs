@@ -44,6 +44,8 @@ pub struct StatusConfig {
     /// relative path starts from the folder of the configuration file.
     /// If omitted, the preset gallery stays hidden.
     pub preset_wallpapers: Option<PathBuf>,
+    pub clock_format: ClockFormat,
+    pub temperature_unit: TemperatureUnit,
     /// Connect directly to metrics URLs with no proxy or redirects.
     pub direct_metrics_http: bool,
     pub(crate) usage_proxy: Option<UsageProxyConfig>,
@@ -67,6 +69,25 @@ impl StatusConfig {
             && self.usage_t3 == other.usage_t3
             && self.direct_metrics_http == other.direct_metrics_http
     }
+}
+
+/// How the app writes the time of day.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub enum ClockFormat {
+    #[default]
+    #[serde(rename = "24h")]
+    Hours24,
+    #[serde(rename = "12h")]
+    Hours12,
+}
+
+/// Unit of the temperatures on screen. Readings stay in Celsius.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TemperatureUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
 }
 
 /// One named host card with an explicit data source.

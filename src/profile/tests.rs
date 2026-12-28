@@ -47,6 +47,7 @@ fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
     let selection = WallpaperId::Imported(original.imports[0].id);
     original.settings.favorites.styles.push(selection);
     original.playback = StatusPlaybackMode::Fixed(selection);
+    original.keep_awake = true;
     original.presence.enabled = true;
     original.presence.absence_timeout_seconds = NonZeroU32::new(90).unwrap();
     original.presence.camera = Some("/dev/v4l/by-id/usb-camera-video-index0".into());

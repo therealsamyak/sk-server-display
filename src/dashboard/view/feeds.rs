@@ -1,4 +1,4 @@
-use super::{BtopSession, FeedDetailsSession, StatusView, ToggleAgentUsage};
+use super::{BtopSession, CardStacks, FeedDetailsSession, StatusView, ToggleAgentUsage};
 use crate::dashboard::{
     btop::{BtopWindowClosed, BtopWindowView},
     panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
@@ -14,6 +14,7 @@ impl StatusView {
     pub(super) fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
         let feeds = self.board.read(cx).status_feeds();
         self.carded = CardedTailnetDevices::from_status_feeds(feeds);
+        self.card_stacks = CardStacks::default();
         let usage = feeds
             .iter()
             .position(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)));
@@ -94,6 +95,7 @@ impl StatusView {
                 _btop: btop,
             },
         );
+        self.card_stacks.reveal.set(Some(index));
         cx.notify();
     }
 

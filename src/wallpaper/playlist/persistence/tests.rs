@@ -36,6 +36,7 @@ selection = "plain"
     assert_eq!(state.presence, PresenceSettings::default());
     assert!(!state.presence.enabled);
     assert!(!state.hide_app_icon);
+    assert!(!state.keep_awake);
     use crate::metrics::agent_usage::UsageRange;
     assert_eq!(state.usage_range, UsageRange::Week);
     state.usage_range = UsageRange::Quarter;
@@ -46,10 +47,12 @@ selection = "plain"
         camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
     };
     state.hide_app_icon = true;
+    state.keep_awake = true;
     state.save_status_playback(&path).unwrap();
     let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
     assert_eq!(saved.presence, state.presence);
     assert!(saved.hide_app_icon);
+    assert!(saved.keep_awake);
     assert_eq!(saved.usage_range, UsageRange::Quarter);
 
     state.presence.absence_timeout_seconds = NonZeroU32::new(5).unwrap();
@@ -164,11 +167,44 @@ fn failed_import_yields_solid_background_and_preserves_saved_selection() {
 }
 
 #[test]
-fn documented_state_file_loads_with_imported_wallpapers() {
+fn hand_written_state_file_needs_only_the_changed_keys() {
+    let (_directory, path) = temporary_playlist_state();
+    std::fs::write(&path, "").unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(state, StatusPlayback::default());
+
+    std::fs::write(&path, "keep_awake = true\n").unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    assert_eq!(
+        state,
+        StatusPlayback {
+            keep_awake: true,
+            ..StatusPlayback::default()
+        }
+    );
+}
+
+/// Return one TOML example from the "State file" section of the configuration guide.
+fn documented_state_example(index: usize) -> &'static str {
     let guide = include_str!("../../../../docs/configuration.md");
-    let (_, section) = guide.split_once("## Wallpaper state file").unwrap();
-    let (_, example) = section.split_once("```toml\n").unwrap();
-    let (example, _) = example.split_once("```").unwrap();
+    let (_, section) = guide.split_once("## State file").unwrap();
+    let example = section.split("```toml\n").nth(index + 1).unwrap();
+    example.split_once("```").unwrap().0
+}
+
+#[test]
+fn documented_custom_slideshow_plays() {
+    let (_directory, path) = temporary_playlist_state();
+    std::fs::write(&path, documented_state_example(1)).unwrap();
+    let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();
+    let playlist = state.playing_saved_playlist().unwrap();
+    assert_eq!(playlist.name, "Night");
+    assert_eq!(playlist.styles, [Preset(YolandaKokomi), Preset(CyreneBow)]);
+}
+
+#[test]
+fn documented_state_file_loads_with_imported_wallpapers() {
+    let example = documented_state_example(0);
     let (directory, path) = temporary_playlist_state();
     std::fs::write(&path, example).unwrap();
     let state = StatusPlayback::load_status_playback(Some(&path)).unwrap();

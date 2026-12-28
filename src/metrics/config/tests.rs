@@ -139,6 +139,32 @@ fn artwork_only_changes_keep_the_same_status_feeds() {
 }
 
 #[test]
+fn display_formats_keep_the_feeds_and_survive_a_profile_copy() {
+    let default = StatusConfig::default();
+    assert_eq!(default.clock_format, ClockFormat::Hours24);
+    assert_eq!(default.temperature_unit, TemperatureUnit::Celsius);
+
+    let text = "clock_format = '12h'\ntemperature_unit = 'fahrenheit'";
+    let config: StatusConfig = toml::from_str(text).unwrap();
+    assert_eq!(config.clock_format, ClockFormat::Hours12);
+    assert_eq!(config.temperature_unit, TemperatureUnit::Fahrenheit);
+    assert!(default.has_same_status_feeds(&config));
+    let saved = toml::to_string_pretty(&config).unwrap();
+    assert_eq!(toml::from_str::<StatusConfig>(&saved).unwrap(), config);
+
+    for (invalid, expected) in [
+        ("clock_format = '12'", "expected `24h` or `12h`"),
+        (
+            "temperature_unit = 'kelvin'",
+            "expected `celsius` or `fahrenheit`",
+        ),
+    ] {
+        let error = toml::from_str::<StatusConfig>(invalid).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn host_cards_keep_order_and_use_aliases_independent_of_sources() {
     let config: StatusConfig = toml::from_str(
         r#"

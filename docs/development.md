@@ -33,7 +33,7 @@ The runtime command needs Linux, a desktop session with KWin Wayland, D-Bus and 
 
 ## Desktop UI checks
 
-The separate Python driver uses synthetic profiles, a virtual KWin display and a small C++ input helper. It needs Python 3.12+, Qt 6, KWayland, Wayland client headers, pkg-config, a C++ compiler, Spectacle, ImageMagick and Tesseract. Camera checks use fixtures available only in debug builds.
+The separate Python driver uses synthetic profiles, a virtual KWin display and a small C++ input helper. It needs Python 3.12+, Qt 6, KWayland, libei, Wayland client headers, pkg-config, a C++ compiler, Spectacle, ImageMagick and Tesseract. Camera checks use fixtures available only in debug builds.
 
 ```sh
 cargo build --locked

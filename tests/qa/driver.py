@@ -23,7 +23,7 @@ GALLERY_REGION = (345, 106, 1230, 330)
 
 def build_qa_input(output: Path) -> None:
     flags = subprocess.check_output(
-        ["pkg-config", "--cflags", "--libs", "Qt6Core", "wayland-client"],
+        ["pkg-config", "--cflags", "--libs", "Qt6DBus", "libei-1.0", "wayland-client"],
         text=True,
     )
     subprocess.run(

@@ -279,7 +279,8 @@ pub(crate) fn main_filesystem(filesystems: &[GlancesFilesystem]) -> Option<&Glan
 }
 
 /// Picks the CPU temperature from Glances sensors: the CPU package sensor,
-/// then the AMD `Tctl` sensor, then the hottest core sensor.
+/// then the AMD `Tctl` sensor, then the hottest core sensor, then the hottest
+/// CPU or SoC thermal zone of an ARM board, such as `cpu_thermal 0`.
 pub(crate) fn cpu_temperature(sensors: &[GlancesSensor]) -> Option<f32> {
     let cores = || sensors.iter().filter(|s| s.kind == "temperature_core");
     cores()
@@ -292,6 +293,19 @@ pub(crate) fn cpu_temperature(sensors: &[GlancesSensor]) -> Option<f32> {
                 .map(|s| s.value)
                 .reduce(f32::max)
         })
+        .or_else(|| {
+            cores()
+                .filter(|s| is_arm_cpu_thermal_zone(&s.label))
+                .map(|s| s.value)
+                .reduce(f32::max)
+        })
+}
+
+/// Matches Linux thermal zone names by their CPU or SoC prefix. Other zones,
+/// such as `gpu_thermal`, do not match.
+fn is_arm_cpu_thermal_zone(label: &str) -> bool {
+    let zone = label.split(' ').next().unwrap_or_default();
+    zone == "soc_thermal" || (zone.starts_with("cpu") && zone.ends_with("thermal"))
 }
 
 #[cfg(test)]
@@ -392,5 +406,22 @@ mod tests {
         ];
         assert_eq!(cpu_temperature(&cores), Some(52.0));
         assert_eq!(cpu_temperature(&[sensor("acpitz 0", 27.0)]), None);
+    }
+
+    #[test]
+    fn falls_back_to_arm_cpu_thermal_zones() {
+        let others = [
+            sensor("gpu_thermal 0", 70.0),
+            sensor("rp1_adc 0", 65.0),
+            sensor("Composite", 60.0),
+            sensor("edge", 55.0),
+        ];
+        assert_eq!(cpu_temperature(&others), None);
+        for label in ["cpu_thermal 0", "cpu0_thermal 0", "soc_thermal 0"] {
+            let sensors = [sensor("gpu_thermal 0", 70.0), sensor(label, 48.0)];
+            assert_eq!(cpu_temperature(&sensors), Some(48.0), "{label}");
+        }
+        let cores = [sensor("cpu_thermal 0", 60.0), sensor("Core 0", 41.0)];
+        assert_eq!(cpu_temperature(&cores), Some(41.0));
     }
 }

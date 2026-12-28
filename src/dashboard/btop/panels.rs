@@ -5,11 +5,11 @@ use super::{
 use crate::{
     dashboard::{
         elements::status_column,
-        format::{status_percent_text, status_rate_text},
+        format::{format_temperature, status_percent_text, status_rate_text},
         graph::{cpu_graph, network_graph},
         theme::Scale,
     },
-    metrics::{HostHistory, HostMetrics},
+    metrics::{HostHistory, HostMetrics, TemperatureUnit},
 };
 use gpui::{
     BorderStyle, Bounds, ContentMask, FontWeight, Hsla, Pixels, Window, canvas, div, point,
@@ -22,6 +22,7 @@ pub(super) fn host_panels(
     palette: BtopPalette,
     host: &HostMetrics,
     history: &HostHistory,
+    unit: TemperatureUnit,
 ) -> gpui::Div {
     let theme = palette.theme;
     let section_row = |grow| {
@@ -45,7 +46,7 @@ pub(super) fn host_panels(
         .children(host.temperature_celsius.map(|celsius| {
             div()
                 .text_color(theme.muted())
-                .child(format!("{celsius:.0}°C"))
+                .child(format_temperature(celsius, unit))
         }));
     let cpu_history = status_column()
         .flex_1()

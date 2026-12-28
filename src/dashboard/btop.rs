@@ -16,7 +16,7 @@ use self::{palette::BtopPalette, panels::host_panels};
 use crate::{
     dashboard::{
         elements::{centered_row, outlined_panel_button, panel_button, status_column, status_text},
-        format::format_status_uptime,
+        format::{DisplayFormats, format_status_uptime},
         redraw::StatusRedrawTimer,
         theme::{Scale, StatusLayout},
     },
@@ -172,7 +172,13 @@ impl Render for BtopWindowView {
             })
             .unwrap_or_default();
         let body = if let Some(host) = host {
-            host_panels(s, palette, host, feed.host_history())
+            host_panels(
+                s,
+                palette,
+                host,
+                feed.host_history(),
+                cx.global::<DisplayFormats>().temperature,
+            )
         } else {
             let (message, error) = match (freshness, reading) {
                 (FeedFreshness::Offline, _) => ("No data", feed.last_poll_error()),

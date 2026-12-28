@@ -47,6 +47,24 @@ fn systemd_services_are_told_apart_from_desktop_scopes() {
         ),
         ("0::/user.slice/user-1000.slice/session-2.scope", false),
         (
+            r"0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-server\x2dstatus\x2ddisplay@autostart.service",
+            false,
+        ),
+        (
+            "1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app.slice/app-display@autostart.service",
+            false,
+        ),
+        // Only the autostart units of a user manager may update.
+        ("0::/system.slice/app-display@autostart.service", true),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-display@other.service",
+            true,
+        ),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/display@autostart.service",
+            true,
+        ),
+        (
             "4:memory:/other.service\n1:name=systemd:/system.slice/example.service",
             true,
         ),

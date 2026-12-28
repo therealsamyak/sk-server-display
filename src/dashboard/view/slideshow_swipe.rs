@@ -1,14 +1,16 @@
-//! Horizontal slideshow gestures and timed transitions.
+//! Drags on the dashboard: horizontal slideshow gestures with their timed
+//! transitions, and vertical scrolling of card stacks.
 
 use std::{
+    cell::Cell,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui::{
     AppContext as _, ClickEvent, Context, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, StyledImage as _, Window, div, img,
-    prelude::*, px,
+    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle, StyledImage as _, Window,
+    div, img, point, prelude::*, px,
 };
 use time::OffsetDateTime;
 
@@ -21,7 +23,7 @@ use crate::{
     wallpaper::WallpaperId,
 };
 
-/// Pointer movement required to classify a press as a swipe.
+/// Pointer movement required to classify a press as a drag.
 const SWIPE_SLOP: Pixels = px(12.);
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
 
@@ -56,36 +58,103 @@ pub(super) struct IncomingPanels {
     panels: Vec<Entity<FeedPanelView>>,
 }
 
+/// Scroll handles of one page, one for each card stack. The band has up to four.
+pub(super) type StackScrolls = [ScrollHandle; 4];
+
+/// Scroll state of the card stacks.
+#[derive(Default)]
+pub(super) struct CardStacks {
+    /// The visible pages. A page that leaves the screen loses its scroll offsets.
+    pages: Vec<(WallpaperId, StackScrolls)>,
+    drag: Option<StackDrag>,
+    /// Feed whose expanded card comes into view with the next frame.
+    pub(super) reveal: Cell<Option<usize>>,
+}
+
+/// A press on a stack that can scroll.
+struct StackDrag {
+    scroll: ScrollHandle,
+    origin: Point<Pixels>,
+    start_offset: Pixels,
+    scrolling: bool,
+}
+
+impl StackDrag {
+    fn scroll_to_pointer(&self, position: Point<Pixels>) {
+        let y = self.start_offset + position.y - self.origin.y;
+        let y = y.clamp(-self.scroll.max_offset().y, px(0.));
+        self.scroll.set_offset(point(px(0.), y));
+    }
+}
+
+impl CardStacks {
+    fn keep_pages(&mut self, visible: [Option<WallpaperId>; 2]) {
+        self.pages.retain(|(id, _)| visible.contains(&Some(*id)));
+        for id in visible.into_iter().flatten() {
+            if !self.pages.iter().any(|(page, _)| *page == id) {
+                self.pages.push((id, StackScrolls::default()));
+            }
+        }
+    }
+
+    pub(super) fn page_scrolls(&self, id: WallpaperId) -> StackScrolls {
+        self.pages
+            .iter()
+            .find(|(page, _)| *page == id)
+            .map(|(_, scrolls)| scrolls.clone())
+            .unwrap_or_default()
+    }
+
+    fn press_stack(&self, id: WallpaperId, position: Point<Pixels>) -> Option<StackDrag> {
+        let scroll = self
+            .page_scrolls(id)
+            .into_iter()
+            .find(|scroll| stack_overflows(scroll) && scroll.bounds().contains(&position))?;
+        Some(StackDrag {
+            origin: position,
+            start_offset: scroll.offset().y,
+            scrolling: false,
+            scroll,
+        })
+    }
+}
+
+/// Whether a stack has hidden cards. Layout rounding can leave part of a pixel.
+pub(super) fn stack_overflows(scroll: &ScrollHandle) -> bool {
+    scroll.max_offset().y > px(1.)
+}
+
 impl StatusView {
-    /// Track swipes above the cards that block wallpaper clicks.
-    pub(super) fn slideshow_drag_surface(&self, cx: &Context<Self>) -> Div {
+    /// Track drags above the cards that block wallpaper clicks.
+    pub(super) fn dashboard_drag_surface(&self, cx: &Context<Self>) -> Div {
         div()
             .absolute()
             .inset_0()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                    view.begin_swipe(event.position, cx);
+                    view.begin_drag(event.position, cx);
                     view.pointer_pressed = true;
                 }),
             )
             .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, window, cx| {
                 if event.button == MouseButton::Left {
-                    view.finish_slideshow_press(window, cx);
+                    view.finish_dashboard_press(window, cx);
                 }
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|view, _, window, cx| view.finish_slideshow_press(window, cx)),
+                cx.listener(|view, _, window, cx| view.finish_dashboard_press(window, cx)),
             )
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
                 if event.dragging() {
-                    view.drag_swipe(event.position, window, cx);
+                    view.move_drag(event.position, window, cx);
                 }
             }))
     }
 
-    fn finish_slideshow_press(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn finish_dashboard_press(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.card_stacks.drag = None;
         self.end_swipe(window, cx);
         if self.pointer_pressed {
             self.pointer_pressed = false;
@@ -164,9 +233,14 @@ impl StatusView {
         window.request_animation_frame();
     }
 
-    /// Track a press while a slideshow wallpaper can take gestures.
-    fn begin_swipe(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
+    /// Track a press while a slideshow wallpaper or a card stack can take gestures.
+    fn begin_drag(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
         self.swipe_consumed = false;
+        self.card_stacks.drag = if self.swipe_in_motion() {
+            None
+        } else {
+            self.card_stacks.press_stack(self.wallpaper.shown, position)
+        };
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
             && !self.slideshow_controls_active()
             && self.carousel.read(cx).playing_playlist().is_some()
@@ -175,17 +249,25 @@ impl StatusView {
         }
     }
 
-    /// Follow horizontal movement after it exceeds the tap tolerance.
-    fn drag_swipe(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let origin = match self.swipe {
-            Some(SlideshowSwipe::Pressed(origin) | SlideshowSwipe::Dragging { origin, .. }) => {
-                origin
-            }
+    /// Follow the pointer after it exceeds the tap tolerance: vertically with
+    /// the pressed card stack, horizontally with the slideshow.
+    fn move_drag(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.card_stacks.drag.as_ref().filter(|drag| drag.scrolling) {
+            drag.scroll_to_pointer(position);
+            cx.notify();
+            return;
+        }
+        let origin = match (&self.swipe, &self.card_stacks.drag) {
+            (
+                Some(SlideshowSwipe::Pressed(origin) | SlideshowSwipe::Dragging { origin, .. }),
+                _,
+            ) => *origin,
+            (None, Some(drag)) => drag.origin,
             _ => return,
         };
         let delta = position - origin;
         let horizontal = delta.x.abs();
-        if matches!(self.swipe, Some(SlideshowSwipe::Pressed(_))) {
+        if !matches!(self.swipe, Some(SlideshowSwipe::Dragging { .. })) {
             let vertical = delta.y.abs();
             if horizontal.max(vertical) < SWIPE_SLOP {
                 return;
@@ -193,6 +275,15 @@ impl StatusView {
             if vertical >= horizontal {
                 self.swipe = None;
                 self.swipe_consumed = true;
+                if let Some(drag) = &mut self.card_stacks.drag {
+                    drag.scrolling = true;
+                    drag.scroll_to_pointer(position);
+                    cx.notify();
+                }
+                return;
+            }
+            self.card_stacks.drag = None;
+            if self.swipe.is_none() {
                 return;
             }
         }
@@ -294,7 +385,10 @@ impl StatusView {
 
     /// Prepare the destination colors and views once per neighboring preset.
     pub(super) fn prepare_incoming_panels(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some((_, _, id)) = self.slide_positions(window, cx) else {
+        let incoming = self.slide_positions(window, cx).map(|(_, _, id)| id);
+        self.card_stacks
+            .keep_pages([Some(self.wallpaper.shown), incoming]);
+        let Some(id) = incoming else {
             for (_, details) in self.details.indexed_sessions_mut() {
                 details.incoming = None;
             }

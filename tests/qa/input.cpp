@@ -1,18 +1,75 @@
 #include <KWayland/Client/fakeinput.h>
 #include <KWayland/Client/registry.h>
 #include <QCoreApplication>
+#include <QDBusInterface>
+#include <QDBusReply>
+#include <QDBusUnixFileDescriptor>
 #include <QPointF>
+#include <QThread>
+#include <libei.h>
 #include <linux/input-event-codes.h>
 #include <wayland-client.h>
+
+#include <fcntl.h>
+#include <poll.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string_view>
 
+// Turn the wheel at the pointer. GPUI ignores the axis events of FakeInput,
+// because they have no wheel steps, so this uses the input emulation of KWin.
+static bool scrollWheel(int steps) {
+    QDBusInterface kwin(QStringLiteral("org.kde.KWin"), QStringLiteral("/org/kde/KWin/EIS/RemoteDesktop"),
+                        QStringLiteral("org.kde.KWin.EIS.RemoteDesktop"));
+    constexpr int pointerCapability = 2;
+    const QDBusReply<QDBusUnixFileDescriptor> socket = kwin.call(QStringLiteral("connectToEIS"), pointerCapability);
+    if (!socket.isValid()) {
+        return false;
+    }
+    std::unique_ptr<ei, decltype(&ei_unref)> client(ei_new_sender(nullptr), ei_unref);
+    if (ei_setup_backend_fd(client.get(), fcntl(socket.value().fileDescriptor(), F_DUPFD_CLOEXEC, 0)) != 0) {
+        return false;
+    }
+    pollfd ready{ei_get_fd(client.get()), POLLIN, 0};
+    while (poll(&ready, 1, 2000) > 0) {
+        ei_dispatch(client.get());
+        while (ei_event *next = ei_get_event(client.get())) {
+            std::unique_ptr<ei_event, decltype(&ei_event_unref)> event(next, ei_event_unref);
+            ei_device *device = ei_event_get_device(next);
+            switch (ei_event_get_type(next)) {
+            case EI_EVENT_SEAT_ADDED:
+                ei_seat_bind_capabilities(ei_event_get_seat(next), EI_DEVICE_CAP_POINTER,
+                                          EI_DEVICE_CAP_SCROLL, nullptr);
+                break;
+            case EI_EVENT_DEVICE_RESUMED:
+                if (ei_device_has_capability(device, EI_DEVICE_CAP_SCROLL)) {
+                    ei_device_start_emulating(device, 1);
+                    ei_device_scroll_discrete(device, 0, 120 * steps);
+                    ei_device_frame(device, ei_now(client.get()));
+                    ei_device_stop_emulating(device);
+                    // The reply shows that KWin has read the steps.
+                    auto *ping = ei_new_ping(client.get());
+                    ei_ping(ping);
+                    ei_ping_unref(ping);
+                }
+                break;
+            case EI_EVENT_PONG:
+                return true;
+            case EI_EVENT_DISCONNECT:
+                return false;
+            default:
+                break;
+            }
+        }
+    }
+    return false;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    if (argc < 2 || argc > 4) {
+    if (argc < 2 || argc > 6) {
         return 2;
     }
     const std::string_view action(argv[1]);
@@ -62,6 +119,30 @@ int main(int argc, char **argv) {
         if (action == "click") {
             input->requestPointerButtonClick(BTN_LEFT);
         }
+    } else if (action == "scroll" && argc == 5) {
+        // A positive count scrolls down.
+        input->requestPointerMoveAbsolute(QPointF(std::strtol(argv[2], nullptr, 10),
+                                                  std::strtol(argv[3], nullptr, 10)));
+        if (wl_display_roundtrip(display.get()) < 0
+            || !scrollWheel(std::strtol(argv[4], nullptr, 10))) {
+            std::fputs("Could not turn the wheel in the QA compositor.\n", stderr);
+            return 1;
+        }
+    } else if (action == "drag" && argc == 6) {
+        // KWin releases the button when this process ends, so one call makes the whole drag.
+        const QPointF start(std::strtol(argv[2], nullptr, 10), std::strtol(argv[3], nullptr, 10));
+        const QPointF end(std::strtol(argv[4], nullptr, 10), std::strtol(argv[5], nullptr, 10));
+        input->requestPointerMoveAbsolute(start);
+        // The app binds the pointer again when this new input device appears.
+        wl_display_roundtrip(display.get());
+        QThread::msleep(200);
+        input->requestPointerButtonPress(BTN_LEFT);
+        for (int step = 1; step <= 10; ++step) {
+            input->requestPointerMoveAbsolute(start + (end - start) * step / 10);
+            wl_display_roundtrip(display.get());
+            QThread::msleep(20);
+        }
+        input->requestPointerButtonRelease(BTN_LEFT);
     } else {
         return 2;
     }
