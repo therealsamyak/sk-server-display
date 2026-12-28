@@ -78,11 +78,13 @@ For one wallpaper, use `mode = "fixed"` and an ID as the `selection`.
 
 ## Sleep
 
-The display sleeps when the camera sees no person for the set time, and wakes when a person returns. Frames stay on the device.
+With camera detection on, the screen turns off when the camera sees no person for the set time, and on when a person returns. The computer stays awake. `keep_awake` then has no effect. Frames stay on the device.
 
 - Only one display can be connected.
 - Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
 - Windows and macOS need camera permission in the system settings.
+- While a person is in view, the computer does not lock itself for inactivity.
+- On Windows laptops, the computer must be plugged in. The screen also turns on and off while the computer is locked.
 
 ## Command line
 
