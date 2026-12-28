@@ -129,19 +129,27 @@ pub struct ScrutinyConfig {
     pub url: String,
     /// Glances URL of the computer with the disks, for used space.
     pub glances_url: Option<String>,
-    /// Mirrors to show as one row each.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub raid1: Vec<Raid1Config>,
+    /// Drives to join to one shared size.
+    #[serde(default, alias = "raid1", skip_serializing_if = "Vec::is_empty")]
+    pub raid: Vec<RaidConfig>,
 }
 
-/// Disks in one RAID 1 mirror.
+/// Drives in one RAID array.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Raid1Config {
-    /// Row label, such as `RAID 1`.
-    pub name: String,
+pub struct RaidConfig {
+    /// RAID level: 0, 1, 4, 5, 6 or 10.
+    #[serde(default = "default_raid_level")]
+    pub level: u8,
+    /// Name in configuration errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Device names in Scrutiny, such as `sda`.
     pub devices: Vec<String>,
+}
+
+fn default_raid_level() -> u8 {
+    1
 }
 
 /// Tailscale device list.
@@ -315,14 +323,14 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         ));
     }
     feeds.push(StatusFeedSpec::new(
-        "Usage".into(),
+        "AI Usage".into(),
         StatusCollector::Usage(UsageCollector::new(
             config.usage_proxy.clone(),
             config.usage_t3.clone(),
         )?),
     ));
     if let Some(scrutiny) = &config.scrutiny {
-        check_raid1_mirrors(&scrutiny.raid1)?;
+        check_raid_arrays(&scrutiny.raid)?;
         let glances = scrutiny
             .glances_url
             .as_deref()
@@ -342,7 +350,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
                 base_url: source_url(&scrutiny.url).context("invalid Scrutiny URL")?,
                 agent: agent(DISK_POLL_INTERVAL),
                 glances,
-                raid1: scrutiny.raid1.clone(),
+                raid: scrutiny.raid.clone(),
             }),
         ));
     }
@@ -355,19 +363,24 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
     Ok(feeds)
 }
 
-fn check_raid1_mirrors(mirrors: &[Raid1Config]) -> anyhow::Result<()> {
+fn check_raid_arrays(arrays: &[RaidConfig]) -> anyhow::Result<()> {
     let mut devices = HashSet::new();
-    for mirror in mirrors {
-        let name = mirror.name.trim();
-        ensure!(!name.is_empty(), "RAID 1 name must not be empty");
+    for array in arrays {
+        let level = array.level;
+        let name = array.name.clone().unwrap_or(format!("RAID {level}"));
         ensure!(
-            mirror.devices.len() >= 2,
-            "RAID 1 mirror {name} needs at least two devices"
+            matches!(level, 0 | 1 | 4 | 5 | 6 | 10),
+            "{name}: RAID level {level} is not supported, use 0, 1, 4, 5, 6 or 10"
         );
-        for device in &mirror.devices {
+        let least = if level == 6 { 3 } else { 2 };
+        ensure!(
+            array.devices.len() >= least,
+            "{name} needs at least {least} devices"
+        );
+        for device in &array.devices {
             ensure!(
                 devices.insert(device),
-                "device {device} is listed more than once in the RAID 1 mirrors"
+                "device {device} is listed more than once in the RAID arrays"
             );
         }
     }

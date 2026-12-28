@@ -98,11 +98,11 @@ pub struct DiskHealth {
     pub temperature_celsius: Option<f32>,
 }
 
-/// Disk volume: one drive, or the drives of one RAID 1 mirror with their shared space.
+/// Disk volume: one drive, or the drives of one RAID array with their shared space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskVolume {
-    /// Label of the mirror. `None` for one drive.
-    pub mirror_name: Option<String>,
+    /// `None` for one drive.
+    pub raid_level: Option<u8>,
     pub drives: Vec<DiskHealth>,
     pub used_bytes: Option<u64>,
     pub capacity_bytes: Option<u64>,
@@ -111,7 +111,7 @@ pub struct DiskVolume {
 impl From<DiskHealth> for DiskVolume {
     fn from(drive: DiskHealth) -> Self {
         Self {
-            mirror_name: None,
+            raid_level: None,
             used_bytes: drive.used_bytes,
             capacity_bytes: drive.capacity_bytes,
             drives: vec![drive],

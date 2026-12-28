@@ -6,7 +6,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 
 use crate::metrics::{
-    config::Raid1Config,
+    config::RaidConfig,
     model::{DiskHealth, DiskState, DiskVolume},
 };
 
@@ -19,7 +19,7 @@ pub struct ScrutinyCollector {
     pub agent: ureq::Agent,
     /// Source of used space, which Scrutiny does not report.
     pub glances: Option<GlancesCollector>,
-    pub raid1: Vec<Raid1Config>,
+    pub raid: Vec<RaidConfig>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +66,7 @@ impl ScrutinyCollector {
                 Err(error) => log::warn!("no used space for the disks: {error:#}"),
             }
         }
-        Ok(combine_raid1_mirrors(disks, &self.raid1))
+        Ok(join_raid_arrays(disks, &self.raid))
     }
 }
 
@@ -116,13 +116,33 @@ fn add_used_space(disks: &mut [DiskHealth], filesystems: &[GlancesFilesystem]) {
     }
 }
 
-/// Groups the drives of each mirror, and sorts the volumes by their first drive.
-fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) -> Vec<DiskVolume> {
+/// Space for data in a RAID array, from the capacity of its drives.
+fn raid_capacity(array: &RaidConfig, drives: &[DiskHealth]) -> Option<u64> {
+    let capacities: Vec<u64> = drives
+        .iter()
+        .filter_map(|drive| drive.capacity_bytes)
+        .collect();
+    let smallest = capacities.iter().copied().min()?;
+    if array.level == 1 {
+        return Some(smallest);
+    }
+    let count = array.devices.len() as u64;
+    // Other levels need the capacity of each drive.
+    (capacities.len() as u64 == count).then(|| match array.level {
+        0 => capacities.iter().sum(),
+        10 => smallest * count / 2,
+        6 => smallest * (count - 2),
+        _ => smallest * (count - 1),
+    })
+}
+
+/// Joins the drives of each RAID array, and sorts the volumes by their first drive.
+fn join_raid_arrays(mut disks: Vec<DiskHealth>, arrays: &[RaidConfig]) -> Vec<DiskVolume> {
     let mut volumes = Vec::new();
-    for mirror in mirrors {
+    for array in arrays {
         let (mut drives, others): (Vec<_>, Vec<_>) = disks
             .into_iter()
-            .partition(|disk| mirror.devices.contains(&disk.device));
+            .partition(|disk| array.devices.contains(&disk.device));
         disks = others;
         // The same name on several hosts: keep the drives apart instead of guessing.
         let mut names = HashSet::new();
@@ -130,7 +150,7 @@ fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) ->
             volumes.extend(drives.into_iter().map(DiskVolume::from));
             continue;
         }
-        // A btrfs mirror is listed under one drive. Another drive can still
+        // A btrfs array is listed under one drive. Another drive can still
         // hold a small boot partition, so use the largest.
         let filesystem = drives
             .iter()
@@ -139,10 +159,10 @@ fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) ->
         let used_bytes = filesystem.and_then(|drive| drive.used_bytes);
         let capacity_bytes = match filesystem {
             Some(drive) => drive.capacity_bytes,
-            None => drives.iter().filter_map(|drive| drive.capacity_bytes).min(),
+            None => raid_capacity(array, &drives),
         };
         // A drive that Scrutiny does not report stays visible as unknown.
-        for device in &mirror.devices {
+        for device in &array.devices {
             if !drives.iter().any(|drive| drive.device == *device) {
                 drives.push(DiskHealth {
                     device: device.clone(),
@@ -155,7 +175,7 @@ fn combine_raid1_mirrors(mut disks: Vec<DiskHealth>, mirrors: &[Raid1Config]) ->
         }
         drives.sort_by(|a, b| a.device.cmp(&b.device));
         volumes.push(DiskVolume {
-            mirror_name: Some(mirror.name.trim().into()),
+            raid_level: Some(array.level),
             drives,
             used_bytes,
             capacity_bytes,
@@ -233,9 +253,10 @@ mod tests {
         }
     }
 
-    fn mirror() -> [Raid1Config; 1] {
-        [Raid1Config {
-            name: "RAID 1".into(),
+    fn mirror() -> [RaidConfig; 1] {
+        [RaidConfig {
+            level: 1,
+            name: None,
             devices: vec!["sda".into(), "sdb".into()],
         }]
     }
@@ -300,9 +321,9 @@ mod tests {
             disk("sdb", 900, DiskState::FailedScrutiny, 36.),
             disk("sdc", 500, DiskState::Passed, 30.),
         ];
-        let volumes = combine_raid1_mirrors(disks.clone(), &mirror());
+        let volumes = join_raid_arrays(disks.clone(), &mirror());
         assert_eq!(volumes.len(), 2);
-        assert_eq!(volumes[0].mirror_name.as_deref(), Some("RAID 1"));
+        assert_eq!(volumes[0].raid_level, Some(1));
         assert_eq!(volumes[0].drives, disks[..2]);
         assert_eq!(volumes[0].used_bytes, None);
         assert_eq!(volumes[0].capacity_bytes, Some(900));
@@ -313,15 +334,42 @@ mod tests {
             filesystem("/dev/sdb1", 300, 850),
         ];
         add_used_space(&mut disks, &filesystems);
-        let volumes = combine_raid1_mirrors(disks, &mirror());
+        let volumes = join_raid_arrays(disks, &mirror());
         assert_eq!(volumes[0].used_bytes, Some(300));
         assert_eq!(volumes[0].capacity_bytes, Some(850));
     }
 
     #[test]
+    fn raid_capacity_follows_the_level() {
+        let drives: Vec<_> = ["sda", "sdb", "sdc", "sdd"]
+            .map(|name| disk(name, 1000, DiskState::Passed, 30.))
+            .into();
+        let capacity = |level, drives: &[DiskHealth]| {
+            let array = RaidConfig {
+                level,
+                name: None,
+                devices: ["sda", "sdb", "sdc", "sdd"].map(String::from).into(),
+            };
+            raid_capacity(&array, drives)
+        };
+        for (level, expected) in [
+            (0, 4000),
+            (1, 1000),
+            (4, 3000),
+            (5, 3000),
+            (6, 2000),
+            (10, 2000),
+        ] {
+            assert_eq!(capacity(level, &drives), Some(expected), "RAID {level}");
+        }
+        assert_eq!(capacity(1, &drives[1..]), Some(1000));
+        assert_eq!(capacity(5, &drives[1..]), None);
+    }
+
+    #[test]
     fn mirror_shows_a_missing_drive_as_unknown() {
         let states = |disks| {
-            combine_raid1_mirrors(disks, &mirror())[0]
+            join_raid_arrays(disks, &mirror())[0]
                 .drives
                 .iter()
                 .map(|drive| (drive.device.clone(), drive.state))
@@ -344,6 +392,6 @@ mod tests {
             disk("sdb", 1000, DiskState::Passed, 33.),
         ];
         let separate: Vec<DiskVolume> = disks.iter().cloned().map(DiskVolume::from).collect();
-        assert_eq!(combine_raid1_mirrors(disks, &mirror()), separate);
+        assert_eq!(join_raid_arrays(disks, &mirror()), separate);
     }
 }

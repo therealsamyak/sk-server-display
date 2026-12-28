@@ -22,7 +22,7 @@ In **Settings**, press **Ctrl+F** (**Command+F** on macOS) to search the current
 
 ### `clock_format`
 
-Format of the clock and the hour labels in the Usage chart, `"24h"` or `"12h"`. Default `"24h"`.
+Format of the clock and the hour labels in the AI Usage chart, `"24h"` or `"12h"`. Default `"24h"`.
 
 ```toml
 clock_format = "12h"
@@ -215,15 +215,18 @@ A disk shows only its capacity if Glances does not answer or lists no file syste
 
 When a disk has not passed, its state replaces its temperature to make room for used space.
 
-### `scrutiny.raid1`
+### `scrutiny.raid`
 
-Optional RAID 1 mirrors. Each disk keeps its own temperature and state, and lines join the disks of a mirror to their shared space. Use the device names from Scrutiny, and list each device once.
+Optional RAID arrays. Each disk keeps its own temperature and state. Lines join the disks of an array to their shared space, with the RAID level above the line.
 
 ```toml
-[[scrutiny.raid1]]
-name = "RAID 1"
+[[scrutiny.raid]]
+level = 1
 devices = ["sda", "sdb"]
 ```
+
+- `level` is 0, 1, 4, 5, 6 or 10. Default 1.
+- `devices` has the device names from Scrutiny. List each device once.
 
 If Scrutiny does not report one of the disks, that disk shows as unknown. If several computers use one of the device names, the disks are not joined.
 
@@ -309,7 +312,7 @@ The file also holds these settings. Put `keep_awake`, `usage_range` and `hide_ap
 | Key | Values | Default |
 | --- | --- | --- |
 | `keep_awake` | `true` or `false`. The **Stay awake** choice from the toolbar. The app applies it at each start. | `false` |
-| `usage_range` | `"24h"`, `"7d"`, `"30d"` or `"90d"`. The range on the **Usage** card. | `"7d"` |
+| `usage_range` | `"24h"`, `"7d"`, `"30d"` or `"90d"`. The range on the **AI Usage** card. | `"7d"` |
 | `hide_app_icon` | `true` or `false`. See [App icon](#app-icon). | `false` |
 | `[presence]` | Camera detection. See [Sleep](#sleep). Set both `enabled` (`true` or `false`) and `absence_timeout_seconds` (`10` to `86400`). `camera` is an optional camera ID. | Off, `300` |
 

@@ -146,7 +146,8 @@ pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
     let top = peak.unwrap_or_default() as f64;
     let width = s(1.5);
     div()
-        .flex_none()
+        .flex_shrink(1000.)
+        .min_w(s(48.))
         .w(relative(0.42))
         .max_w(s(168.))
         .h(s(26.))

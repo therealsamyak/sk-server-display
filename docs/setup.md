@@ -15,7 +15,7 @@ Set up only the services that you want to see. The display must be able to reach
 | Computers without Glances | [Tailscale](https://tailscale.com/) on that computer and on the display | The device name in Tailscale |
 | **Services** | [Uptime Kuma](https://github.com/louislam/uptime-kuma) with a public status page | Its URL and the page slug |
 | **Disks** | [Scrutiny](https://github.com/AnalogJ/scrutiny) | Its URL. For used space, also a Glances URL. |
-| **Usage** | Codex or Claude Code on the display computer, T3 Code servers, or your own usage endpoint | See [step 3](#3-choose-a-usage-source) |
+| **AI Usage** | Codex or Claude Code on the display computer, T3 Code servers, or your own usage endpoint | See [step 3](#3-choose-a-usage-source) |
 
 The app cannot sign in to Glances, Uptime Kuma or Scrutiny. Each must answer without a password or sign-in page. Keep them on a private network.
 
@@ -23,7 +23,7 @@ HTTPS certificates must come from a public certificate authority. The app does n
 
 Tailscale is optional. On a LAN without Tailscale, start with the [LAN example](../config.lan.example.toml).
 
-The Disks card can also show used space and [RAID 1 mirrors](configuration.md#scrutiny). Glances in a container sees only the file systems that are mounted into the container.
+The Disks card can also show used space and [RAID arrays](configuration.md#scrutinyraid). Glances in a container sees only the file systems that are mounted into the container.
 
 ## 2. Write the configuration
 
@@ -70,7 +70,7 @@ Put top-level keys, such as `preset_wallpapers`, above the first `[table]` or `[
 - **Several computers with T3 Code:** add `[usage_t3]`, then [pair the display](configuration.md#pair-with-a-t3-code-server) once with each server.
 - **Another tool:** add `[usage_proxy]` and serve the [documented JSON](configuration.md#usage_proxy) from your own endpoint.
 
-To keep the **Usage** card hidden, add neither table. Then start the app with `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set to an empty folder.
+To keep the **AI Usage** card hidden, add neither table. Then start the app with `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set to an empty folder.
 
 ## 4. Choose wallpapers
 

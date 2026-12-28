@@ -41,9 +41,10 @@ pub(super) fn summary_panel(
     compact: bool,
 ) -> Div {
     let theme = StatusTheme(view.style.palette);
+    let is_usage = matches!(view.feed.spec.collector, StatusCollector::Usage(_));
     let (padding, gap) = if compact {
         (12., 8.)
-    } else if matches!(view.feed.spec.collector, StatusCollector::Usage(_)) {
+    } else if is_usage {
         (USAGE_FRAME_PADDING, USAGE_FRAME_GAP)
     } else {
         (DETAIL_FRAME_PADDING, DETAIL_FRAME_GAP)
@@ -96,6 +97,10 @@ pub(super) fn summary_panel(
             div()
                 .flex_1()
                 .min_w_0()
+                // The graph gives way to the complete title.
+                .when(is_usage, |title| {
+                    title.flex_basis(gpui::auto()).flex_shrink_0()
+                })
                 .font_family(kind.title_family)
                 .text_size(s(17.))
                 .when(kind.title_semibold, |title| {

@@ -10,7 +10,7 @@ fn example_and_empty_config_enable_only_local_metrics() {
         assert_eq!(feeds.len(), 2);
         assert_eq!(feeds[0].title, "This machine");
         assert_eq!(feeds[0].source, "local");
-        assert_eq!(feeds[1].title, "Usage");
+        assert_eq!(feeds[1].title, "AI Usage");
     }
 }
 
@@ -67,7 +67,7 @@ fn every_option_in_the_example_configs_loads() {
                 "Office server",
                 "Travel laptop",
                 "Services",
-                "Usage",
+                "AI Usage",
                 "Disks",
                 "Tailnet"
             ]
@@ -201,7 +201,7 @@ fn host_cards_keep_order_and_use_aliases_independent_of_sources() {
             ("Office server", "Glances", None),
             ("Travel laptop", "Tailscale", Some("laptop")),
             ("Wall display", "local", None),
-            ("Usage", "sessions", None),
+            ("AI Usage", "sessions", None),
         ]
     );
 }
@@ -237,29 +237,31 @@ fn refresh_rejects_an_invalid_usage_proxy_before_replacing_the_board() {
 }
 
 #[test]
-fn scrutiny_checks_the_glances_url_and_raid1_mirrors() {
+fn scrutiny_checks_the_glances_url_and_raid_arrays() {
     let load = |extra: &str| {
         let text = format!("[scrutiny]\nurl = 'https://disks.example.com'\n{extra}");
         let config: StatusConfig = toml::from_str(&text).unwrap();
         // A portable profile writes the configuration again.
         let saved = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<StatusConfig>(&saved).unwrap(), config);
-        assert_eq!(saved.contains("raid1"), extra.contains("raid1"));
+        assert_eq!(saved.contains("raid"), extra.contains("raid"));
         build_status_feeds(&config)
     };
-    let mirror = |name: &str, devices: &str| {
-        format!("[[scrutiny.raid1]]\nname = '{name}'\ndevices = {devices}\n")
+    let array = |level: u8, devices: &str| {
+        format!("[[scrutiny.raid]]\nlevel = {level}\ndevices = {devices}\n")
     };
-    let first = mirror("RAID 1", "['sda', 'sdb']");
+    let first = array(1, "['sda', 'sdb']");
     assert!(load("").is_ok());
     assert!(load("glances_url = 'http://glances.example.com:61208'").is_ok());
-    assert!(load(&(first.clone() + &mirror("Backup", "['sdc', 'sdd']"))).is_ok());
+    assert!(load(&(first.clone() + &array(5, "['sdc', 'sdd', 'sde']"))).is_ok());
+    assert!(load("[[scrutiny.raid1]]\nname = 'RAID 1'\ndevices = ['sda', 'sdb']").is_ok());
     for invalid in [
         "glances_url = 'ftp://glances.example.com'".to_string(),
-        mirror(" ", "['sda', 'sdb']"),
-        mirror("RAID 1", "['sda']"),
-        mirror("RAID 1", "['sda', 'sda']"),
-        first + &mirror("Backup", "['sdb', 'sdc']"),
+        array(2, "['sda', 'sdb']"),
+        array(1, "['sda']"),
+        array(6, "['sda', 'sdb']"),
+        array(1, "['sda', 'sda']"),
+        first + &array(1, "['sdb', 'sdc']"),
     ] {
         assert!(load(&invalid).is_err(), "accepted {invalid}");
     }

@@ -77,9 +77,8 @@ fn disk_state_label(state: DiskState) -> &'static str {
     match state {
         DiskState::Unknown => "unknown",
         DiskState::Passed => "",
-        DiskState::FailedSmart => "SMART fail",
         DiskState::FailedScrutiny => "threshold",
-        DiskState::FailedBoth => "failed",
+        DiskState::FailedSmart | DiskState::FailedBoth => "error",
     }
 }
 
@@ -112,11 +111,13 @@ fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
 /// Space between two list rows, in design pixels.
 const LIST_ROW_GAP: f32 = 8.;
 
-/// Lines from the drives of a volume to its size. The lines of a mirror meet
-/// in one, and one drive has a straight line.
-fn disk_volume_lines(s: Scale, drives: usize, color: Hsla) -> impl IntoElement {
-    let [gap, joint, radius, width] = [LIST_ROW_GAP, 12., 5., 1.5].map(s);
-    canvas(
+/// Lines from the drives of a volume to its size. The lines of a RAID array meet
+/// in one, with the RAID level above it. One drive has a straight line.
+fn disk_volume_lines(s: Scale, volume: &DiskVolume, line: Hsla, text: Hsla) -> Div {
+    const JOINT: f32 = 10.;
+    let drives = volume.drives.len();
+    let [gap, joint, radius, width] = [LIST_ROW_GAP, JOINT, 5., 1.5].map(s);
+    let lines = canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
             let row = (bounds.size.height + gap) / drives as f32;
@@ -142,14 +143,31 @@ fn disk_volume_lines(s: Scale, drives: usize, color: Hsla) -> impl IntoElement {
             lines.move_to(point(if drives > 1 { joint } else { left }, middle));
             lines.line_to(point(right, middle));
             match lines.build() {
-                Ok(path) => window.paint_path(path, color),
+                Ok(path) => window.paint_path(path, line),
                 Err(error) => log::debug!("disk lines not drawn: {error}"),
             }
         },
     )
-    .flex_1()
-    .min_w(s(18.))
-    .self_stretch()
+    .absolute()
+    .inset_0();
+    div()
+        .relative()
+        .flex_1()
+        .min_w(s(20.))
+        .self_stretch()
+        .child(lines)
+        .children(volume.raid_level.map(|level| {
+            div()
+                .absolute()
+                .left(s(JOINT + 4.))
+                .bottom(relative(0.5))
+                .pb(s(2.))
+                .whitespace_nowrap()
+                .text_size(s(11.))
+                .line_height(relative(1.))
+                .text_color(text)
+                .child(level.to_string())
+        }))
 }
 
 pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
@@ -209,20 +227,12 @@ pub(super) fn disks_panel(s: Scale, view: &FeedView) -> Div {
                     .gap(s(LIST_ROW_GAP))
                     .children(volume.drives.iter().map(drive_row)),
             )
-            .child(disk_volume_lines(s, volume.drives.len(), line_color))
+            .child(disk_volume_lines(s, volume, line_color, theme.muted()))
             .child(
-                status_column()
+                div()
                     .flex_none()
-                    .items_end()
                     .whitespace_nowrap()
                     .text_color(theme.muted())
-                    .children(volume.mirror_name.clone().map(|name| {
-                        div()
-                            .max_w(s(146.))
-                            .truncate()
-                            .text_size(s(12.))
-                            .child(name)
-                    }))
                     .child(disk_size_text(volume)),
             )
     });
@@ -299,14 +309,14 @@ mod tests {
             disk_detail_text(&drive(state), TemperatureUnit::Fahrenheit, shows_usage)
         };
         assert_eq!(text(DiskState::Passed, true), "104°F");
-        assert_eq!(text(DiskState::FailedSmart, true), "SMART fail");
-        assert_eq!(text(DiskState::FailedSmart, false), "104°F SMART fail");
+        assert_eq!(text(DiskState::FailedSmart, true), "error");
+        assert_eq!(text(DiskState::FailedSmart, false), "104°F error");
         for state in [
             DiskState::Unknown,
             DiskState::FailedScrutiny,
             DiskState::FailedBoth,
         ] {
-            assert!(text(state, true).len() <= "SMART fail".len());
+            assert!(text(state, true).len() <= "threshold".len());
         }
     }
 
@@ -314,7 +324,7 @@ mod tests {
     fn disk_size_shows_used_space_when_known() {
         const GIB: u64 = 1 << 30;
         let mut volume = DiskVolume {
-            mirror_name: None,
+            raid_level: None,
             drives: vec![],
             used_bytes: Some(450 * GIB),
             capacity_bytes: Some(900 * GIB),
