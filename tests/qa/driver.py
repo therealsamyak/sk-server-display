@@ -120,14 +120,15 @@ def click_qa_word(
     send_qa_input(helper, session, "click", str(x), str(y))
 
 
-def click_camera_detection_switch(
-    helper: Path, session: NestedSession, words: list[dict[str, str]],
+def click_settings_switch(
+    helper: Path, session: NestedSession, words: list[dict[str, str]], label: str,
 ) -> None:
     # The switch has no text. It ends the 640-pixel row that starts with its label.
-    for index, word in enumerate(words[:-2]):
-        if [entry["text"] for entry in words[index:index + 3]] == ["Use", "camera", "detection"]:
+    wanted = label.split()
+    for index, word in enumerate(words):
+        if [entry["text"] for entry in words[index:index + len(wanted)]] == wanted:
             x = int(word["left"]) + 640 - 22
             y = int(word["top"]) + int(word["height"]) // 2
             send_qa_input(helper, session, "click", str(x), str(y))
             return
-    raise DashboardCheckFailed("The camera detection switch is missing")
+    raise DashboardCheckFailed(f"The switch {label!r} is missing")

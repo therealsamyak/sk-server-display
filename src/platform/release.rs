@@ -4,11 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, ensure};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use ureq::{Agent, Body, http::Response};
 
-const RELEASE_API: &str =
-    "https://api.github.com/repos/therealsamyak/sk-server-display/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/therealsamyak/sk-server-display/releases";
 const RELEASE_DOWNLOADS: &str =
     "https://github.com/therealsamyak/sk-server-display/releases/download";
 const MAX_BUILD_SIZE: u64 = 1024 * 1024 * 1024;
@@ -56,7 +55,8 @@ struct GithubAsset {
 }
 
 /// Check GitHub for an anonymous public release that updates the installed build.
-pub(crate) fn check_display_release() -> anyhow::Result<ReleaseCheck> {
+/// `release_candidates` also offers versions that GitHub marks as prereleases.
+pub(crate) fn check_display_release(release_candidates: bool) -> anyhow::Result<ReleaseCheck> {
     #[cfg(debug_assertions)]
     let fixture = std::env::var("STATUS_DISPLAY_UPDATE_FIXTURE_PORT")
         .ok()
@@ -66,7 +66,7 @@ pub(crate) fn check_display_release() -> anyhow::Result<ReleaseCheck> {
     let fixture: Option<String> = None;
     let endpoints = fixture
         .as_ref()
-        .map(|root| (format!("{root}/latest"), format!("{root}/download")));
+        .map(|root| (format!("{root}/releases"), format!("{root}/download")));
     let (api, downloads) = endpoints
         .as_ref()
         .map_or((RELEASE_API, RELEASE_DOWNLOADS), |(api, downloads)| {
@@ -85,7 +85,12 @@ pub(crate) fn check_display_release() -> anyhow::Result<ReleaseCheck> {
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("Invalid installed version.")?;
     let asset = asset_name(std::env::consts::OS, std::env::consts::ARCH);
-    check_release(agent, api, downloads, &current, &asset)
+    let release = if release_candidates {
+        newest_release(&agent, api)?
+    } else {
+        latest_stable_release(&agent, api)?
+    };
+    select_release_update(agent, release, downloads, &current, &asset)
 }
 
 fn asset_name(os: &str, arch: &str) -> String {
@@ -93,35 +98,67 @@ fn asset_name(os: &str, arch: &str) -> String {
     format!("server-status-display-{os}-{arch}{extension}")
 }
 
-fn check_release(
-    agent: Agent,
-    api: &str,
-    downloads: &str,
-    installed: &Version,
-    asset: &str,
-) -> anyhow::Result<ReleaseCheck> {
+/// The release that GitHub marks as latest, which is never a release candidate.
+fn latest_stable_release(agent: &Agent, api: &str) -> anyhow::Result<Option<GithubRelease>> {
+    let release = read_github_releases::<GithubRelease>(agent, &format!("{api}/latest"))?;
+    Ok(release.filter(|release| !release.draft && !release.prerelease))
+}
+
+/// The highest version among the recent releases, including release candidates.
+fn newest_release(agent: &Agent, api: &str) -> anyhow::Result<Option<GithubRelease>> {
+    let releases =
+        read_github_releases::<Vec<GithubRelease>>(agent, &format!("{api}?per_page=20"))?;
+    Ok(releases
+        .into_iter()
+        .flatten()
+        .filter(|release| !release.draft)
+        .filter_map(|release| Some((release_version(&release).ok()?, release)))
+        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .map(|(_, release)| release))
+}
+
+fn release_version(release: &GithubRelease) -> anyhow::Result<Version> {
+    let tag = &release.tag_name;
+    Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+        .context("The release tag is not a version number.")
+}
+
+/// Read a GitHub releases URL. A private or empty repository gives no value.
+fn read_github_releases<T: DeserializeOwned>(
+    agent: &Agent,
+    url: &str,
+) -> anyhow::Result<Option<T>> {
     let mut response = match agent
-        .get(api)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
     {
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(ReleaseCheck::Unavailable),
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
         Err(error) => return Err(error).context("Could not check GitHub for updates."),
     };
-    let release = response
+    response
         .body_mut()
         .with_config()
-        .limit(1024 * 1024)
-        .read_json::<GithubRelease>()
-        .context("Could not read the latest release.")?;
-    if release.draft || release.prerelease {
+        .limit(4 * 1024 * 1024)
+        .read_json()
+        .map(Some)
+        .context("Could not read the latest release.")
+}
+
+fn select_release_update(
+    agent: Agent,
+    release: Option<GithubRelease>,
+    downloads: &str,
+    installed: &Version,
+    asset: &str,
+) -> anyhow::Result<ReleaseCheck> {
+    let Some(release) = release else {
         return Ok(ReleaseCheck::Unavailable);
-    }
+    };
+    let version = release_version(&release)?;
     let tag = &release.tag_name;
-    let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
-        .context("The release tag is not a version number.")?;
     if version.cmp_precedence(installed).is_le() {
         return Ok(ReleaseCheck::Current);
     }
@@ -164,6 +201,7 @@ mod tests {
         status: &str,
         body: serde_json::Value,
         version: &str,
+        release_candidates: bool,
     ) -> anyhow::Result<ReleaseCheck> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -192,7 +230,12 @@ mod tests {
             let mut request = BufReader::new((&mut stream).take(16 * 1024));
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET /latest "));
+            let path = if release_candidates {
+                "GET /releases?per_page=20 "
+            } else {
+                "GET /releases/latest "
+            };
+            assert!(line.starts_with(path), "{line}");
             while line != "\r\n" {
                 line.clear();
                 assert_ne!(
@@ -207,18 +250,26 @@ mod tests {
                 wire.len()
             ).unwrap();
         });
-        let agent = Agent::config_builder()
+        let agent: Agent = Agent::config_builder()
             .proxy(None)
             .timeout_global(Some(Duration::from_secs(3)))
             .build()
             .into();
-        let result = check_release(
-            agent,
-            &format!("{root}/latest"),
-            &format!("{root}/download"),
-            &Version::parse(version).unwrap(),
-            &asset_name("windows", "aarch64"),
-        );
+        let api = format!("{root}/releases");
+        let release = if release_candidates {
+            newest_release(&agent, &api)
+        } else {
+            latest_stable_release(&agent, &api)
+        };
+        let result = release.and_then(|release| {
+            select_release_update(
+                agent,
+                release,
+                &format!("{root}/download"),
+                &Version::parse(version).unwrap(),
+                &asset_name("windows", "aarch64"),
+            )
+        });
         server.join().unwrap();
         result
     }
@@ -231,7 +282,7 @@ mod tests {
             {"name": "server-status-display-windows-aarch64.exe", "size": 20, "digest": format!("sha256:{digest}")}
         ]});
         let ReleaseCheck::Available(update) =
-            mocked_release("200 OK", release.clone(), "0.9.0").unwrap()
+            mocked_release("200 OK", release.clone(), "0.9.0", false).unwrap()
         else {
             panic!("expected an available ARM64 update");
         };
@@ -244,7 +295,7 @@ mod tests {
                 .ends_with("/v0.12.0/server-status-display-windows-aarch64.exe")
         );
         assert!(matches!(
-            mocked_release("200 OK", release, "0.12.0").unwrap(),
+            mocked_release("200 OK", release, "0.12.0", false).unwrap(),
             ReleaseCheck::Current
         ));
     }
@@ -252,7 +303,61 @@ mod tests {
     #[test]
     fn reports_an_unavailable_private_release() {
         assert!(matches!(
-            mocked_release("404 Not Found", json!({"message": "Not Found"}), "0.1.0").unwrap(),
+            mocked_release(
+                "404 Not Found",
+                json!({"message": "Not Found"}),
+                "0.1.0",
+                false
+            )
+            .unwrap(),
+            ReleaseCheck::Unavailable
+        ));
+    }
+
+    #[test]
+    fn offers_release_candidates_only_when_asked() {
+        let release = |tag: &str, draft: bool| {
+            json!({"tag_name": tag, "draft": draft, "prerelease": tag.contains('-'), "assets": [
+                {"name": "server-status-display-windows-aarch64.exe", "size": 20,
+                 "digest": format!("sha256:{}", "a".repeat(64))}
+            ]})
+        };
+        // GitHub sorts by date, so an old version line can come first.
+        let releases = json!([
+            release("v0.2.3", false),
+            release("v0.4.0-rc1", true),
+            release("nightly", false),
+            release("v0.3.0-rc2", false),
+            release("v0.3.0-rc3", false),
+        ]);
+        let offered = |releases: &serde_json::Value, installed| match mocked_release(
+            "200 OK",
+            releases.clone(),
+            installed,
+            true,
+        )
+        .unwrap()
+        {
+            ReleaseCheck::Available(update) => Some(update.version.to_string()),
+            _ => None,
+        };
+        assert_eq!(offered(&releases, "0.2.2").as_deref(), Some("0.3.0-rc3"));
+        assert_eq!(
+            offered(&releases, "0.3.0-rc2").as_deref(),
+            Some("0.3.0-rc3")
+        );
+        assert_eq!(offered(&releases, "0.3.0-rc3"), None);
+        // The final version replaces its release candidates.
+        let releases = json!([release("v0.3.0", false), release("v0.3.0-rc3", false)]);
+        assert_eq!(offered(&releases, "0.3.0-rc3").as_deref(), Some("0.3.0"));
+
+        let candidate = release("v0.3.0-rc3", false);
+        assert!(matches!(
+            mocked_release("200 OK", candidate, "0.2.2", false).unwrap(),
+            ReleaseCheck::Unavailable
+        ));
+        assert!(matches!(
+            mocked_release("200 OK", json!([]), "0.2.2", true).unwrap(),
             ReleaseCheck::Unavailable
         ));
     }
@@ -262,7 +367,7 @@ mod tests {
         let release = json!({"tag_name": "v1.0.0", "draft": false, "prerelease": false, "assets": [
             {"name": "server-status-display-windows-aarch64.exe", "size": 20, "digest": null}
         ]});
-        let Err(error) = mocked_release("200 OK", release, "0.1.0") else {
+        let Err(error) = mocked_release("200 OK", release, "0.1.0", false) else {
             panic!("expected a missing digest error");
         };
         assert!(error.to_string().contains("SHA-256"));

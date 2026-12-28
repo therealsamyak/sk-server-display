@@ -504,6 +504,24 @@ impl StatusView {
                 }
                 result
             }
+            StatusPickerEvent::SaveReleaseCandidates { enabled } => {
+                let enabled = *enabled;
+                let result = self.carousel.update(cx, |carousel, _| {
+                    let mut next = carousel.state.clone();
+                    next.release_candidates = enabled;
+                    carousel.update_status_playback(next)
+                });
+                if result.is_ok() {
+                    self.settings.release_check.update(cx, |check, cx| {
+                        check.set_release_candidates(enabled, cx);
+                    });
+                } else {
+                    picker.update(cx, |picker, cx| {
+                        picker.show_release_candidates(!enabled, cx);
+                    });
+                }
+                result
+            }
             StatusPickerEvent::Play { choice, settings } => {
                 let result = self.carousel.update(cx, |carousel, _| {
                     carousel.play_status_playlist(choice.clone(), settings.clone())

@@ -51,6 +51,7 @@ The app saves in-app choices in `status-display-state.toml`, next to `config.tom
 usage_range = "7d" # "24h", "7d", "30d" or "90d"
 keep_awake = false
 hide_app_icon = false # macOS and Windows
+release_candidates = false # Also offer release candidates as updates
 
 [presence] # Camera sleep
 enabled = false

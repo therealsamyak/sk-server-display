@@ -36,6 +36,7 @@ selection = "plain"
     assert_eq!(state.presence, PresenceSettings::default());
     assert!(!state.presence.enabled);
     assert!(!state.hide_app_icon);
+    assert!(!state.release_candidates);
     assert!(!state.keep_awake);
     use crate::metrics::agent_usage::UsageRange;
     assert_eq!(state.usage_range, UsageRange::Week);
@@ -47,11 +48,13 @@ selection = "plain"
         camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
     };
     state.hide_app_icon = true;
+    state.release_candidates = true;
     state.keep_awake = true;
     state.save_status_playback(&path).unwrap();
     let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
     assert_eq!(saved.presence, state.presence);
     assert!(saved.hide_app_icon);
+    assert!(saved.release_candidates);
     assert!(saved.keep_awake);
     assert_eq!(saved.usage_range, UsageRange::Quarter);
 

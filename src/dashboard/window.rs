@@ -131,6 +131,7 @@ impl StatusDisplayApp {
         // keeps its active request.
         let keep_awake = carousel.read(cx).state.keep_awake;
         power.update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
+        let release_candidates = carousel.read(cx).state.release_candidates;
         cx.set_global(super::StatusExitPresence(presence.downgrade()));
         cx.set_global(DisplayFormats::from(&config));
         let app = cx.new(|cx| {
@@ -140,7 +141,7 @@ impl StatusDisplayApp {
             Self {
                 board,
                 carousel,
-                release_check: cx.new(|_| StatusReleaseCheck::default()),
+                release_check: cx.new(|_| StatusReleaseCheck::new(release_candidates)),
                 config,
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,

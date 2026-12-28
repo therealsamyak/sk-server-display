@@ -258,7 +258,7 @@ jobs:
               exit 1
             fi
           fi
-          # GitHub never marks a prerelease Latest, so the in-app update check skips it.
+          # GitHub never marks a prerelease Latest, so the in-app update check skips it unless the user turned on release candidates.
           channel=()
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             channel=(--prerelease --latest=false)

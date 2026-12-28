@@ -6,12 +6,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import platform
 import subprocess
 import time
 import tomllib
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 from agents import check_agent_usage
 from session import NestedSession, stop_process, start_app, start_nested_session
@@ -20,8 +25,8 @@ from driver import (
     PICKER_REGION,
     DashboardCheckFailed,
     build_qa_input,
-    click_camera_detection_switch,
     click_qa_word,
+    click_settings_switch,
     qa_word_left,
     send_qa_input,
     wait_for_qa_frame,
@@ -237,14 +242,14 @@ def check_sleep_without_camera(
     try:
         if read_qa_presence(state).get("enabled"):
             raise DashboardCheckFailed("Sleep was on before the user turned it on")
-        click_camera_detection_switch(helper, session, words)
+        click_settings_switch(helper, session, words, "Use camera detection")
         wait_for_qa_frame(
             session, frames / "sleep-no-camera.png", "sleep after", "minutes", "no camera found",
         )
         wait_for_qa_state(state, "enabled", True, "The camera detection choice was not saved")
         if running.poll() is not None:
             raise DashboardCheckFailed("The app stopped without a camera")
-        click_camera_detection_switch(helper, session, words)
+        click_settings_switch(helper, session, words, "Use camera detection")
         wait_for_qa_frame(
             session, frames / "sleep-turned-off.png", "use camera detection",
             absent="sleep after",
@@ -252,6 +257,84 @@ def check_sleep_without_camera(
         wait_for_qa_state(state, "enabled", False, "Turning off camera detection was not saved")
     finally:
         stop_process(running)
+
+
+@contextmanager
+def github_releases():
+    """Serve one stable release and a newer release candidate. Record the requests."""
+    requests = []
+
+    def release(version: str) -> dict[str, object]:
+        name = f"server-status-display-linux-{platform.machine()}"
+        return {
+            "tag_name": f"v{version}", "draft": False, "prerelease": "-" in version,
+            "assets": [{"name": name, "size": 1, "digest": "sha256:" + "0" * 64}],
+        }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            stable, candidate = release("0.0.1"), release("99.0.0-rc1")
+            body = json.dumps(stable if self.path == "/releases/latest" else [candidate, stable]).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server.server_port, requests
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def check_release_candidate_updates(
+    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+) -> None:
+    state = home / "server-status-display" / "status-display-state.toml"
+    with github_releases() as (port, requests):
+        env = {"STATUS_DISPLAY_CAMERA_FIXTURE": "", "STATUS_DISPLAY_UPDATE_FIXTURE_PORT": str(port)}
+        running, words = open_advanced_tab(binary, session, helper, home, frames, "updates", env)
+        try:
+            if set(requests) != {"/releases/latest"}:
+                raise DashboardCheckFailed(f"The app asked for release candidates by default: {requests}")
+            click_settings_switch(helper, session, words, "Get release candidates")
+            deadline = time.monotonic() + 5
+            while not (read_qa_state(state).get("release_candidates") and "/releases?per_page=20" in requests):
+                if time.monotonic() > deadline:
+                    raise DashboardCheckFailed(f"The release candidate choice had no effect: {requests}")
+                time.sleep(0.1)
+            wait_for_qa_frame(session, frames / "updates-on.png", "get release candidates")
+        finally:
+            stop_process(running)
+        # The saved choice applies to the first check after a start.
+        requests.clear()
+        running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), **env})
+        try:
+            wait_for_qa_frame(session, frames / "updates-restart.png", "updated display")
+            send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+            words = wait_for_qa_frame(
+                session, frames / "updates-toolbar.png", "refresh", "quit",
+                region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+            )
+            # Text recognition misses the colored version button between Refresh and Quit.
+            refresh, quit_button = (
+                next(word for word in words if word["text"].lower() == text) for text in ("refresh", "quit")
+            )
+            version = (int(refresh["left"]) + int(refresh["width"]) + int(quit_button["left"])) // 2
+            send_qa_input(helper, session, "click", str(version), refresh["top"])
+            wait_for_qa_frame(session, frames / "updates-offer.png", "99.0.0-rc1")
+            if set(requests) != {"/releases?per_page=20"}:
+                raise DashboardCheckFailed(f"The app did not restore the choice: {requests}")
+        finally:
+            stop_process(running)
+            state.unlink(missing_ok=True)
 
 
 def click_sleep_time(helper: Path, session: NestedSession, minutes: dict[str, str]) -> None:
@@ -270,7 +353,7 @@ def check_sleep_camera_choice(
         {"STATUS_DISPLAY_CAMERA_FIXTURE": "Integrated Camera,USB Webcam"},
     )
     try:
-        click_camera_detection_switch(helper, session, words)
+        click_settings_switch(helper, session, words, "Use camera detection")
         words = wait_for_qa_frame(
             session, frames / "camera-on.png", "integrated camera", "usb webcam", "camera check",
             "no camera image", "sleep after", "view license", region=PICKER_REGION,
@@ -325,6 +408,8 @@ def main() -> None:
             print("PASS: Show the controls while a card is expanded.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition. Save and restore Stay awake.")
+            check_release_candidate_updates(binary, session, helper, home, frames)
+            print("PASS: Offer release candidates only after the switch is on, also after a restart.")
             check_sleep_without_camera(binary, session, helper, home, frames)
             print("PASS: Save camera detection and report a missing camera.")
             check_sleep_camera_choice(binary, session, helper, home, frames)

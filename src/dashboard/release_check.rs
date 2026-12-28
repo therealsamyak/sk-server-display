@@ -12,6 +12,8 @@ const RELEASE_CACHE_LIFETIME: Duration = Duration::from_secs(300);
 /// Confirmed release availability and the metadata for the latest request.
 #[derive(Default)]
 pub(super) struct StatusReleaseCheck {
+    /// Also offer release candidates.
+    release_candidates: bool,
     known_version: Option<Version>,
     state: ReleaseCheckState,
 }
@@ -30,13 +32,35 @@ enum ReleaseCheckState {
 }
 
 impl StatusReleaseCheck {
+    pub(super) fn new(release_candidates: bool) -> Self {
+        Self {
+            release_candidates,
+            ..Self::default()
+        }
+    }
+
+    /// Apply the saved choice. A change drops the old result and checks again.
+    pub(super) fn set_release_candidates(
+        &mut self,
+        release_candidates: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.release_candidates == release_candidates {
+            return;
+        }
+        *self = Self::new(release_candidates);
+        self.start_release_check(cx);
+        cx.notify();
+    }
+
     /// Start a check, or reuse the check that is already running.
     pub(super) fn start_release_check(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, ReleaseCheckState::Checking { .. }) {
             return;
         }
-        let check = cx.background_spawn(async {
-            check_display_release().map_err(|error| format!("{error:#}"))
+        let release_candidates = self.release_candidates;
+        let check = cx.background_spawn(async move {
+            check_display_release(release_candidates).map_err(|error| format!("{error:#}"))
         });
         self.state = ReleaseCheckState::Checking {
             _task: cx.spawn(async move |state, cx| {

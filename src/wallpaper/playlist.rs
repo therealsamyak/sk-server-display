@@ -159,6 +159,8 @@ pub struct StatusPlayback {
     pub keep_awake: bool,
     /// Hide the Dock icon on macOS or the taskbar button on Windows.
     pub hide_app_icon: bool,
+    /// Offer release candidates in the update check.
+    pub release_candidates: bool,
     pub usage_range: crate::metrics::agent_usage::UsageRange,
     pub settings: PlaylistSettings,
     pub imports: Vec<ImportedWallpaper>,
@@ -172,6 +174,7 @@ impl Default for StatusPlayback {
         Self {
             keep_awake: false,
             hide_app_icon: false,
+            release_candidates: false,
             usage_range: Default::default(),
             settings: PlaylistSettings::default(),
             playback: StatusPlaybackMode::Fixed(WallpaperId::PLAIN),

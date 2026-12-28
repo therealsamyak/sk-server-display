@@ -159,8 +159,9 @@ def check_agent_usage(
             labels = {word["text"].casefold() for word in words}
             if labels.intersection({"local", "proxy", "partial", "unreadable", "verified.", "code", "total"}):
                 raise AssertionError("Unexpected source control, warning or provider label")
+            # Text recognition can add letters to the end of a colored name.
             summary_tops = [int(word["top"]) for word in words
-                            if word["text"].casefold() in {"codex", "claude", "other"}]
+                            if word["text"].casefold().startswith(("codex", "claude", "other"))]
             if len(summary_tops) != 3 or max(summary_tops) - min(summary_tops) > 3:
                 raise AssertionError("Usage providers must be in the same row")
 
@@ -169,7 +170,7 @@ def check_agent_usage(
 
             def wait_for_total(name, total, *expected, absent):
                 """Read the large total apart from the graph, which hides it from text recognition."""
-                words = wait_for_qa_frame(session, frames / f"{name}.png", *expected, "done", absent=absent)
+                words = wait_for_qa_frame(session, frames / f"{name}.png", *expected, "done", absent=absent, region=card)
                 summary = (card[0], control_top(words) + 24, card[2], 44)
                 wait_for_qa_frame(session, frames / f"{name}-total.png", total, region=summary)
                 return words
@@ -209,7 +210,7 @@ def check_agent_usage(
             codex = next(word for word in words if word["text"].casefold() == "codex")
             chart_x = size[0] - 68
             send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 55))
-            words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m")
+            words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m", region=card)
             send_qa_input(helper, session, "type", "r")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done", region=card)
             if requests != [
@@ -222,13 +223,13 @@ def check_agent_usage(
                 return f"{day:%b} {day.day}".lower()
 
             click_qa_word(helper, session, words, "90")
-            words = wait_for_qa_frame(session, frames / "usage-quarter.png", first_day(90), "done")
+            words = wait_for_qa_frame(session, frames / "usage-quarter.png", first_day(90), "done", region=card)
             click_qa_word(helper, session, words, "Past")
             words = wait_for_qa_frame(
                 session, frames / "usage-hours.png", "1.84m", "done", absent=first_day(90), region=card,
             )
             click_qa_word(helper, session, words, "30")
-            words = wait_for_qa_frame(session, frames / "usage-month-local.png", first_day(30), "done")
+            words = wait_for_qa_frame(session, frames / "usage-month-local.png", first_day(30), "done", region=card)
             click_qa_word(helper, session, words, "Done")
             # Text recognition reads the graph beside the caption as letters, so leave it out.
             caption = (size[0] - 205, size[1] - 100, 170, 56)
