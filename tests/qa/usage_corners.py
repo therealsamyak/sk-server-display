@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 from itertools import permutations
@@ -50,7 +51,7 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
     session = start_nested_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
     try:
         now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
-        with usage_proxy(now, deny_repeated_week=False) as (port, _, _, _):
+        with usage_proxy(now, deny_repeated_week=False, widest_totals=True) as (port, _, _, _):
             config = scratch / "config.toml"
             config.write_text(
                 '[[host]]\nname = "Device fixture"\nsource = "local"\n'
@@ -74,7 +75,7 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                     send_qa_input(helper, session, "type", "u")
                     frame = frames / f"{corners}-expanded.png"
                     words = wait_for_qa_frame(
-                        session, frame, "11m", "usage", "done", "device fixture", weekday,
+                        session, frame, "total", "usage", "done", "device fixture", weekday,
                     )
                     positions = {
                         word["text"].lower(): (int(word["left"]), int(word["top"]))
@@ -89,7 +90,11 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                     if (positions["services"][0] >= WIDTH // 2) != right:
                         raise DashboardCheckFailed(f"Services in the wrong column in {corners}")
                     text, top, bottom = usage_text(frame, header_y=positions["usage"][1], right=right)
-                    labels = ("dec 13", "dec 19", "cache write", "output")
+                    labels = ("total", "codex", "claude", "other", "dec 13", "dec 19", "cache write", "output")
+                    # Text recognition can read a small B as 8.
+                    totals = ("99.99B", "45.55B 45.6%", "32.22B 32.2%", "22.22B 22.2%", "66.66B")
+                    if not all(re.search(re.escape(total).replace("B", "[b8]"), text) for total in totals):
+                        raise DashboardCheckFailed(f"Usage totals clipped in {corners}: {text}")
                     if not all(label in text for label in labels) or text.index("dec 19") >= text.index("output"):
                         raise DashboardCheckFailed(f"Usage chart or token key clipped in {corners}")
                     if (corners[0] in "01" and top > PADDING + 80

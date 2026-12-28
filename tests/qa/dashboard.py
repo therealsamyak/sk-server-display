@@ -84,8 +84,8 @@ def check_controls_with_expanded_card(
         card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
         send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
         wait_for_qa_frame(
-            session, frames / "card-expanded-controls.png", "windowed", "usage", "refresh", "quit",
-            region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
+            session, frames / "card-expanded-controls.png", "windowed", "refresh", "quit",
+            absent="usage", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         click_qa_word(helper, session, card, "btop")
         wait_for_qa_frame(session, frames / "local-btop.png", "program", "close", "cpu", absent="no process data")
@@ -106,7 +106,7 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        toolbar_labels = ("display", "windowed", "stay awake", "usage", "refresh", "quit", "settings")
+        toolbar_labels = ("display", "windowed", "stay awake", "refresh", "quit", "settings")
         words = wait_for_qa_frame(
             session, frames / "idle-control.png", *toolbar_labels,
             region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),

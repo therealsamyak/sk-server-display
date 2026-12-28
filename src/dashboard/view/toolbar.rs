@@ -28,7 +28,6 @@ const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
 const FULLSCREEN_LABEL: &str = "Fullscreen";
 const WINDOWED_LABEL: &str = "Windowed";
-const USAGE_LABEL: &str = "Usage";
 const REFRESH_LABEL: &str = "Refresh";
 const RELOAD_LABEL: &str = "Reload App";
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -76,7 +75,6 @@ fn toolbar_scale(s: Scale, display_label: &str, window: &Window, theme: StatusTh
     let labels: &[&[&str]] = &[
         &[FULLSCREEN_LABEL, WINDOWED_LABEL],
         KEEP_AWAKE_LABELS,
-        &[USAGE_LABEL],
         &[REFRESH_LABEL, RELOAD_LABEL],
         &[VERSION_LABEL, UPDATE_LABEL],
         &[QUIT_LABEL],
@@ -296,13 +294,6 @@ impl StatusView {
                 keep_awake_label(self.settings.power.read(cx).idle_power_state()),
                 KEEP_AWAKE_LABELS,
                 cx.listener(|view, _, _, cx| view.toggle_keep_awake(cx)),
-            ))
-            .child(controls.control_button(
-                "control-agent-usage",
-                USAGE_LABEL,
-                cx.listener(|view, _, window, cx| {
-                    view.toggle_agent_usage(&super::ToggleAgentUsage, window, cx)
-                }),
             ))
             .child(self.refresh_controls(controls, cx))
             .child(self.version_control(controls, cx))

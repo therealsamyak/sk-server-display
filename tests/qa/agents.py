@@ -11,7 +11,7 @@ from driver import click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_fram
 
 
 @contextmanager
-def usage_proxy(now, *, deny_repeated_week=True):
+def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
     now = now.astimezone(timezone(timedelta(hours=-8)))
     requests = []
     requested, release = Event(), Event()
@@ -37,6 +37,18 @@ def usage_proxy(now, *, deny_repeated_week=True):
             "incomplete": True,
         },
     }
+    if widest_totals:
+        payloads[endpoint] |= {
+            "days": [0, 0, 0, 0, 0, 50_000_000_000, 49_990_000_000],
+            "providers": {
+                "codex": [0, 0, 0, 0, 0, 25_550_000_000, 20_000_000_000],
+                "claude": [0, 0, 0, 0, 0, 20_000_000_000, 12_220_000_000],
+            },
+            "tokens": {
+                "input": 11_110_000_000, "cache_read": 66_660_000_000,
+                "cache_write": 11_110_000_000, "output": 11_110_000_000,
+            },
+        }
     for days in (30, 90):
         payloads[f"{endpoint}?range={days}d"] = {
             "start_date": (now.date() - timedelta(days=days - 1)).isoformat(),
@@ -108,7 +120,7 @@ def check_agent_usage(
             usage = {"input_tokens": total * 900, "output_tokens": total * 100,
                      "cached_input_tokens": total * 700}
             day = now.date() - timedelta(days=6 - index)
-            timestamp = now if day == now.date() else datetime.combine(day, time(12), timezone.utc)
+            timestamp = now if day == now.date() else datetime.combine(day, time(0), timezone.utc)
             print(json.dumps({
                 "timestamp": timestamp.isoformat(),
                 "type": "token_usage_record",
@@ -139,13 +151,19 @@ def check_agent_usage(
             # KWin drops a click that arrives together with the pointer in a new window.
             send_qa_input(helper, session, "move", str(size[0] // 2), str(size[1] // 2))
             click_qa_word(helper, session, words, "Usage")
+            card = (size[0] - 600, size[1] - 620, 600, 620)
             words = wait_for_qa_frame(
-                session, frames / "usage-proxy.png", "11m", "5m today", "claude code", "codex",
-                "other", "cache read", "done", region=(size[0] - 600, size[1] - 620, 600, 620),
+                session, frames / "usage-proxy.png", "total", "11m", "codex", "claude", "other", "cache read", "done",
+                absent="today", region=card,
             )
             labels = {word["text"].casefold() for word in words}
-            if labels.intersection({"local", "proxy", "partial", "unreadable", "verified."}):
-                raise AssertionError("Proxy totals must stand alone without local controls or warnings")
+            if labels.intersection({"local", "proxy", "partial", "unreadable", "verified.", "code"}):
+                raise AssertionError("Unexpected source control, warning or provider label")
+            summary_tops = [int(word["top"]) for word in words
+                            if word["text"].casefold() in {"total", "codex", "claude", "other"}]
+            if len(summary_tops) != 4 or max(summary_tops) - min(summary_tops) > 3:
+                raise AssertionError("Usage total and providers must be in the same row")
+
             def control_top(frame):
                 return int(next(word["top"] for word in frame if word["text"].lower() == "past"))
 
@@ -154,10 +172,10 @@ def check_agent_usage(
             if not requested.wait(timeout=3):
                 raise AssertionError("Expected a monthly request")
             try:
-                pending = read_qa_frame(session, frames / "usage-pending.png")
+                pending = read_qa_frame(session, frames / "usage-pending.png", card)
             finally:
                 release.set()
-            words = wait_for_qa_frame(session, frames / "usage-month.png", "30m", "last 30 days")
+            words = wait_for_qa_frame(session, frames / "usage-month.png", "30m", "done", absent="last 30 days")
             positions = [initial, control_top(pending), control_top(words)]
             if max(positions) - min(positions) > 2:
                 raise AssertionError(f"Usage controls moved during a range change: {positions}")
@@ -166,11 +184,11 @@ def check_agent_usage(
                 raise AssertionError("Expected a live weekly reading until the monthly reply")
             click_qa_word(helper, session, words, "90")
             words = wait_for_qa_frame(
-                session, frames / "usage-proxy-quarter.png", "90m", "last 90 days",
+                session, frames / "usage-proxy-quarter.png", "90m", "done", absent="last 90 days",
             )
             click_qa_word(helper, session, words, "Past")
             words = wait_for_qa_frame(
-                session, frames / "usage-proxy-hours.png", "24m", "past 24 hours",
+                session, frames / "usage-proxy-hours.png", "24m", "done", absent="past 24 hours",
             )
             click_qa_word(helper, session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
@@ -182,13 +200,13 @@ def check_agent_usage(
             wait_for_qa_frame(session, frames / "usage-refresh.png", "office", "usage")
             send_qa_input(helper, session, "type", "u")
             words = wait_for_qa_frame(
-                session, frames / "usage-local.png", "8.72m", "1.84m today", "claude code",
+                session, frames / "usage-local.png", "8.72m", "claude", "done",
                 absent="11m",
             )
             codex = next(word for word in words if word["text"].casefold() == "codex")
-            chart_x = int(codex["left"]) + 130
-            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 110))
-            words = wait_for_qa_frame(session, frames / "usage-day.png", "total", "8.72m")
+            chart_x = size[0] - 68
+            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 55))
+            words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m")
             send_qa_input(helper, session, "type", "r")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done")
             if requests != [
@@ -196,12 +214,18 @@ def check_agent_usage(
                 "/v1/usage?range=24h", "/v1/usage",
             ]:
                 raise AssertionError(f"Unexpected usage requests during range changes or refresh: {requests}")
+            def first_day(days):
+                day = now.date() - timedelta(days=days - 1)
+                return f"{day:%b} {day.day}".lower()
+
             click_qa_word(helper, session, words, "90")
-            words = wait_for_qa_frame(session, frames / "usage-quarter.png", "last 90 days")
+            words = wait_for_qa_frame(session, frames / "usage-quarter.png", first_day(90), "done")
             click_qa_word(helper, session, words, "Past")
-            words = wait_for_qa_frame(session, frames / "usage-hours.png", "past 24 hours")
+            words = wait_for_qa_frame(
+                session, frames / "usage-hours.png", "total", "1.84m", "done", absent=first_day(90),
+            )
             click_qa_word(helper, session, words, "30")
-            words = wait_for_qa_frame(session, frames / "usage-month-local.png", "last 30 days")
+            words = wait_for_qa_frame(session, frames / "usage-month-local.png", first_day(30), "done")
             click_qa_word(helper, session, words, "Done")
             # Text recognition reads the graph beside the caption as letters, so leave it out.
             caption = (size[0] - 205, size[1] - 100, 170, 56)
@@ -215,7 +239,7 @@ def check_agent_usage(
             })
             wait_for_qa_frame(session, frames / "usage-restart.png", "30 days", region=caption)
             send_qa_input(helper, session, "type", "u")
-            wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", "last 30 days", "done")
+            wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", first_day(30), "done")
             send_qa_input(helper, session, "type", "u")
             wait_for_qa_frame(
                 session, frames / "usage-key-closed.png", "8.72m", "30 days", region=caption,

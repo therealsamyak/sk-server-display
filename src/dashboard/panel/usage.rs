@@ -19,8 +19,6 @@ const OTHER_COLOR: u32 = 0x5b9bbd;
 const SECTION_GAP: f32 = 5.;
 const RANGE_BUTTON_HEIGHT: f32 = 22.;
 const RANGE_PADDING: f32 = 2.;
-const TOTAL_SIZE: f32 = 22.;
-const TOTAL_LINE_HEIGHT: f32 = 1.1;
 const LABEL_SIZE: f32 = 12.;
 const LEGEND_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 6.;
@@ -28,17 +26,13 @@ const TYPE_BAR_HEIGHT: f32 = 6.;
 const TYPE_BAR_GAP: f32 = 4.;
 const LEGEND_ROW_GAP: f32 = 3.;
 
-/// Three significant digits at most, such as `8.72M` or `11M`.
+/// Four digits at most, such as `99.99B`, `11M` or `470M`.
 fn tokens(count: u64) -> String {
     for (unit, suffix) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
         // Values that round up to the next unit use that unit.
         if count >= unit - unit / 2_000 {
             let value = count as f64 / unit as f64;
-            let digits = match value {
-                100.0.. => 0,
-                10.0.. => 1,
-                _ => 2,
-            };
+            let digits = if value < 100. { 2 } else { 0 };
             let text = format!("{value:.digits$}");
             let text = if text.contains('.') {
                 text.trim_end_matches('0').trim_end_matches('.')
@@ -59,8 +53,8 @@ fn percent(count: u64, total: u64) -> String {
     format!("{percent:.1}%")
 }
 
-/// Providers with usage, largest first. Tokens that a proxy does not assign to
-/// Codex or Claude Code form their own series.
+/// Providers with usage in display order. Tokens that a proxy does not assign to
+/// Codex or Claude form their own series.
 fn provider_series(codex: Hsla, data: &UsageSummary) -> Vec<Series> {
     let mut other = data.days.clone();
     for ((other, codex), claude) in other.iter_mut().zip(&data.codex).zip(&data.claude) {
@@ -68,17 +62,15 @@ fn provider_series(codex: Hsla, data: &UsageSummary) -> Vec<Series> {
     }
     let known = range_total(&data.codex) > 0 || range_total(&data.claude) > 0;
     let other_name = if known { "Other" } else { "All models" };
-    let mut series: Vec<Series> = [
+    [
         ("Codex", codex, data.codex.clone()),
-        ("Claude Code", rgb(CLAUDE_COLOR).into(), data.claude.clone()),
+        ("Claude", rgb(CLAUDE_COLOR).into(), data.claude.clone()),
         (other_name, rgb(OTHER_COLOR).into(), other),
     ]
     .into_iter()
     .map(|(name, color, days)| Series { name, color, days })
     .filter(|series| range_total(&series.days) > 0)
-    .collect();
-    series.sort_by_key(|series| std::cmp::Reverse(range_total(&series.days)));
-    series
+    .collect()
 }
 
 /// Token types with a count, in the order of the bar.
@@ -104,16 +96,12 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
     }
 }
 
-// Reserve the provider and breakdown rows across ranges. The plot absorbs height changes.
-const PROVIDERS_HEIGHT: f32 = 2. * LABEL_SIZE * PANEL_LINE_HEIGHT;
+// Reserve the summary and breakdown rows across ranges. The plot absorbs height changes.
+const SUMMARY_HEIGHT: f32 = 2. * LABEL_SIZE * PANEL_LINE_HEIGHT;
 const BREAKDOWN_HEIGHT: f32 =
     TYPE_BAR_HEIGHT + TYPE_BAR_GAP + 2. * LEGEND_SIZE * PANEL_LINE_HEIGHT + LEGEND_ROW_GAP;
-const DETAIL_WITHOUT_CHART: f32 = RANGE_BUTTON_HEIGHT
-    + 2. * RANGE_PADDING
-    + 4. * SECTION_GAP
-    + TOTAL_SIZE * TOTAL_LINE_HEIGHT
-    + PROVIDERS_HEIGHT
-    + BREAKDOWN_HEIGHT;
+const DETAIL_WITHOUT_CHART: f32 =
+    RANGE_BUTTON_HEIGHT + 2. * RANGE_PADDING + 3. * SECTION_GAP + SUMMARY_HEIGHT + BREAKDOWN_HEIGHT;
 pub(super) const USAGE_DETAIL_HEIGHT: f32 = DETAIL_WITHOUT_CHART + CHART_HEIGHT;
 
 pub(super) fn usage_panel(
@@ -210,54 +198,7 @@ fn usage_details(
 ) -> Div {
     let total_tokens = range_total(&data.days);
     let series = provider_series(theme.text(), data);
-    let label = |text: String| status_text(s(LABEL_SIZE), theme.muted()).child(text);
-    let caption = if data.hourly_start.is_some() {
-        "Past 24 hours".to_string()
-    } else {
-        format!(
-            "Last {} days · {} today",
-            data.days.len(),
-            tokens(*data.days.last().unwrap())
-        )
-    };
-    let total = div()
-        .flex()
-        .flex_none()
-        .items_baseline()
-        .justify_between()
-        .gap(s(ROW_GAP))
-        .child(
-            div()
-                .flex_none()
-                .text_size(s(TOTAL_SIZE))
-                .line_height(relative(TOTAL_LINE_HEIGHT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tokens(total_tokens)),
-        )
-        .child(label(caption).min_w_0().truncate());
-    let providers = centered_row()
-        .h(s(PROVIDERS_HEIGHT))
-        .flex_none()
-        .gap(s(ROW_GAP))
-        .children(series.iter().map(|series| {
-            let count = range_total(&series.days);
-            status_column()
-                .flex_1()
-                .min_w_0()
-                .text_size(s(LABEL_SIZE))
-                .child(
-                    centered_row()
-                        .gap(s(ROW_GAP))
-                        .child(status_dot(s, series.color))
-                        .child(div().min_w_0().truncate().child(series.name)),
-                )
-                .child(
-                    centered_row()
-                        .gap(s(ROW_GAP))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(tokens(count)))
-                        .child(label(percent(count, total_tokens)).min_w_0().truncate()),
-                )
-        }));
+    let summary = usage_summary_row(s, theme, total_tokens, &series);
     let types = data
         .tokens
         .filter(|types| types.total() > 0)
@@ -266,16 +207,56 @@ fn usage_details(
         .flex_1()
         .min_h_0()
         .gap(s(SECTION_GAP))
-        .child(total)
-        .child(providers)
+        .child(summary)
         .child(daily_chart(s, theme, series, data, selected_day, panel))
         .child(
             status_column()
                 .min_h(s(BREAKDOWN_HEIGHT))
                 .flex_none()
                 .children(types)
-                .children(note.map(|note| label(note.to_owned()))),
+                .children(note.map(|note| status_text(s(LABEL_SIZE), theme.muted()).child(note))),
         )
+}
+
+fn usage_summary_row(s: Scale, theme: StatusTheme, total: u64, series: &[Series]) -> Div {
+    let entries = std::iter::once(("Total", None, total)).chain(
+        series
+            .iter()
+            .filter(|series| series.name != "All models")
+            .map(|series| (series.name, Some(series.color), range_total(&series.days))),
+    );
+    centered_row()
+        .h(s(SUMMARY_HEIGHT))
+        .flex_none()
+        .text_size(s(LABEL_SIZE))
+        .gap(s(ROW_GAP))
+        .children(entries.map(|(name, color, count)| {
+            let label = centered_row()
+                .min_w_0()
+                .gap(s(4.))
+                .children(color.map(|color| status_dot(s, color)))
+                .child(
+                    status_text(s(LABEL_SIZE), theme.muted())
+                        .min_w_0()
+                        .truncate()
+                        .child(name),
+                );
+            let value = div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tokens(count));
+            status_column().min_w_0().flex_1().child(label).child(
+                centered_row()
+                    .gap(s(4.))
+                    .child(value)
+                    .children(color.map(|_| {
+                        status_text(s(LEGEND_SIZE), theme.muted())
+                            .min_w_0()
+                            .truncate()
+                            .child(percent(count, total))
+                    })),
+            )
+        }))
 }
 
 /// Segmented bar of the week by token type, with its legend in two columns.
@@ -366,7 +347,10 @@ mod tests {
             (11_000_000, "11M"),
             (1_500_000, "1.5M"),
             (120_000_000, "120M"),
-            (12_340_000, "12.3M"),
+            (12_340_000, "12.34M"),
+            (470_400_000, "470M"),
+            (99_990_000_000, "99.99B"),
+            (99_999_000_000, "100B"),
             (456_700, "457K"),
             (999_999, "1M"),
             (999_999_999, "1B"),
@@ -395,9 +379,9 @@ mod tests {
         };
         assert_eq!(
             names(data(2, 5)),
-            [("Claude Code", 5), ("Other", 3), ("Codex", 2)]
+            [("Codex", 2), ("Claude", 5), ("Other", 3)]
         );
-        assert_eq!(names(data(4, 6)), [("Claude Code", 6), ("Codex", 4)]);
+        assert_eq!(names(data(4, 6)), [("Codex", 4), ("Claude", 6)]);
         assert_eq!(names(data(0, 0)), [("All models", 10)]);
     }
 }
