@@ -27,6 +27,7 @@ def start_app(
     session: NestedSession,
     *,
     env_overrides: dict[str, str] | None = None,
+    arguments: tuple[str, ...] = (),
 ) -> subprocess.Popen:
     env = session.session_env()
     env["RUST_LOG"] = "info"
@@ -34,7 +35,7 @@ def start_app(
     env["CODEX_HOME"] = env["CLAUDE_CONFIG_DIR"] = "/nonexistent"
     if env_overrides is not None:
         env.update(env_overrides)
-    command = [str(binary)]
+    command = [str(binary), *arguments]
     if config is not None:
         command.extend(("--config", str(config)))
     return subprocess.Popen(

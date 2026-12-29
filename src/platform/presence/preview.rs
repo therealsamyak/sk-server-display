@@ -28,6 +28,8 @@ impl StatusPresence {
         if !open {
             self.clear_presence_preview(cx);
         }
+        self.preview_open = open;
+        self.sync_presence_session(cx);
     }
 
     pub(super) fn clear_presence_preview(&mut self, cx: &mut Context<Self>) {

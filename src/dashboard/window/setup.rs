@@ -109,8 +109,8 @@ impl StatusDisplayApp {
         let kind = if layer_fullscreen {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "server-status-display".into(),
-                // Let ordinary windows come forward on the dashboard's display.
-                layer: Layer::Bottom,
+                // Stay in front of every other window on the dashboard's display.
+                layer: Layer::Overlay,
                 anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
                 // Cover the exclusive zones of panels too.
                 exclusive_zone: Some(px(-1.)),

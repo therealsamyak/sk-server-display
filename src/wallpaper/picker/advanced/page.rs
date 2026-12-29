@@ -12,8 +12,8 @@ use super::controls::{
     settings_switch_row,
 };
 use super::{
-    PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker, StatusPickerEvent,
-    presence_camera_labels, presence_camera_selected,
+    ACTIVE_HOURS_FIELDS, ActiveHours, PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker,
+    StatusPickerEvent, presence_camera_labels, presence_camera_selected,
 };
 use crate::platform::{
     AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported,
@@ -101,6 +101,7 @@ impl StatusPicker {
                             .child(controls)
                             .child(camera_check(status, preview)),
                     )
+                    .child(self.active_hours_section(settings.active_hours, cx))
                     .when(stay_signed_in_supported(), |section| {
                         section.child(Self::stay_signed_in_switch(settings.stay_signed_in, cx))
                     })
@@ -110,7 +111,52 @@ impl StatusPicker {
                             .text_color(rgb(PICKER_ERROR))
                             .child(notice)
                     }))
-                    .child(model_license_line())
+                    .child(model_license_line(cx))
+            })
+    }
+
+    /// Active hours switch, and the start and end while it is on.
+    fn active_hours_section(&self, hours: ActiveHours, cx: &mut Context<Self>) -> Div {
+        let label = "Active hours";
+        let help = if hours.enabled {
+            format!(
+                "The screen is always on from {} to {}{}, and the camera is off. At other times, the camera turns the screen on and off.",
+                hours.start,
+                hours.end,
+                if hours.end < hours.start {
+                    " the next day"
+                } else {
+                    ""
+                },
+            )
+        } else {
+            "Keep the screen always on during part of the day. At other times, the camera turns it on and off.".into()
+        };
+        picker_column()
+            .gap_2()
+            .child(settings_switch_row(
+                label,
+                settings_switch("active-hours-switch", label, hours.enabled).on_click(cx.listener(
+                    |picker, _, window, cx| {
+                        picker.toggle_active_hours(window, cx);
+                    },
+                )),
+            ))
+            .child(settings_help(help))
+            .when(hours.enabled, |section| {
+                section.child(Self::duration_editor(
+                    "Always on",
+                    self.active_hours.iter().zip(ACTIVE_HOURS_FIELDS),
+                    (
+                        button("save-active-hours", "Save hours", ButtonTone::Primary).on_click(
+                            cx.listener(|picker, _, window, cx| {
+                                picker.save_active_hours(window, cx);
+                            }),
+                        ),
+                        self.active_hours_validation,
+                    ),
+                    cx,
+                ))
             })
     }
 

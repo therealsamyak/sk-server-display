@@ -244,8 +244,25 @@ mod proofs {
             self.wake_retry = false;
         }
 
+        /// `StatusPresence::sync_presence_session` when active hours start.
+        fn start_active_hours(&mut self) {
+            if self.exiting {
+                return;
+            }
+            self.send_display_power(true);
+            let advanced_page_open: bool = kani::any();
+            if !advanced_page_open {
+                // `StatusPresence::stop_presence_detection`.
+                let wake = self.sleep.stop_display_sleep();
+                self.tracker = None;
+                if wake {
+                    self.send_display_power(true);
+                }
+            }
+        }
+
         fn step(&mut self) {
-            match kani::any::<u8>() % 5 {
+            match kani::any::<u8>() % 6 {
                 0 => self.camera_frame(),
                 1 => {
                     self.hold_ready = kani::any();
@@ -253,6 +270,7 @@ mod proofs {
                 }
                 2 => self.finish_display_command(),
                 3 => self.retry_wake(),
+                4 => self.start_active_hours(),
                 _ => self.quit(),
             }
             // The app never forgets a dark display.

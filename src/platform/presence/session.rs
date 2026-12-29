@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use futures_lite::future::race;
 use gpui::Context;
@@ -20,12 +23,71 @@ const CAMERA_WORKER_POLL: Duration = Duration::from_millis(100);
 /// so a stalled camera never reads as absence.
 const PRESENCE_FRAME_DEADLINE: Duration = Duration::from_secs(20);
 
+/// Longest delay after active hours start or end.
+const ACTIVE_HOURS_POLL: Duration = Duration::from_secs(5);
+
 /// True when the camera opened but sent no frame within the deadline.
 fn presence_frames_stalled(last_frame_at: Option<Instant>, now: Instant) -> bool {
     last_frame_at.is_some_and(|last| now.saturating_duration_since(last) >= PRESENCE_FRAME_DEADLINE)
 }
 
 impl StatusPresence {
+    /// Checks the clock while active hours are on. A timer until the next
+    /// change would miss a clock or time zone change.
+    pub(super) fn watch_active_hours(&mut self, cx: &mut Context<Self>) {
+        if !(self.settings.enabled && self.settings.active_hours.enabled) {
+            self.active_hours_watch = None;
+        } else if self.active_hours_watch.is_none() {
+            self.active_hours_watch = Some(cx.spawn(async move |presence, cx| {
+                loop {
+                    cx.background_executor().timer(ACTIVE_HOURS_POLL).await;
+                    if presence
+                        .update(cx, |presence, cx| presence.sync_presence_session(cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Starts or stops the camera for the settings, the active hours, and the
+    /// Advanced page. In active hours, the display stays on, and the camera
+    /// runs only for the camera check on that page.
+    pub(super) fn sync_presence_session(&mut self, cx: &mut Context<Self>) {
+        if self.exiting {
+            return;
+        }
+        let always_on = self.settings.enabled && self.settings.active_hours.active_now();
+        if std::mem::replace(&mut self.always_on, always_on) != always_on {
+            log::info!(
+                "active hours {}",
+                if always_on { "started" } else { "ended" }
+            );
+            if always_on {
+                // The system can have turned the display off, such as after a
+                // camera failure, so do this also when no sleep owes a wake.
+                self.send_display_power(true, cx);
+            }
+            cx.notify();
+        }
+        let camera_needed = self.settings.enabled && (!always_on || self.preview_open);
+        match (self.session.is_some(), camera_needed) {
+            (false, true) => self.start_presence_session(cx),
+            (true, false) => self.stop_presence_detection(PresencePhase::Off, cx),
+            _ => {}
+        }
+        // After active hours, the hold stays until the camera opens or fails,
+        // so the display does not turn off before the first check.
+        if always_on && self.tracker.is_none_or(|tracker| !tracker.asleep) {
+            self.set_power_hold(PresenceHold::Awake, cx);
+        } else if !self.settings.enabled {
+            // No camera runs in active hours, so nothing else ends their hold.
+            self.set_power_hold(PresenceHold::Off, cx);
+        }
+    }
+
     pub(super) fn start_presence_session(&mut self, cx: &mut Context<Self>) {
         self.phase = PresencePhase::Starting;
         self.refresh_presence_cameras(cx);
@@ -38,18 +100,22 @@ impl StatusPresence {
                 // A healthy camera thread stops within about a second after
                 // its session ends. Give it time before calling it stuck.
                 let mut waited = Duration::ZERO;
-                let (preview, busy) = loop {
-                    let Ok((preview, busy)) = presence.update(cx, |presence, _| {
+                let (preview, display_off, busy) = loop {
+                    let Ok((preview, display_off, busy)) = presence.update(cx, |presence, _| {
                         let busy = presence
                             .camera_worker
                             .as_ref()
                             .is_some_and(|worker| !worker.is_finished());
-                        (presence.preview.clone(), busy)
+                        (
+                            presence.preview.clone(),
+                            presence.camera_display_off.clone(),
+                            busy,
+                        )
                     }) else {
                         return;
                     };
                     if !busy || waited >= CAMERA_WORKER_STOP_GRACE {
-                        break (preview, busy);
+                        break (preview, display_off, busy);
                     }
                     cx.background_executor().timer(CAMERA_WORKER_POLL).await;
                     waited += CAMERA_WORKER_POLL;
@@ -61,7 +127,9 @@ impl StatusPresence {
                 } else {
                     std::thread::Builder::new()
                         .name("presence-camera".into())
-                        .spawn(move || run_presence_camera(stop, signal_sender, camera, &preview))
+                        .spawn(move || {
+                            run_presence_camera(stop, signal_sender, camera, &preview, &display_off)
+                        })
                         .map_err(|error| {
                             PresenceFailure::CameraError(format!(
                                 "could not start the camera thread: {error}"
@@ -147,10 +215,12 @@ impl StatusPresence {
                 self.last_check = Some(PresenceCheck { person, score });
                 self.last_frame_at = Some(now);
                 self.show_presence_preview(cx);
+                let always_on = self.always_on;
                 let command = self
                     .tracker
                     .as_mut()
-                    .and_then(|tracker| tracker.observe_frame(person, now));
+                    // Active hours count as a person in view.
+                    .and_then(|tracker| tracker.observe_frame(person || always_on, now));
                 if let Some(command) = command {
                     self.run_display_command(command, cx);
                 }
@@ -161,6 +231,10 @@ impl StatusPresence {
                 false
             }
         };
+        self.camera_display_off.store(
+            self.tracker.is_some_and(|tracker| tracker.asleep),
+            Ordering::Relaxed,
+        );
         cx.notify();
         watching
     }
@@ -183,7 +257,8 @@ impl StatusPresence {
         )
     }
 
-    /// Stops watching. The display wakes if it sleeps, and normal idle rules apply.
+    /// Stops watching. The display wakes if it sleeps. Outside active hours,
+    /// normal idle rules apply.
     pub(super) fn stop_presence_detection(&mut self, phase: PresencePhase, cx: &mut Context<Self>) {
         let asleep = self.display_sleep.stop_display_sleep();
         self.tracker = None;
@@ -198,7 +273,12 @@ impl StatusPresence {
         if asleep {
             self.send_display_power(true, cx);
         }
-        self.set_power_hold(PresenceHold::Off, cx);
+        let hold = if self.always_on {
+            PresenceHold::Awake
+        } else {
+            PresenceHold::Off
+        };
+        self.set_power_hold(hold, cx);
     }
 }
 

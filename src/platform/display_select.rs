@@ -54,7 +54,7 @@ impl StatusDisplays {
                 .then_with(|| f32::from(a.origin.y).total_cmp(&f32::from(b.origin.y)))
         });
         Self {
-            layer_shell: layer_shell && displays.len() > 1,
+            layer_shell,
             displays,
         }
     }

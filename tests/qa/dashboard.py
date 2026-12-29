@@ -211,16 +211,44 @@ def check_window_mode(
         words = wait_for_qa_frame(session, frames / "mode-toolbar.png", "settings", absent="windowed")
         click_qa_word(helper, session, words, "Settings")
         # Settings stays open while the app replaces its window.
-        buttons = (WIDTH // 2, 40, WIDTH // 2, HEIGHT // 2)  # Below a light title bar.
+        buttons = (WIDTH // 2, 40, WIDTH // 2, HEIGHT // 2)
+        # Below the light title bar of the centered window.
+        windowed_buttons = (WIDTH // 2, HEIGHT // 8, WIDTH // 2, HEIGHT // 2)
         words = wait_for_qa_frame(session, frames / "mode-fullscreen.png", "windowed", "close", region=buttons)
         click_qa_word(helper, session, words, "Windowed")
-        words = wait_for_qa_frame(session, frames / "mode-windowed.png", "fullscreen", "close", region=buttons)
+        words = wait_for_qa_frame(session, frames / "mode-windowed.png", "fullscreen", "close", region=windowed_buttons)
         click_qa_word(helper, session, words, "Fullscreen")
         words = wait_for_qa_frame(session, frames / "mode-restored.png", "windowed", "close", region=buttons)
         click_qa_word(helper, session, words, "Close")
         wait_for_qa_frame(session, frames / "mode-closed.png", "updated display", absent="solid background")
     finally:
         stop_process(running)
+
+
+def check_fullscreen_stays_in_front(
+    binary: Path, session: NestedSession, home: Path, frames: Path,
+) -> None:
+    other_config = home / "other-window.toml"
+    other_config.write_text('[[host]]\nname = "Covering window"\nsource = "local"\n')
+    other_env = {"XDG_CONFIG_HOME": str(home / "other")}
+    windows = [start_app(binary, other_config, session, env_overrides=other_env, arguments=("--windowed",))]
+    try:
+        wait_for_qa_frame(session, frames / "front-other.png", "covering window")
+        windows.append(start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home)}))
+        wait_for_qa_frame(session, frames / "front-startup.png", "updated display", absent="covering window")
+        # A window that opens later takes the focus, but stays behind.
+        stop_process(windows.pop(0))
+        windows.append(start_app(binary, other_config, session, env_overrides=other_env, arguments=("--windowed",)))
+        time.sleep(4)
+        wait_for_qa_frame(session, frames / "front-kept.png", "updated display", absent="covering window")
+        if any(window.poll() is not None for window in windows):
+            raise DashboardCheckFailed("a dashboard stopped")
+        # The other window is there once the fullscreen dashboard closes.
+        stop_process(windows.pop(0))
+        wait_for_qa_frame(session, frames / "front-closed.png", "covering window")
+    finally:
+        for window in windows:
+            stop_process(window)
 
 
 def open_advanced_tab(
@@ -419,6 +447,14 @@ def check_sleep_camera_choice(
         )
         if minutes_value["text"] != "6":
             raise DashboardCheckFailed(f"The Minutes field shows {minutes_value['text']!r}, not 6")
+        click_settings_switch(helper, session, words, "Active hours")
+        wait_for_qa_state(
+            state, "active_hours", {"enabled": True, "start": "08:00", "end": "22:00"},
+            "The active hours choice was not saved",
+        )
+        wait_for_qa_frame(
+            session, frames / "active-hours.png", "active hours", "start hour", "end hour", region=PICKER_REGION,
+        )
     finally:
         stop_process(running)
 
@@ -451,6 +487,8 @@ def main() -> None:
             print("PASS: Show the controls while a card is expanded.")
             check_window_mode(binary, session, helper, home, frames)
             print("PASS: Switch between fullscreen and a window in Settings.")
+            check_fullscreen_stays_in_front(binary, session, home, frames)
+            print("PASS: Keep the fullscreen dashboard in front of other windows.")
             check_unavailable_idle_inhibition(binary, session, helper, home, frames)
             print("PASS: Show retry in place when the desktop cannot confirm idle inhibition. Save and restore Stay awake.")
             check_release_candidate_updates(binary, session, helper, home, frames)
@@ -458,7 +496,7 @@ def main() -> None:
             check_sleep_without_camera(binary, session, helper, home, frames)
             print("PASS: Save camera detection and report a missing camera.")
             check_sleep_camera_choice(binary, session, helper, home, frames)
-            print("PASS: Save the chosen camera and an incremented sleep time.")
+            print("PASS: Save the chosen camera, an incremented sleep time and active hours.")
         finally:
             session.stop()
 

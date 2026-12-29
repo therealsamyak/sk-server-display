@@ -11,6 +11,7 @@ pub(crate) mod reload;
 pub(crate) mod update;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
+mod window_front;
 
 pub(crate) use app_icon::{AppIconText, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
 pub(crate) use display::DisplaySelector;
@@ -20,6 +21,7 @@ pub(crate) use power::{
     stay_signed_in_supported,
 };
 pub(crate) use presence::{
-    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
-    PresenceSettings, StatusPresence,
+    ActiveHours, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
+    PresenceSettings, StatusPresence, TimeOfDay,
 };
+pub(crate) use window_front::keep_window_in_front;

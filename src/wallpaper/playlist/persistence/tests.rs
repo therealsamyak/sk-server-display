@@ -1,5 +1,7 @@
 use std::{num::NonZeroU32, time::Duration};
 
+use crate::platform::{ActiveHours, TimeOfDay};
+
 use super::super::{
     ImportedWallpaper, PlaylistChoice, PresenceSettings, StatusCarousel, StatusPlayback,
     StatusPlaybackMode, StatusPlaylist,
@@ -47,6 +49,11 @@ selection = "plain"
         absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
         camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
         stay_signed_in: true,
+        active_hours: ActiveHours {
+            enabled: true,
+            start: TimeOfDay::from_hour_minute(22, 0).unwrap(),
+            end: TimeOfDay::from_hour_minute(6, 30).unwrap(),
+        },
     };
     state.hide_app_icon = true;
     state.release_candidates = true;
@@ -54,6 +61,11 @@ selection = "plain"
     state.save_status_playback(&path).unwrap();
     let saved = StatusPlayback::load_status_playback(Some(&path)).unwrap();
     assert_eq!(saved.presence, state.presence);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("start = \"22:00\"")
+    );
     assert!(saved.hide_app_icon);
     assert!(saved.release_candidates);
     assert!(saved.keep_awake);

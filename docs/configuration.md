@@ -56,6 +56,7 @@ release_candidates = false # Also offer release candidates as updates
 [presence] # Camera sleep
 enabled = false
 absence_timeout_seconds = 300 # 10 to 86400
+# active_hours = { enabled = true, start = "08:00", end = "22:00" } # Local time
 
 [[imports]]
 id = 1
@@ -80,6 +81,7 @@ For one wallpaper, use `mode = "fixed"` and an ID as the `selection`.
 
 With camera detection on, the screen turns off when the camera sees no person for the set time, and on when a person returns. The computer stays awake. `keep_awake` then has no effect. Frames stay on the device.
 
+- **Active hours** keep the screen on for part of each day, with the camera off. The camera starts at the end time and turns the screen on and off until the next start. An end before the start is on the next day. Opening **Settings** > **Advanced** starts the camera for the camera check.
 - Only one display can be connected.
 - Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
 - Windows and macOS need camera permission in the system settings.
