@@ -116,6 +116,17 @@ pub(super) const CONTROL_HORIZONTAL_PADDING: f32 = 12.;
 pub(super) const CONTROL_TEXT_SIZE: f32 = 13.;
 pub(super) const CONTROL_VERTICAL_PADDING: f32 = 4.;
 
+pub(super) const TOOLBAR_CONTROL_GAP: f32 = 8.;
+
+pub(super) fn control_button_height(s: Scale) -> Pixels {
+    px(44.).max(s(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.))
+}
+
+/// Space for Settings and T3 Code above the content at the top right.
+fn permanent_controls_space(s: Scale) -> Pixels {
+    (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * 2.
+}
+
 /// Scale and theme used by the top controls and modal actions.
 #[derive(Clone, Copy)]
 pub(super) struct StatusControls<'a> {
@@ -404,7 +415,7 @@ impl StatusView {
             .items_start()
             .gap(s(32.))
             .child(clock)
-            .child(notices.items_end());
+            .child(notices.items_end().pt(permanent_controls_space(s)));
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
@@ -542,7 +553,7 @@ impl StatusView {
             .p(s(SCREEN_PADDING))
             .children(left_area)
             .child(div().flex_1())
-            .children(right_area)
+            .children(right_area.map(|area| area.pt(permanent_controls_space(s))))
     }
 }
 

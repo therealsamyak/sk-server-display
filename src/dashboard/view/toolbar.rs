@@ -10,8 +10,8 @@ use gpui::{
 use super::{
     IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
     layout::{
-        CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, CONTROL_VERTICAL_PADDING, SCREEN_PADDING,
-        StatusControls,
+        CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, SCREEN_PADDING, StatusControls,
+        TOOLBAR_CONTROL_GAP, control_button_height,
     },
 };
 use crate::{
@@ -24,7 +24,6 @@ use crate::{
 };
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
-const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
 const REFRESH_LABEL: &str = "Refresh";
 const RELOAD_LABEL: &str = "Reload";
@@ -145,8 +144,7 @@ impl StatusView {
             theme,
             button_width: Some(button_width),
         };
-        let button_height = px(44.)
-            .max(control_scale(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.));
+        let button_height = control_button_height(&control_scale);
         let right = centered_row()
             .flex_none()
             .whitespace_nowrap()

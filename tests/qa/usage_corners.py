@@ -16,7 +16,9 @@ from driver import DashboardCheckFailed, build_qa_input, send_qa_input, wait_for
 from session import start_app, start_nested_session, stop_process
 
 WIDTH = 1600
-HEIGHT = 640
+# Settings and T3 Code, with a gap below each.
+CONTROLS_HEIGHT = 2 * (44 + 8)
+HEIGHT = 640 + CONTROLS_HEIGHT
 PADDING = 32
 CARD_WIDTH = round(0.30 * (WIDTH - 2 * PADDING))
 
@@ -98,7 +100,8 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                         raise DashboardCheckFailed(f"Usage totals clipped in {corners}: {text}")
                     if not all(label in text for label in labels) or text.index("dec 19") >= text.index("output"):
                         raise DashboardCheckFailed(f"Usage chart or token key clipped in {corners}")
-                    if (corners[0] in "01" and top > PADDING + 80
+                    if (corners[0] in "01" and top > PADDING + 80 + CONTROLS_HEIGHT * right
+                            or right and top < PADDING + CONTROLS_HEIGHT
                             or corners[0] in "23" and bottom < HEIGHT - PADDING - 5):
                         raise DashboardCheckFailed(f"Usage card did not stay anchored in {corners}")
                     print(f"PASS: Usage, Devices and clock in {corners}", flush=True)
