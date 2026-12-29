@@ -12,7 +12,7 @@ use super::{
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
-use crate::dashboard::theme::StatusLayout;
+use crate::dashboard::theme::{StatusLayout, StatusTheme};
 use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
     ImportedWallpaper, PLAIN_STATUS_STYLE, PlaylistChoice, StatusPicker, StatusPickerEvent,
@@ -376,6 +376,12 @@ impl StatusView {
             if let Some(btop) = &self.btop {
                 btop.view
                     .update(cx, |btop, cx| btop.set_btop_style(frame.style, cx));
+            }
+            if let Some(t3_code) = &self.t3_code {
+                let theme = StatusTheme(frame.style.palette);
+                t3_code
+                    .view
+                    .update(cx, |view, cx| view.set_t3_code_theme(theme, cx));
             }
         }
     }

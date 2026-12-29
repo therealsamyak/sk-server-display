@@ -12,7 +12,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{PICKER_BORDER, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE, PICKER_TEXT};
 
-pub(crate) struct PickerInput {
+pub(super) struct PickerInput {
     focus: FocusHandle,
     label: &'static str,
     placeholder: &'static str,
@@ -25,7 +25,7 @@ pub(crate) struct PickerInput {
 }
 
 impl PickerInput {
-    pub(crate) fn new(
+    pub(super) fn new(
         label: &'static str,
         placeholder: &'static str,
         numeric: bool,
@@ -44,11 +44,11 @@ impl PickerInput {
         }
     }
 
-    pub(crate) fn picker_input_text(&self) -> &str {
+    pub(super) fn picker_input_text(&self) -> &str {
         &self.text
     }
 
-    pub(crate) fn set_picker_input(
+    pub(super) fn set_picker_input(
         &mut self,
         text: String,
         window: &Window,
@@ -59,7 +59,7 @@ impl PickerInput {
         self.set_marked_text(None, window, cx);
     }
 
-    pub(crate) fn focus_picker_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_picker_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
 

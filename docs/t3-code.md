@@ -1,22 +1,24 @@
-# Use T3 Code in a native window
+# Use T3 Code in the dashboard
 
-Install the official [T3 Code CLI](https://t3.codes/) on the display computer and check that `t3 --version` works. Configure a coding provider supported by T3. The display looks for `t3` on PATH, then in `~/.local/bin` and `~/.t3/bin`. It downloads no software.
+The **T3 Code** button opens the full T3 Code interface in a window inside the dashboard, with your own projects and threads. It works on Linux and macOS.
 
-**Use this on a trusted display.** Anyone with access to the dashboard can open the workspace and ask the configured coding agent to run commands as your user.
+You need [T3 Code](https://t3.codes/) on the same computer:
 
-1. Reveal the top-right toolbar and select **T3 Code**. The dashboard leaves fullscreen so it won't cover the new window. Resize or maximize the window as usual.
-2. Choose **Open folder** and select a project. Select an existing thread or **New thread**.
-3. Type a message and press **Enter** or select **Send**. For a new thread, select **Project default** to enter a provider ID and model ID. Leave both blank to use the project settings. Select **Copy** beside a reply to copy its text.
-4. **Threads** toggles the sidebar. **Refresh** reloads the list. **Settle** marks the selected thread as settled. Sending a new message reactivates it.
+1. Install T3 Code and the `t3` command, and start T3 Code. Its server must be running.
+2. Open a browser tab in T3 Code once, so it installs its browser. On Linux, `t3 browser setup` installs missing system libraries.
+3. In the dashboard, select **T3 Code**.
 
-Select **T3 Code** again to focus the window. Closing the coding window keeps the local server running. Quit the display to stop it. Finish active tasks before quitting. Press **F11** in the dashboard to return to fullscreen.
+Drag the title bar to move the window, and drag its lower right corner to resize it. Double-click the title bar or select **Maximize** to fill the dashboard. While T3 Code has focus, it gets all keys except **F11** and **Ctrl+Q** or **Command+Q**.
+
+**Use this on a trusted display.** Anyone who can use the dashboard can then use T3 Code as you.
 
 ## How it works
 
-GPUI draws both windows. The display starts the installed `t3 serve` process on loopback only and uses the CLI's project and thread commands. It requires no Electron runtime, browser, web view, or fork of T3. Updates to the CLI are independent of display releases.
+The display includes no browser and no copy of T3 Code. It opens the interface of the running T3 Code server in the headless Chrome that T3 Code installed, draws the frames with GPUI, and sends back your input. T3 Code updates need no update of the display.
 
-Projects and threads persist in `server-status-display/t3-server` under the operating system’s local data folder. This is a separate T3 environment so the desktop app can run at the same time. Its history won't appear here. Reopen the same project folder to see its threads. The existing AI Usage card and pairing settings are independent.
+The first start signs in with `t3 auth pairing create`. T3 Code then lists the session as **Server Status Display**, and you can revoke it there. The sign-in is in `server-status-display/t3-code-browser` in your local data folder.
 
-This first native client is for text conversations. It shows the latest 100 messages and refreshes active threads every five seconds. It doesn't reproduce the desktop app's integrated terminal, diffs, approval controls, attachments, or provider sign-in.
+## Limits
 
-[Try the six window concepts](t3-designs.html) in a browser. They use mock data. Only the toolbar launch and separate resizable window are implemented in the app.
+- Paste images into a message. The file picker and file drops do not work.
+- Web links open in your default browser.

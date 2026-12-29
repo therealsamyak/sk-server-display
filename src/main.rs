@@ -9,9 +9,7 @@ mod metrics;
 mod platform;
 mod profile;
 mod startup;
-mod t3_client;
-mod t3_server;
-mod t3_window;
+mod t3_code;
 mod wallpaper;
 
 fn main() {

@@ -8,14 +8,14 @@ mod panels;
 
 use gpui::{
     Context, DragMoveEvent, EmptyView, Entity, EventEmitter, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Role, Size, Subscription, Window, div, point,
-    prelude::*, px, size,
+    MouseDownEvent, Pixels, Render, Role, Size, Subscription, Window, div, prelude::*, px, size,
 };
 
 use self::{palette::BtopPalette, panels::host_panels};
 use crate::{
     dashboard::{
         elements::{centered_row, outlined_panel_button, panel_button, status_column, status_text},
+        floating_frame::FloatingFrame,
         format::{DisplayFormats, format_status_uptime},
         redraw::StatusRedrawTimer,
         theme::{Scale, StatusLayout},
@@ -35,10 +35,7 @@ pub struct BtopWindowView {
     board: Entity<StatusBoard>,
     index: usize,
     palette: BtopPalette,
-    origin: Point<Pixels>,
-    size: Size<Pixels>,
-    /// Pointer offset from the dragged corner when a move or resize starts.
-    grab: Point<Pixels>,
+    frame: FloatingFrame,
     redraw: StatusRedrawTimer,
     _subscription: Subscription,
     _local_processes: Option<std::sync::Weak<()>>,
@@ -71,24 +68,15 @@ impl BtopWindowView {
                 cx.notify();
             }
         });
-        let viewport = window.viewport_size();
-        let size = fit_btop_size(
-            size(
-                viewport.width * BTOP_START_FRACTION,
-                viewport.height * BTOP_START_FRACTION,
-            ),
-            viewport,
-        );
         Self {
             board,
             index,
             palette: BtopPalette::from_wallpaper(style),
-            origin: point(
-                (viewport.width - size.width) / 2.,
-                (viewport.height - size.height) / 2.,
+            frame: FloatingFrame::centered(
+                BTOP_START_FRACTION,
+                BTOP_MIN_SIZE,
+                window.viewport_size(),
             ),
-            size,
-            grab: Point::default(),
             redraw: StatusRedrawTimer::default(),
             _subscription: subscription,
             _local_processes: local_processes,
@@ -104,30 +92,6 @@ impl BtopWindowView {
     pub fn set_btop_style(&mut self, style: StatusStyle, cx: &mut Context<Self>) {
         self.palette = BtopPalette::from_wallpaper(style);
         cx.notify();
-    }
-
-    fn move_to(&mut self, pointer: Point<Pixels>, viewport: Size<Pixels>) {
-        let origin = pointer - self.grab;
-        self.origin = point(
-            origin
-                .x
-                .clamp(px(0.), (viewport.width - self.size.width).max(px(0.))),
-            origin
-                .y
-                .clamp(px(0.), (viewport.height - self.size.height).max(px(0.))),
-        );
-    }
-
-    fn resize_to(&mut self, pointer: Point<Pixels>, viewport: Size<Pixels>) {
-        let corner = pointer - self.grab;
-        self.size = size(
-            (corner.x - self.origin.x)
-                .max(BTOP_MIN_SIZE.width)
-                .min((viewport.width - self.origin.x).max(px(0.))),
-            (corner.y - self.origin.y)
-                .max(BTOP_MIN_SIZE.height)
-                .min((viewport.height - self.origin.y).max(px(0.))),
-        );
     }
 }
 
@@ -203,16 +167,14 @@ impl Render for BtopWindowView {
         };
         self.redraw.schedule_status_redraw(cx);
         let viewport = window.viewport_size();
-        self.size = fit_btop_size(self.size, viewport);
-        self.origin.x = self.origin.x.min(viewport.width - self.size.width);
-        self.origin.y = self.origin.y.min(viewport.height - self.size.height);
+        self.frame.fit(viewport);
         status_column()
             .id("btop-window")
             .absolute()
-            .left(self.origin.x)
-            .top(self.origin.y)
-            .w(self.size.width)
-            .h(self.size.height)
+            .left(self.frame.origin.x)
+            .top(self.frame.origin.y)
+            .w(self.frame.size.width)
+            .h(self.frame.size.height)
             .occlude()
             .role(Role::Dialog)
             .aria_label(format!("btop for {title}"))
@@ -224,13 +186,13 @@ impl Render for BtopWindowView {
             .overflow_hidden()
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<BtopMoveDrag>, _, cx| {
-                    this.move_to(event.event.position, viewport);
+                    this.frame.move_to(event.event.position, viewport);
                     cx.notify();
                 }),
             )
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<BtopResizeDrag>, _, cx| {
-                    this.resize_to(event.event.position, viewport);
+                    this.frame.resize_to(event.event.position, viewport);
                     cx.notify();
                 }),
             )
@@ -247,7 +209,7 @@ impl Render for BtopWindowView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            this.grab = event.position - this.origin;
+                            this.frame.grab_to_move(event.position);
                         }),
                     )
                     .on_drag(BtopMoveDrag, |_, _, _, cx| cx.new(|_| EmptyView))
@@ -298,8 +260,7 @@ impl Render for BtopWindowView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            let corner = this.origin + point(this.size.width, this.size.height);
-                            this.grab = event.position - corner;
+                            this.frame.grab_to_resize(event.position);
                         }),
                     )
                     .on_drag(BtopResizeDrag, |_, _, _, cx| cx.new(|_| EmptyView))
@@ -314,23 +275,5 @@ impl Render for BtopWindowView {
                             .border_color(theme.muted()),
                     ),
             )
-    }
-}
-
-fn fit_btop_size(current: Size<Pixels>, viewport: Size<Pixels>) -> Size<Pixels> {
-    current.max(&BTOP_MIN_SIZE).min(&viewport)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn btop_recovers_its_minimum_size_when_the_dashboard_grows() {
-        let small = size(px(310.), px(210.));
-        let large = size(px(1200.), px(800.));
-        let constrained = fit_btop_size(BTOP_MIN_SIZE, small);
-        assert_eq!(constrained, small);
-        assert_eq!(fit_btop_size(constrained, large), BTOP_MIN_SIZE);
     }
 }

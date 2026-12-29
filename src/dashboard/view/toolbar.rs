@@ -17,6 +17,7 @@ use super::{
 use crate::{
     dashboard::{
         elements::centered_row,
+        t3_code::{T3CodeSession, T3CodeWindowClosed, T3CodeWindowView},
         theme::{Scale, StatusTheme},
     },
     fonts::STATUS_MONO_FONT_FAMILY,
@@ -31,6 +32,9 @@ const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
+const T3_CODE_LABEL: &str = "T3 Code";
+/// The browser pipe of the T3 Code window needs Unix file descriptors.
+const T3_CODE_SUPPORTED: bool = cfg!(unix);
 
 /// Every label of the toolbar buttons. All buttons are as wide as the widest one,
 /// so a state change never shifts the toolbar.
@@ -46,10 +50,10 @@ const BUTTON_LABELS: &[&str] = &[
     UPDATE_LABEL,
     QUIT_LABEL,
     SETTINGS_LABEL,
-    "T3 Code",
+    T3_CODE_LABEL,
 ];
-/// T3 Code, Stay awake, Refresh, the version, Quit and Settings.
-const BUTTON_COUNT: usize = 6;
+/// Stay awake, Refresh, the version, Quit and Settings, and T3 Code if supported.
+const BUTTON_COUNT: usize = 5 + T3_CODE_SUPPORTED as usize;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -280,11 +284,13 @@ impl StatusView {
             .flex_none()
             .items_center()
             .gap((controls.s)(TOOLBAR_CONTROL_GAP))
-            .child(controls.control_button(
-                "control-t3",
-                "T3 Code",
-                cx.listener(|view, _, window, cx| view.open_t3(window, cx)),
-            ))
+            .when(T3_CODE_SUPPORTED, |row| {
+                row.child(controls.control_button(
+                    "control-t3-code",
+                    T3_CODE_LABEL,
+                    cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+                ))
+            })
             .child(
                 controls
                     .control_button(
@@ -303,23 +309,31 @@ impl StatusView {
             ))
     }
 
-    fn open_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.status_is_fullscreen(window) {
-            self.open_t3_after_fullscreen = true;
-            self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
-        } else {
-            self.show_t3_window(cx);
-        }
-    }
-
-    pub(super) fn show_t3_window(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = crate::t3_window::open(cx) {
-            self.update_dialog = Some(super::StatusUpdateDialog::Notice(
-                "Could not open T3 Code",
-                Some(error.to_string()),
-            ));
-            cx.notify();
-        }
+    /// Opens the T3 Code window, or moves the focus to an open one.
+    fn open_t3_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = StatusTheme(self.wallpaper.style.palette);
+        let view = match &self.t3_code {
+            Some(t3_code) => t3_code.view.clone(),
+            None => {
+                let view = cx.new(|cx| T3CodeWindowView::new(theme, window, cx));
+                let close = cx.subscribe_in(
+                    &view,
+                    window,
+                    |view, _, _: &T3CodeWindowClosed, window, cx| {
+                        view.t3_code = None;
+                        view.focus_handle.focus(window, cx);
+                        cx.notify();
+                    },
+                );
+                self.t3_code = Some(T3CodeSession {
+                    view: view.clone(),
+                    _close: close,
+                });
+                view
+            }
+        };
+        view.update(cx, |view, cx| view.focus_t3_code(window, cx));
+        cx.notify();
     }
 
     fn version_control(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {

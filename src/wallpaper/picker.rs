@@ -5,7 +5,7 @@ mod controls;
 mod frame;
 mod gallery;
 mod import;
-pub(crate) mod input;
+mod input;
 mod slideshows;
 
 use std::{

@@ -184,6 +184,7 @@ impl StatusView {
     fn slideshow_controls_active(&self) -> bool {
         self.picker.is_some()
             || self.btop.is_some()
+            || self.t3_code.is_some()
             || self.update_dialog.is_some()
             || self.refresh_controls_hovered
     }

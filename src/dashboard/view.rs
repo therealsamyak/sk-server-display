@@ -38,6 +38,7 @@ use super::{
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
+    t3_code::{T3CodeSession, bind_t3_code_keys},
     theme::{Scale, StatusLayout, StatusTheme},
     window::StatusDisplayApp,
 };
@@ -77,6 +78,7 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", QuitStatusDisplay, context),
         KeyBinding::new("cmd-q", QuitStatusDisplay, context),
     ]);
+    bind_t3_code_keys(cx);
 }
 
 /// Per-window settings of the status view, with the app's shared power controls.
@@ -114,6 +116,7 @@ pub struct StatusView {
     /// Expanded feed cards, at most one in each expansion group.
     details: FeedExpansions<FeedDetailsSession>,
     btop: Option<BtopSession>,
+    t3_code: Option<T3CodeSession>,
     pointer_pressed: bool,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
@@ -123,7 +126,6 @@ pub struct StatusView {
     /// The window is fullscreen, so it stays in front of other windows.
     kept_in_front: bool,
     front_task: Option<Task<()>>,
-    open_t3_after_fullscreen: bool,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
     refresh_controls_hovered: bool,
@@ -184,6 +186,7 @@ impl StatusView {
             preview_error: None,
             details: FeedExpansions::default(),
             btop: None,
+            t3_code: None,
             pointer_pressed: false,
             card_stacks: CardStacks::default(),
             swipe: None,
@@ -191,7 +194,6 @@ impl StatusView {
             swipe_consumed: false,
             kept_in_front: false,
             front_task: None,
-            open_t3_after_fullscreen: false,
             toolbar_hovered: false,
             toolbar_bounds: None,
             refresh_controls_hovered: false,
@@ -401,14 +403,6 @@ impl Render for StatusView {
             self.toolbar_bounds = None;
         }
         let fullscreen = self.status_is_fullscreen(window);
-        if !fullscreen && std::mem::take(&mut self.open_t3_after_fullscreen) {
-            // Wait for the replacement Wayland surface to map before opening the
-            // workspace, otherwise the new dashboard covers it.
-            let view = cx.weak_entity();
-            window.on_next_frame(move |_, cx| {
-                let _ = view.update(cx, |view, cx| view.show_t3_window(cx));
-            });
-        }
         if std::mem::replace(&mut self.kept_in_front, fullscreen) != fullscreen {
             self.front_task = keep_window_in_front(fullscreen, window, cx);
         }
@@ -455,6 +449,12 @@ impl Render for StatusView {
                     .as_ref()
                     .filter(|_| !modal)
                     .map(|btop| btop.view.clone()),
+            )
+            .children(
+                self.t3_code
+                    .as_ref()
+                    .filter(|_| !modal)
+                    .map(|t3_code| t3_code.view.clone()),
             )
             .children(
                 self.picker
