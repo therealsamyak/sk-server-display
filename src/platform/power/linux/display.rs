@@ -39,7 +39,7 @@ fn linux_display_power(desktop: &str, wayland: bool, x11: bool) -> Option<LinuxD
 }
 
 /// Turns the display off or on with the desktop's display power service.
-pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result<()> {
+pub(crate) async fn set_display_power(on: bool, _: bool, _: DisplayPowerWindow) -> Result<()> {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
     let x11 = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());

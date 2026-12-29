@@ -118,7 +118,7 @@ const CAFFEINATE_WAKE_ARGS: [&str; 3] = ["-u", "-t", "1"];
 
 /// Sleeps the displays with `pmset`, or wakes them with a user activity
 /// assertion from `caffeinate`. The computer stays awake.
-pub(crate) async fn set_display_power(on: bool, _: DisplayPowerWindow) -> Result<()> {
+pub(crate) async fn set_display_power(on: bool, _: bool, _: DisplayPowerWindow) -> Result<()> {
     if on {
         return run_display_power_command(CAFFEINATE, &CAFFEINATE_WAKE_ARGS);
     }

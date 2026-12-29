@@ -47,6 +47,10 @@ pub struct PresenceSettings {
     /// ID of the chosen camera. `None` uses the first camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<String>,
+    /// Windows does not lock while the camera has the display off. Off by
+    /// default, because anyone in view can then use the computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stay_signed_in: bool,
 }
 
 impl Default for PresenceSettings {
@@ -55,6 +59,7 @@ impl Default for PresenceSettings {
             enabled: false,
             absence_timeout_seconds: DEFAULT_PRESENCE_TIMEOUT_SECONDS,
             camera: None,
+            stay_signed_in: false,
         }
     }
 }
@@ -129,6 +134,11 @@ impl StatusPresence {
         power: Entity<StatusPower>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // An earlier run can have ended while the display was off.
+        #[cfg(target_os = "windows")]
+        if let Err(error) = super::power::restore_sign_in_delay() {
+            log::warn!("{error:#}");
+        }
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
         let quit_watch = cx.on_app_quit(|presence, cx| presence.wake_on_native_quit(cx));
         let mut presence = Self {
@@ -273,7 +283,7 @@ mod tests {
             let settings = PresenceSettings {
                 enabled: true,
                 absence_timeout_seconds: NonZeroU32::new(seconds).unwrap(),
-                camera: None,
+                ..PresenceSettings::default()
             };
             assert!(settings.validate_presence_settings().is_err());
         }
