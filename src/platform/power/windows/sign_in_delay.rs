@@ -5,7 +5,8 @@
 //! person who returns would find the sign-in page. No app can unlock Windows.
 //!
 //! The delay is one setting of the user. The app saves the user's value before
-//! it changes the setting, and the next start restores it after a crash.
+//! it changes the setting. After a crash, the next start wakes the display, which
+//! restores the value.
 
 use anyhow::{Context as _, Result};
 use windows_registry::{CURRENT_USER, Key};
@@ -28,8 +29,19 @@ pub(super) fn suspend_sign_in_delay() -> Result<()> {
 }
 
 /// Puts back the user's delay, if the app changed it.
-pub(crate) fn restore_sign_in_delay() -> Result<()> {
+pub(super) fn restore_sign_in_delay() -> Result<()> {
     SignInDelay::open(DESKTOP_KEY, APP_KEY)?.restore()
+}
+
+/// Whether an earlier run ended before it put back the user's delay.
+pub(crate) fn sign_in_delay_suspended() -> bool {
+    SignInDelay::open(DESKTOP_KEY, APP_KEY)
+        .and_then(|setting| setting.saved_delay())
+        .unwrap_or_else(|error| {
+            log::warn!("{error:#}");
+            None
+        })
+        .is_some()
 }
 
 struct SignInDelay {
@@ -54,6 +66,10 @@ impl SignInDelay {
         existing_value(self.desktop.get_u32(DELAY_VALUE))
     }
 
+    fn saved_delay(&self) -> Result<Option<u64>> {
+        existing_value(self.app.get_u64(SAVED_DELAY_VALUE))
+    }
+
     fn suspend(&self) -> Result<()> {
         let delay = self.delay()?;
         if delay == Some(DELAY_NEVER) {
@@ -72,7 +88,7 @@ impl SignInDelay {
     }
 
     fn restore(&self) -> Result<()> {
-        let Some(saved) = existing_value(self.app.get_u64(SAVED_DELAY_VALUE))? else {
+        let Some(saved) = self.saved_delay()? else {
             return Ok(());
         };
         // Keep a delay that the user chose in the meantime.

@@ -235,7 +235,7 @@ impl std::error::Error for DisplaySleepRefused {}
 /// Whether the app can stop the lock that follows display off. Only Windows
 /// with Modern Standby has that lock and lets an app change it.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{restore_sign_in_delay, stay_signed_in_supported};
+pub(crate) use platform::{sign_in_delay_suspended, stay_signed_in_supported};
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn stay_signed_in_supported() -> bool {
     false

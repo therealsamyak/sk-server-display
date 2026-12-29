@@ -36,7 +36,8 @@ use crate::platform::display_windows::active_display_target_count;
 mod idle_display;
 mod sign_in_delay;
 
-pub(crate) use sign_in_delay::restore_sign_in_delay;
+pub(crate) use sign_in_delay::sign_in_delay_suspended;
+use sign_in_delay::{restore_sign_in_delay, suspend_sign_in_delay};
 
 /// Owns the Windows idle requests and renews them after a manual suspend.
 pub(super) struct DisplayPowerMonitor {
@@ -199,7 +200,7 @@ pub(crate) async fn set_display_power(
         return woke;
     }
     if stay_signed_in && stay_signed_in_supported() {
-        sign_in_delay::suspend_sign_in_delay().map_err(DisplaySleepRefused)?;
+        suspend_sign_in_delay().map_err(DisplaySleepRefused)?;
     } else {
         restore_sign_in_delay().map_err(DisplaySleepRefused)?;
     }

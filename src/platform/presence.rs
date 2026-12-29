@@ -134,11 +134,6 @@ impl StatusPresence {
         power: Entity<StatusPower>,
         cx: &mut Context<Self>,
     ) -> Self {
-        // An earlier run can have ended while the display was off.
-        #[cfg(target_os = "windows")]
-        if let Err(error) = super::power::restore_sign_in_delay() {
-            log::warn!("{error:#}");
-        }
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
         let quit_watch = cx.on_app_quit(|presence, cx| presence.wake_on_native_quit(cx));
         let mut presence = Self {
@@ -161,6 +156,12 @@ impl StatusPresence {
             _power_watch: power_watch,
             _quit_watch: quit_watch,
         };
+        // An earlier run ended while the display was off. This run would not
+        // wake it for a person. The wake also restores the sign-in delay.
+        #[cfg(target_os = "windows")]
+        if super::power::sign_in_delay_suspended() {
+            presence.send_display_power(true, cx);
+        }
         presence.apply_presence_settings(settings, cx);
         presence
     }
