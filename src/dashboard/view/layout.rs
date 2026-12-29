@@ -169,19 +169,25 @@ impl StatusControls<'_> {
         label: &'static str,
         padding: f32,
     ) -> Stateful<Div> {
+        let theme = self.theme;
+        self.toolbar_label(id, padding)
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .hover(move |style| style.text_color(theme.text()))
+    }
+
+    /// Text with the look of a button at rest. A press on it does nothing.
+    pub(super) fn toolbar_label(self, id: &'static str, padding: f32) -> Stateful<Div> {
         let Self { s, theme, .. } = self;
         div()
             .id(id)
-            .role(Role::Button)
-            .aria_label(label)
             .px(s(padding))
             .py(s(CONTROL_VERTICAL_PADDING))
             .rounded(s(6.))
             .text_size(s(CONTROL_TEXT_SIZE))
             .bg(theme.panel())
             .text_color(theme.muted())
-            .cursor_pointer()
-            .hover(move |style| style.text_color(theme.text()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }

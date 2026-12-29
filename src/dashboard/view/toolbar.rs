@@ -225,20 +225,11 @@ impl StatusView {
                             center_bounds.set(bounds.first().copied());
                         })
                         .child(
-                            controls
-                                .toolbar_button(
-                                    "control-display",
-                                    "Cycle displays",
-                                    DISPLAY_SELECTOR_PADDING,
-                                )
+                            self.display_selector(controls, cx)
                                 .min_h(button_height)
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    cx.stop_propagation();
-                                    view.next_display(&NextStatusDisplay, window, cx)
-                                }))
                                 .child(self.settings.display_label.clone())
                                 .when(!visible, |selector| selector.invisible()),
                         ),
@@ -262,6 +253,20 @@ impl StatusView {
                     })
                     .child(right),
             )
+    }
+
+    /// Button that moves to the next display, or plain text when there is only one.
+    fn display_selector(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {
+        const ID: &str = "control-display";
+        if self.settings.display_count < 2 {
+            return controls.toolbar_label(ID, DISPLAY_SELECTOR_PADDING);
+        }
+        controls
+            .toolbar_button(ID, "Cycle displays", DISPLAY_SELECTOR_PADDING)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                view.next_display(&NextStatusDisplay, window, cx)
+            }))
     }
 
     /// Settings with T3 Code below it. Both stay visible without the pointer.

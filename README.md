@@ -46,7 +46,7 @@ You can also follow the [setup steps](docs/setup.md) yourself.
 | --- | --- |
 | **R** | Load your changes |
 | **U** | Open AI Usage |
-| **D** | Move to the next display |
+| **D** | Move to the next display, if there is more than one |
 | **F11** | Switch between fullscreen and a window |
 | **Ctrl+Q** or **Command+Q** | Quit |
 

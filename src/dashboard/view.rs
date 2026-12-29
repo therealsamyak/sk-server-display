@@ -87,6 +87,8 @@ pub struct StatusViewSettings {
     pub(super) release_check: Entity<StatusReleaseCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
+    /// Number of connected displays. With one, there is no other to select.
+    pub display_count: usize,
     /// The window is a Wayland layer-shell surface that covers its display.
     /// It is fullscreen, though the platform window does not say so.
     pub layer_fullscreen: bool,
@@ -240,9 +242,15 @@ impl StatusView {
     }
 
     /// Show the output label for the current dashboard.
-    pub(super) fn update_display_label(&mut self, label: &str, cx: &mut Context<Self>) {
-        if self.settings.display_label != label {
+    pub(super) fn update_display_label(
+        &mut self,
+        label: &str,
+        display_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.display_label != label || self.settings.display_count != display_count {
             self.settings.display_label = label.to_owned();
+            self.settings.display_count = display_count;
             cx.notify();
         }
     }

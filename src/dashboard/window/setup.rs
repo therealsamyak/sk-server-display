@@ -138,6 +138,7 @@ impl StatusDisplayApp {
         let board = self.board.clone();
         let controller = cx.weak_entity();
         let label = choice.label.clone();
+        let display_count = choice.display_count;
         let power = self.power.clone();
         let presence = self.presence.clone();
         let carousel = self.carousel.clone();
@@ -152,7 +153,7 @@ impl StatusDisplayApp {
             }
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
-                    view.update_display_label(&label, cx);
+                    view.update_display_label(&label, display_count, cx);
                     view.reattach_status_window(layer_fullscreen, focus, window, cx);
                 });
                 return view;
@@ -162,6 +163,7 @@ impl StatusDisplayApp {
                     StatusViewSettings {
                         release_check,
                         display_label: label,
+                        display_count,
                         layer_fullscreen,
                         can_relaunch,
                         power,

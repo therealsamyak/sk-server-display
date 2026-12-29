@@ -11,6 +11,8 @@ pub struct DisplayChoice {
     pub id: DisplayId,
     pub bounds: Bounds<Pixels>,
     pub label: String,
+    /// Number of connected displays, with this one.
+    pub display_count: usize,
     /// Whether the selected display can host a Wayland fullscreen layer surface.
     pub layer_shell: bool,
 }
@@ -59,7 +61,12 @@ impl StatusDisplays {
         }
     }
 
+    pub(crate) fn count(&self) -> usize {
+        self.displays.len()
+    }
+
     /// Wrap after the last display. If the current display is unknown, advance from the first.
+    /// A single display has no next one.
     pub(crate) fn next_display(&self, current: Option<DisplayId>) -> Option<DisplaySelector> {
         let index = current
             .and_then(|id| {
@@ -68,25 +75,28 @@ impl StatusDisplays {
                     .position(|(display, _)| display.id() == id)
             })
             .unwrap_or(0);
-        (!self.displays.is_empty())
+        (self.displays.len() > 1)
             .then(|| DisplaySelector::Number((index + 1) % self.displays.len() + 1))
     }
 
     /// Describe a connected display, with `detail` in its label.
+    /// A single display needs no detail, because nothing else could be meant.
     pub(crate) fn describe_display(&self, id: DisplayId, detail: &str) -> Option<DisplayChoice> {
         let (index, (_, bounds)) = self
             .displays
             .iter()
             .enumerate()
             .find(|(_, (entry, _))| entry.id() == id)?;
+        let count = self.displays.len();
+        let mut label = format!("Display {} of {count}", index + 1);
+        if count > 1 {
+            label.push_str(&format!(" ({detail})"));
+        }
         Some(DisplayChoice {
             id,
             bounds: *bounds,
-            label: format!(
-                "Display {} of {} ({detail})",
-                index + 1,
-                self.displays.len()
-            ),
+            label,
+            display_count: count,
             layer_shell: self.layer_shell,
         })
     }

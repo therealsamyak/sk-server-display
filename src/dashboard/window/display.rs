@@ -88,6 +88,7 @@ impl StatusDisplayApp {
     }
 
     /// Moves the status window to the next display in left-to-right order.
+    /// With one display, this does nothing.
     pub fn cycle_status_display(&mut self, cx: &mut Context<Self>) {
         let displays = self.status_displays(cx);
         let Some(next) = displays.next_display(self.display.as_ref().map(|choice| choice.id))
@@ -150,7 +151,7 @@ impl StatusDisplayApp {
                     if self.layer_fullscreen && size != window.viewport_size() {
                         window.resize(size);
                     }
-                    view.update_display_label(&choice.label, cx);
+                    view.update_display_label(&choice.label, choice.display_count, cx);
                 })
                 .is_ok()
             {
