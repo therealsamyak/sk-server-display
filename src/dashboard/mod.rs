@@ -54,6 +54,7 @@ pub(crate) fn quit_status_display(cx: &mut App) {
 
 /// Quits after camera sleep stops and a display that it turned off wakes.
 pub(super) fn quit_after_display_settles(cx: &mut App) {
+    let stop_t3 = crate::t3_window::stop(cx);
     let settle = cx
         .try_global::<StatusExitPresence>()
         .and_then(|presence| presence.0.upgrade())
@@ -62,6 +63,7 @@ pub(super) fn quit_after_display_settles(cx: &mut App) {
         if let Some(settle) = settle {
             settle.await;
         }
+        stop_t3.await;
         cx.update(|cx| cx.quit());
     })
     .detach();

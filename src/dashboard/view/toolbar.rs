@@ -46,9 +46,10 @@ const BUTTON_LABELS: &[&str] = &[
     UPDATE_LABEL,
     QUIT_LABEL,
     SETTINGS_LABEL,
+    "T3 Code",
 ];
-/// Stay awake, Refresh, the version, Quit and Settings.
-const BUTTON_COUNT: usize = 5;
+/// T3 Code, Stay awake, Refresh, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 6;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -279,6 +280,11 @@ impl StatusView {
             .flex_none()
             .items_center()
             .gap((controls.s)(TOOLBAR_CONTROL_GAP))
+            .child(controls.control_button(
+                "control-t3",
+                "T3 Code",
+                cx.listener(|view, _, window, cx| view.open_t3(window, cx)),
+            ))
             .child(
                 controls
                     .control_button(
@@ -295,6 +301,25 @@ impl StatusView {
                 QUIT_LABEL,
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
+    }
+
+    fn open_t3(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status_is_fullscreen(window) {
+            self.open_t3_after_fullscreen = true;
+            self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
+        } else {
+            self.show_t3_window(cx);
+        }
+    }
+
+    pub(super) fn show_t3_window(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = crate::t3_window::open(cx) {
+            self.update_dialog = Some(super::StatusUpdateDialog::Notice(
+                "Could not open T3 Code",
+                Some(error.to_string()),
+            ));
+            cx.notify();
+        }
     }
 
     fn version_control(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {

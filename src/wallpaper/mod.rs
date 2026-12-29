@@ -1,6 +1,7 @@
 mod decode;
 mod import;
 mod picker;
+pub(crate) use picker::input::PickerInput;
 mod playlist;
 mod presets;
 mod slide_order;
