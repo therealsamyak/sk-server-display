@@ -5,12 +5,13 @@
 //! that Chrome, streams its frames, and sends it input. Chrome listens on a
 //! private pipe and not on a port, so no other program can use the session.
 
+mod chrome;
 mod desktop_app;
 
 use std::{
-    io::{BufRead as _, BufReader, Write as _},
-    path::{Path, PathBuf},
-    process::{ChildStdout, Command, Stdio},
+    io::{BufRead as _, BufReader, Read, Write as _},
+    path::PathBuf,
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -24,6 +25,7 @@ use gpui::{CursorStyle, RenderImage};
 use image::{Frame, ImageFormat};
 use serde_json::{Value, json};
 
+use chrome::{ChromeProcess, find_headless_chrome, start_headless_chrome};
 use desktop_app::{find_t3_command, open_t3_server};
 
 /// Page function that reports to [`T3Screen`]. See `t3_code_page.js`.
@@ -43,8 +45,17 @@ pub(crate) enum T3ScreenEvent {
     CursorChanged(CursorStyle),
     TextCopied(String),
     LinkOpened(String),
+    /// The page asks for files. Answer with [`T3Screen::attach_files`].
+    FilesRequested(FileRequest),
     /// The interface could not open or stopped, with the reason for the user.
     Stopped(String),
+}
+
+/// A file input of the page that waits for files.
+#[derive(Clone, Copy)]
+pub(crate) struct FileRequest {
+    pub(crate) multiple: bool,
+    input: i64,
 }
 
 type FrameSlot = Arc<Mutex<Option<Arc<RenderImage>>>>;
@@ -118,6 +129,30 @@ impl T3Screen {
         );
     }
 
+    /// Gives the chosen files to a file input of the page.
+    pub(crate) fn attach_files(&self, request: FileRequest, files: &[PathBuf]) {
+        self.send(
+            "DOM.setFileInputFiles",
+            json!({"files": files, "backendNodeId": request.input}),
+        );
+    }
+
+    /// Drops files on the page at a position in window pixels.
+    pub(crate) fn drop_files(&self, x: f32, y: f32, files: &[PathBuf]) {
+        for kind in ["dragEnter", "dragOver", "drop"] {
+            self.send(
+                "Input.dispatchDragEvent",
+                json!({
+                    "type": kind,
+                    "x": x,
+                    "y": y,
+                    // 1 allows a copy.
+                    "data": {"items": [], "files": files, "dragOperationsMask": 1},
+                }),
+            );
+        }
+    }
+
     /// Pastes text or an image as if the user pasted it in the page.
     pub(crate) fn paste(&self, text: Option<String>, image: Option<(&str, &[u8])>) {
         let image =
@@ -167,28 +202,17 @@ fn run_t3_screen(
         .or_else(|| Some(dirs::home_dir()?.join(".t3")))
         .context("no home folder")?;
     let chrome = find_headless_chrome(&t3_home).context(
-        "T3 Code has not installed its browser yet. Open a browser tab in T3 Code once, then try again.",
+        "No browser engine found. Open a browser tab in T3 Code once, or install Google Chrome, then try again.",
     )?;
     let origin = open_t3_server(&t3_home, || {
         events.try_send(T3ScreenEvent::AppStarting).ok();
     })?;
     let profile = private_chrome_profile()?;
-    // Chrome reads commands from file descriptor 3 and writes replies to 4.
-    let mut child = Command::new("sh")
-        .args(["-c", r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#])
-        .arg(chrome)
-        .args(["--remote-debugging-pipe", "--no-first-run"])
-        .arg(format!("--user-data-dir={}", profile.display()))
-        // Frames ignore the scale of an emulated display.
-        .arg(format!("--force-device-scale-factor={scale}"))
-        .arg("about:blank")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start the browser of T3 Code")?;
-    let mut stdin = child.stdin.take().context("no browser input")?;
-    let stdout = child.stdout.take().context("no browser output")?;
+    let ChromeProcess {
+        mut child,
+        commands: mut stdin,
+        replies,
+    } = start_headless_chrome(&chrome, &profile, scale)?;
     // A full pipe must not block the dashboard, so another thread writes to it.
     std::thread::spawn(move || {
         for command in queued {
@@ -201,7 +225,7 @@ fn run_t3_screen(
     });
     let mut chrome = ChromePipe {
         commands,
-        replies: BufReader::new(stdout),
+        replies: BufReader::new(replies),
         page: None,
         frame,
         events: events.clone(),
@@ -225,25 +249,15 @@ fn run_t3_screen(
     result
 }
 
-/// The newest headless Chrome that T3 Code installed.
-fn find_headless_chrome(t3_home: &Path) -> Option<PathBuf> {
-    let list = |folder: &Path| {
-        std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-    };
-    list(&t3_home.join("tools/chrome-headless-shell"))
-        .flat_map(|platform| list(&platform).collect::<Vec<_>>())
-        .filter(|version| version.join("chrome-headless-shell").is_file())
-        .max_by_key(|version| {
-            let name = version.file_name().unwrap_or_default().to_string_lossy();
-            name.split('.')
-                .map(|part| part.parse::<u32>().unwrap_or(0))
-                .collect::<Vec<_>>()
-        })
-        .map(|version| version.join("chrome-headless-shell"))
+/// Keeps Windows from opening a console window for a command.
+fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// Browser profile that keeps the T3 Code sign-in. Only the user can read it.
@@ -263,7 +277,9 @@ fn private_chrome_profile() -> Result<PathBuf> {
 
 /// One-time link that signs this display in, from the installed `t3` command.
 fn t3_pairing_url(origin: &str) -> Result<String> {
-    let output = Command::new(find_t3_command()?)
+    let mut command = Command::new(find_t3_command()?);
+    hide_console(&mut command);
+    let output = command
         .args(["auth", "pairing", "create", "--json", "--ttl", "5m"])
         .args(["--label", "Server Status Display", "--base-url", origin])
         .stdin(Stdio::null())
@@ -282,7 +298,7 @@ fn t3_pairing_url(origin: &str) -> Result<String> {
 
 struct ChromePipe {
     commands: mpsc::Sender<Value>,
-    replies: BufReader<ChildStdout>,
+    replies: BufReader<Box<dyn Read + Send>>,
     page: Option<String>,
     frame: FrameSlot,
     events: async_channel::Sender<T3ScreenEvent>,
@@ -307,6 +323,10 @@ impl ChromePipe {
         self.call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({"source": PAGE_SCRIPT}),
+        )?;
+        self.call(
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled": true}),
         )?;
         self.call(
             "Emulation.setFocusEmulationEnabled",
@@ -391,6 +411,17 @@ impl ChromePipe {
                     json!({"sessionId": params["sessionId"]}),
                 );
             }
+            Some("Page.fileChooserOpened") => {
+                if let Some(input) = params["backendNodeId"].as_i64() {
+                    let request = FileRequest {
+                        multiple: params["mode"] == "selectMultiple",
+                        input,
+                    };
+                    self.events
+                        .try_send(T3ScreenEvent::FilesRequested(request))
+                        .ok();
+                }
+            }
             // An open dialog stops the page. Decline a question that nobody can see.
             Some("Page.javascriptDialogOpening") => self.tell_page(
                 "Page.handleJavaScriptDialog",
@@ -456,23 +487,6 @@ fn css_cursor_style(cursor: &str) -> CursorStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn newest_installed_chrome_wins_by_number() {
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(find_headless_chrome(home.path()), None);
-        let versions = home.path().join("tools/chrome-headless-shell/linux64");
-        for version in ["99.0.1.2", "158.0.10.3", "158.0.9.200"] {
-            std::fs::create_dir_all(versions.join(version)).unwrap();
-            std::fs::write(versions.join(version).join("chrome-headless-shell"), "").unwrap();
-        }
-        // An interrupted download has no program.
-        std::fs::create_dir_all(versions.join("160.0.0.0")).unwrap();
-        assert_eq!(
-            find_headless_chrome(home.path()),
-            Some(versions.join("158.0.10.3/chrome-headless-shell"))
-        );
-    }
 
     #[test]
     fn page_opens_only_web_and_mail_links() {

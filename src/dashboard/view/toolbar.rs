@@ -17,7 +17,7 @@ use super::{
 use crate::{
     dashboard::{
         elements::centered_row,
-        t3_code::{T3CodeSession, T3CodeWindowClosed, T3CodeWindowView},
+        t3_code::{T3CodeFiles, T3CodeSession, T3CodeWindowEvent, T3CodeWindowView},
         theme::{Scale, StatusTheme},
     },
     fonts::STATUS_MONO_FONT_FAMILY,
@@ -33,8 +33,6 @@ const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
 const T3_CODE_LABEL: &str = "T3 Code";
-/// The browser pipe of the T3 Code window needs Unix file descriptors.
-const T3_CODE_SUPPORTED: bool = cfg!(unix);
 
 /// Every label of the toolbar buttons. All buttons are as wide as the widest one,
 /// so a state change never shifts the toolbar.
@@ -52,8 +50,8 @@ const BUTTON_LABELS: &[&str] = &[
     SETTINGS_LABEL,
     T3_CODE_LABEL,
 ];
-/// Stay awake, Refresh, the version, Quit and Settings, and T3 Code if supported.
-const BUTTON_COUNT: usize = 5 + T3_CODE_SUPPORTED as usize;
+/// T3 Code, Stay awake, Refresh, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 6;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -284,13 +282,11 @@ impl StatusView {
             .flex_none()
             .items_center()
             .gap((controls.s)(TOOLBAR_CONTROL_GAP))
-            .when(T3_CODE_SUPPORTED, |row| {
-                row.child(controls.control_button(
-                    "control-t3-code",
-                    T3_CODE_LABEL,
-                    cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
-                ))
-            })
+            .child(controls.control_button(
+                "control-t3-code",
+                T3_CODE_LABEL,
+                cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+            ))
             .child(
                 controls
                     .control_button(
@@ -315,24 +311,69 @@ impl StatusView {
         let view = match &self.t3_code {
             Some(t3_code) => t3_code.view.clone(),
             None => {
-                let view = cx.new(|cx| T3CodeWindowView::new(theme, window, cx));
-                let close = cx.subscribe_in(
-                    &view,
-                    window,
-                    |view, _, _: &T3CodeWindowClosed, window, cx| {
-                        view.t3_code = None;
-                        view.focus_handle.focus(window, cx);
-                        cx.notify();
-                    },
-                );
+                let focus = self.focus_handle.clone();
+                let view = cx.new(|cx| T3CodeWindowView::new(theme, focus, window, cx));
+                // Without the window, so it also works after a fullscreen
+                // change replaced the Wayland window.
+                let events = cx.subscribe(&view, |view, _, event: &T3CodeWindowEvent, cx| {
+                    match event {
+                        T3CodeWindowEvent::Closed => view.t3_code = None,
+                        T3CodeWindowEvent::FilesRequested => {
+                            view.t3_code_files = T3CodeFiles::Requested;
+                        }
+                        T3CodeWindowEvent::FilesChosen => view.t3_code_files.finish(),
+                    }
+                    cx.notify();
+                });
                 self.t3_code = Some(T3CodeSession {
                     view: view.clone(),
-                    _close: close,
+                    _events: events,
                 });
                 view
             }
         };
         view.update(cx, |view, cx| view.focus_t3_code(window, cx));
+        cx.notify();
+    }
+
+    /// A Wayland layer surface covers every file dialog, so the dashboard
+    /// leaves fullscreen for the dialog and returns after it.
+    pub(super) fn update_t3_code_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covers_dialogs = self.settings.layer_fullscreen;
+        match self.t3_code_files {
+            T3CodeFiles::Requested if covers_dialogs => {
+                self.t3_code_files = T3CodeFiles::LeavingFullscreen;
+                self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
+            }
+            T3CodeFiles::Requested => self.choose_t3_code_files(false, window, cx),
+            T3CodeFiles::LeavingFullscreen if !covers_dialogs => {
+                self.choose_t3_code_files(true, window, cx);
+            }
+            T3CodeFiles::ReturningToFullscreen => {
+                self.t3_code_files = T3CodeFiles::Idle;
+                if !covers_dialogs {
+                    self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_t3_code_files(
+        &mut self,
+        return_to_fullscreen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.t3_code_files = T3CodeFiles::Choosing {
+            return_to_fullscreen,
+        };
+        let Some(t3_code) = &self.t3_code else { return };
+        let view = t3_code.view.downgrade();
+        // A new window must be on screen before its dialog.
+        window.on_next_frame(move |_, cx| {
+            let _ = view.update(cx, |view, cx| view.choose_files(cx));
+        });
         cx.notify();
     }
 

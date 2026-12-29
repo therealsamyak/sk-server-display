@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
 
+const T3_COMMAND: &str = if cfg!(windows) { "t3.cmd" } else { "t3" };
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 /// T3 Code can need more than a minute to open a large database.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
@@ -106,8 +107,21 @@ fn t3_desktop_app_command() -> Result<Command> {
     Ok(command)
 }
 
+/// Runs the program that T3 Code registers for its links, without a link.
+#[cfg(windows)]
+fn t3_desktop_app_command() -> Result<Command> {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Classes\t3code\shell\open\command")
+        .and_then(|key| key.get_string(""))
+        .ok()
+        .and_then(|command| Some(PathBuf::from(command.strip_prefix('"')?.split('"').next()?)))
+        .filter(|program| program.is_file())
+        .map(Command::new)
+        .context("The T3 Code desktop app is not installed. Get it from https://t3.codes.")
+}
+
 /// Runs the menu entry of the app.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn t3_desktop_app_command() -> Result<Command> {
     let folders =
         std::env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -125,7 +139,7 @@ fn t3_desktop_app_command() -> Result<Command> {
 
 /// Command of the T3 Code entry in the first of `folders` that has one.
 /// T3 Code also adds a hidden entry for its links, whose program can be gone.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn find_t3_menu_entry(folders: &[PathBuf]) -> Option<String> {
     let mut entries: Vec<_> = folders
         .iter()
@@ -143,7 +157,7 @@ fn find_t3_menu_entry(folders: &[PathBuf]) -> Option<String> {
 }
 
 /// Whether a T3 Code desktop entry is hidden, and its command for `sh`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn t3_menu_entry_command(entry: &str) -> Option<(bool, String)> {
     let main = entry.split("\n[").next()?;
     let value = |key: &str| {
@@ -182,13 +196,13 @@ fn t3_menu_entry_command(entry: &str) -> Option<(bool, String)> {
 /// a short PATH, so this also looks in the folders that T3 Code installs to.
 pub(super) fn find_t3_command() -> Result<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    find_program("t3", &[home.join(".local/bin"), home.join(".t3/bin")]).ok_or_else(|| {
+    find_program(T3_COMMAND, &[home.join(".local/bin"), home.join(".t3/bin")]).ok_or_else(|| {
         anyhow!("The `t3` command is not installed. Install it in the settings of T3 Code.")
     })
 }
 
 /// Finds a program in PATH, and then in `folders`.
-fn find_program(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+pub(super) fn find_program(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
@@ -232,7 +246,7 @@ mod tests {
         assert!(wait("true").contains("too long"));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn menu_entry_wins_over_the_link_handler() {
         let folder = tempfile::tempdir().unwrap();

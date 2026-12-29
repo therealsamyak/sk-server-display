@@ -7,11 +7,11 @@ use std::{ops::Range, sync::Arc};
 
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase, DragMoveEvent,
-    ElementInputHandler, EmptyView, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    FontWeight, Hitbox, HitboxBehavior, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, Pixels, Point,
-    Render, RenderImage, Role, ScrollEvent, Size, Task, UTF16Selection, Window, canvas, div, point,
-    prelude::*, px, size,
+    ElementInputHandler, EmptyView, Entity, EntityInputHandler, EventEmitter, ExternalPaths,
+    FocusHandle, FontWeight, Hitbox, HitboxBehavior, IntoElement, KeyBinding, KeyDownEvent,
+    KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
+    PathPromptOptions, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Size, Task,
+    UTF16Selection, Window, canvas, div, point, prelude::*, px, size,
 };
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ use crate::{
         floating_frame::FloatingFrame,
         theme::{Scale, StatusLayout, StatusTheme},
     },
-    t3_code::{T3Screen, T3ScreenEvent},
+    t3_code::{FileRequest, T3Screen, T3ScreenEvent},
 };
 
 const T3_CODE_KEY_CONTEXT: &str = "T3Code";
@@ -49,6 +49,8 @@ enum T3CodeState {
 
 pub(super) struct T3CodeWindowView {
     focus: FocusHandle,
+    /// Gets the focus back when this window closes.
+    dashboard_focus: FocusHandle,
     theme: StatusTheme,
     frame: FloatingFrame,
     maximized: bool,
@@ -61,25 +63,39 @@ pub(super) struct T3CodeWindowView {
     sent_size: Option<(u32, u32)>,
     /// Button that went down on the interface. Its drag may leave the bounds.
     pressed: Option<(MouseButton, usize)>,
+    file_request: Option<FileRequest>,
     /// Text that an input method composes.
     composing: Option<String>,
     _events: Task<()>,
 }
 
-/// The user closed the T3 Code window.
-pub(super) struct T3CodeWindowClosed;
+pub(super) enum T3CodeWindowEvent {
+    /// The user closed the T3 Code window.
+    Closed,
+    /// T3 Code asks for files. Call [`T3CodeWindowView::choose_files`] once a
+    /// file dialog can show in front of the dashboard.
+    FilesRequested,
+    /// The file dialog closed.
+    FilesChosen,
+}
 
-impl EventEmitter<T3CodeWindowClosed> for T3CodeWindowView {}
+impl EventEmitter<T3CodeWindowEvent> for T3CodeWindowView {}
 
 struct T3CodeMoveDrag;
 
 struct T3CodeResizeDrag;
 
 impl T3CodeWindowView {
-    pub(super) fn new(theme: StatusTheme, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        theme: StatusTheme,
+        dashboard_focus: FocusHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (screen, events) = Self::open_screen(window, cx);
         Self {
             focus: cx.focus_handle(),
+            dashboard_focus,
             theme,
             frame: FloatingFrame::centered(
                 T3_CODE_START_FRACTION,
@@ -94,6 +110,7 @@ impl T3CodeWindowView {
             bounds: Bounds::default(),
             sent_size: None,
             pressed: None,
+            file_request: None,
             composing: None,
             _events: events,
         }
@@ -150,6 +167,11 @@ impl T3CodeWindowView {
             }
             T3ScreenEvent::LinkOpened(link) => {
                 cx.open_url(&link);
+                return;
+            }
+            T3ScreenEvent::FilesRequested(request) => {
+                self.file_request = Some(request);
+                cx.emit(T3CodeWindowEvent::FilesRequested);
                 return;
             }
             T3ScreenEvent::Stopped(reason) => {
@@ -278,6 +300,40 @@ impl T3CodeWindowView {
         cx.stop_propagation();
     }
 
+    /// Opens the file dialog for the last request, and gives its files to T3 Code.
+    pub(super) fn choose_files(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.file_request.take() else {
+            return;
+        };
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: request.multiple,
+            prompt: None,
+        });
+        cx.spawn(async move |view, cx| {
+            let chosen = chosen.await;
+            let _ = view.update(cx, |view, cx| {
+                match chosen {
+                    Ok(Ok(Some(files))) => view.screen.attach_files(request, &files),
+                    Ok(Err(error)) => log::warn!("could not open the file dialog: {error:#}"),
+                    // The user closed the dialog.
+                    _ => {}
+                }
+                cx.emit(T3CodeWindowEvent::FilesChosen);
+            });
+        })
+        .detach();
+    }
+
+    fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let position = window.mouse_position() - self.bounds.origin;
+        self.focus_t3_code(window, cx);
+        self.screen
+            .drop_files(position.x.into(), position.y.into(), files.paths());
+        cx.stop_propagation();
+    }
+
     fn paste_clipboard(&self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -305,6 +361,7 @@ impl T3CodeWindowView {
             .min_h_0()
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))
+            .on_drop(cx.listener(Self::drop_files))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .child(
@@ -437,7 +494,10 @@ impl T3CodeWindowView {
             )
             .child(
                 outlined_panel_button(panel_button(s, "close-t3-code", 24.), theme, s(6.))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(T3CodeWindowClosed)))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.dashboard_focus.focus(window, cx);
+                        cx.emit(T3CodeWindowEvent::Closed);
+                    }))
                     .child("Close"),
             )
     }
@@ -627,5 +687,29 @@ impl EntityInputHandler for T3CodeWindowView {
 /// The open T3 Code window of a dashboard.
 pub(super) struct T3CodeSession {
     pub(super) view: Entity<T3CodeWindowView>,
-    pub(super) _close: gpui::Subscription,
+    pub(super) _events: gpui::Subscription,
+}
+
+/// Progress of a file dialog for T3 Code.
+#[derive(Clone, Copy, Default)]
+pub(super) enum T3CodeFiles {
+    #[default]
+    Idle,
+    Requested,
+    LeavingFullscreen,
+    Choosing {
+        return_to_fullscreen: bool,
+    },
+    ReturningToFullscreen,
+}
+
+impl T3CodeFiles {
+    pub(super) fn finish(&mut self) {
+        *self = match self {
+            Self::Choosing {
+                return_to_fullscreen: true,
+            } => Self::ReturningToFullscreen,
+            _ => Self::Idle,
+        };
+    }
 }

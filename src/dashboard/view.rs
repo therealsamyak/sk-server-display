@@ -38,7 +38,7 @@ use super::{
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
-    t3_code::{T3CodeSession, bind_t3_code_keys},
+    t3_code::{T3CodeFiles, T3CodeSession, bind_t3_code_keys},
     theme::{Scale, StatusLayout, StatusTheme},
     window::StatusDisplayApp,
 };
@@ -117,6 +117,7 @@ pub struct StatusView {
     details: FeedExpansions<FeedDetailsSession>,
     btop: Option<BtopSession>,
     t3_code: Option<T3CodeSession>,
+    t3_code_files: T3CodeFiles,
     pointer_pressed: bool,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
@@ -187,6 +188,7 @@ impl StatusView {
             details: FeedExpansions::default(),
             btop: None,
             t3_code: None,
+            t3_code_files: T3CodeFiles::default(),
             pointer_pressed: false,
             card_stacks: CardStacks::default(),
             swipe: None,
@@ -402,6 +404,7 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
+        self.update_t3_code_files(window, cx);
         let fullscreen = self.status_is_fullscreen(window);
         if std::mem::replace(&mut self.kept_in_front, fullscreen) != fullscreen {
             self.front_task = keep_window_in_front(fullscreen, window, cx);
