@@ -41,7 +41,14 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
         return Ok(origin);
     }
     on_start();
+    #[cfg(windows)]
+    let focused = focused_window();
     let mut app = open_t3_desktop_app()?;
+    #[cfg(windows)]
+    {
+        let app = app.id();
+        std::thread::spawn(move || minimize_first_window(app, focused));
+    }
     let origin = wait_for_t3_server(&mut app, t3_home, START_TIMEOUT);
     // The app outlives this start. Collect its exit status when it closes.
     std::thread::spawn(move || app.wait());
@@ -97,6 +104,50 @@ fn open_t3_desktop_app() -> Result<Child> {
         .stderr(Stdio::null())
         .spawn()
         .context("could not open T3 Code")
+}
+
+/// Window that the user works in, which is the dashboard after its button.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "std has no windows")]
+fn focused_window() -> isize {
+    // SAFETY: the call takes no arguments and returns null without a window.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+}
+
+/// Minimizes the window of the app once, when it appears, and gives the focus
+/// back. The app has no option to start in the background, and it ignores the
+/// one of Windows.
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "std has no windows of other processes")]
+fn minimize_first_window(app: u32, focused: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWMINNOACTIVE,
+        SetForegroundWindow, ShowWindowAsync,
+    };
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        let mut previous = None;
+        // SAFETY: without names, the call takes no pointers. A closed window is an error.
+        while let Ok(window) = unsafe { FindWindowExW(None, previous, None, None) } {
+            let mut owner = 0;
+            // SAFETY: `owner` outlives the call, which leaves it at 0 for a closed window.
+            unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+            // SAFETY: the call takes no pointers and returns false for a closed window.
+            if owner == app && unsafe { IsWindowVisible(window) }.as_bool() {
+                // SAFETY: the call takes no pointers and does nothing for a closed window.
+                let _ = unsafe { ShowWindowAsync(window, SW_SHOWMINNOACTIVE) };
+                // The app takes the focus while it shows its window.
+                std::thread::sleep(Duration::from_millis(150));
+                // SAFETY: the call takes no pointers and does nothing for a closed window.
+                let _ = unsafe { SetForegroundWindow(HWND(focused as *mut _)) };
+                return;
+            }
+            previous = Some(window);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 /// Opens the app hidden and behind other windows.

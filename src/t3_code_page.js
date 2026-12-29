@@ -43,13 +43,24 @@
     }
   });
 
-  window.pasteFromStatusDisplay = ({ text, image }) => {
+  // Browsers paste images as PNG, but Windows gives the dashboard a BMP.
+  const webImage = async ({ kind, data }) => {
+    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    const image = new Blob([bytes], { type: kind });
+    if (/^image\/(png|jpeg|gif|webp)$/.test(kind)) return image;
+    const bitmap = await createImageBitmap(image);
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    return canvas.convertToBlob();
+  };
+
+  window.pasteFromStatusDisplay = async ({ text, image }) => {
     const clipboardData = new DataTransfer();
     if (text) clipboardData.setData('text/plain', text);
     if (image) {
-      const bytes = Uint8Array.from(atob(image.data), (char) => char.charCodeAt(0));
-      const name = `pasted.${image.kind.split('/')[1]}`;
-      clipboardData.items.add(new File([bytes], name, { type: image.kind }));
+      const blob = await webImage(image);
+      const name = `pasted.${blob.type.split('/')[1]}`;
+      clipboardData.items.add(new File([blob], name, { type: blob.type }));
     }
     const target = document.activeElement ?? document.body;
     const paste = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });

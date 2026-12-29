@@ -328,6 +328,8 @@ impl T3CodeWindowView {
 
     fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position() - self.bounds.origin;
+        // The files come from another window, which still has the focus.
+        window.activate_window();
         self.focus_t3_code(window, cx);
         self.screen
             .drop_files(position.x.into(), position.y.into(), files.paths());
