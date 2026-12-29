@@ -13,7 +13,11 @@ pub(super) fn devtools_modifiers(modifiers: Modifiers) -> u8 {
 
 /// The `keyDown` event of a keystroke, or `None` for a key without a browser equivalent.
 pub(super) fn devtools_key_event(keystroke: &Keystroke, repeat: bool) -> Option<Value> {
-    let modifiers = keystroke.modifiers;
+    let mut modifiers = keystroke.modifiers;
+    if types_with_alt_gr(keystroke) {
+        modifiers.control = false;
+        modifiers.alt = false;
+    }
     let shortcut = modifiers.control || modifiers.platform;
     let (key, code, key_code, text) = match named_browser_key(&keystroke.key) {
         Some((key, key_code, text)) => {
@@ -62,6 +66,18 @@ pub(super) fn devtools_key_event(keystroke: &Keystroke, repeat: bool) -> Option<
         }
     }
     Some(event)
+}
+
+/// Windows reports AltGr as Ctrl+Alt. On many keyboards it types `@` or `{`.
+fn types_with_alt_gr(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    modifiers.control
+        && modifiers.alt
+        && !modifiers.platform
+        && keystroke
+            .key_char
+            .as_deref()
+            .is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
 }
 
 fn single_char(key: &str) -> Option<char> {
@@ -155,6 +171,24 @@ mod tests {
         assert_eq!(event["key"], "k");
         assert_eq!(event["modifiers"], 2);
         assert_eq!(event.get("text"), None);
+    }
+
+    #[test]
+    fn alt_gr_characters_are_typed() {
+        let alt_gr = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        let event = key_event("q", Some("@"), alt_gr);
+        assert_eq!(
+            (&event["text"], &event["modifiers"]),
+            (&json!("@"), &json!(0))
+        );
+        // The same modifiers without a character are a shortcut.
+        let shortcut = key_event("q", None, alt_gr);
+        assert_eq!(shortcut.get("text"), None);
+        assert_eq!(shortcut["modifiers"], 3);
     }
 
     #[test]

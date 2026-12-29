@@ -156,7 +156,9 @@ fn spawn_with_devtools_pipe(chrome: &Path, arguments: Vec<String>) -> Result<Chr
     let (replies, chrome_writes) = std::io::pipe()?;
     inherit(chrome_reads.as_raw_handle())?;
     inherit(chrome_writes.as_raw_handle())?;
-    let child = Command::new(chrome)
+    let mut command = Command::new(chrome);
+    super::hide_console(&mut command);
+    let child = command
         .args(arguments)
         .arg(format!(
             "--remote-debugging-io-pipes={},{}",

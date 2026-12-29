@@ -106,6 +106,13 @@ impl T3CodeWindowView {
         cx: &mut Context<Self>,
     ) -> Self {
         let (screen, events) = Self::open_screen(window.scale_factor(), cx);
+        // A window keeps the texture of a drawn frame until it is dropped here.
+        cx.on_release(|view, cx| {
+            if let Some(image) = view.image.take() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         Self {
             focus: cx.focus_handle(),
             dashboard_focus,
@@ -192,6 +199,10 @@ impl T3CodeWindowView {
             T3ScreenEvent::Loading => {
                 self.replace_image(None, cx);
                 self.state = T3CodeState::Opening;
+            }
+            // The user can close the window again before this arrives.
+            T3ScreenEvent::ServerGone if self._end.is_some() => {
+                cx.emit(T3CodeWindowEvent::Ended);
             }
             T3ScreenEvent::ServerGone => self.retry(self.screen.scale(), cx),
             T3ScreenEvent::FrameReady => {
@@ -643,7 +654,13 @@ impl Render for T3CodeWindowView {
             ))
             .child(self.t3_code_title_bar(s, cx))
             .when(live, |frame| frame.child(self.t3_code_screen(cx)))
-            .when(!live, |frame| frame.child(self.t3_code_message(s, cx)))
+            .when(!live, |frame| {
+                // Without the interface, the keys of the dashboard need the focus here.
+                frame
+                    .key_context(T3_CODE_KEY_CONTEXT)
+                    .track_focus(&self.focus)
+                    .child(self.t3_code_message(s, cx))
+            })
             .when(!self.maximized, |frame| {
                 frame.child(
                     div()

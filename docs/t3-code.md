@@ -31,4 +31,5 @@ The first start signs in with `t3 auth pairing create`. T3 Code then lists the s
 ## Limits
 
 - Web links open in your default browser.
+- Pages that T3 Code embeds, such as HTML previews, cannot open links or copy text to your clipboard.
 - On Linux, a fullscreen dashboard becomes a window while a file dialog is open, and then returns to fullscreen.

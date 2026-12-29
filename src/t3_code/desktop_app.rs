@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::Value;
 
@@ -45,13 +48,20 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
     let focused = focused_window();
     let mut app = open_t3_desktop_app()?;
     #[cfg(windows)]
-    {
+    let exited = {
         let app = app.id();
-        std::thread::spawn(move || minimize_first_window(app, focused));
-    }
+        let exited = std::sync::Arc::new(AtomicBool::new(false));
+        let app_exited = exited.clone();
+        std::thread::spawn(move || minimize_first_window(app, focused, &app_exited));
+        exited
+    };
     let origin = wait_for_t3_server(&mut app, t3_home, START_TIMEOUT);
     // The app outlives this start. Collect its exit status when it closes.
-    std::thread::spawn(move || app.wait());
+    std::thread::spawn(move || {
+        app.wait().ok();
+        #[cfg(windows)]
+        exited.store(true, Ordering::Relaxed);
+    });
     origin
 }
 
@@ -116,10 +126,10 @@ fn focused_window() -> isize {
 
 /// Minimizes the window of the app once, when it appears, and gives the focus
 /// back. The app has no option to start in the background, and it ignores the
-/// one of Windows.
+/// one of Windows. After `exited`, another app can get its process ID.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "std has no windows of other processes")]
-fn minimize_first_window(app: u32, focused: isize) {
+fn minimize_first_window(app: u32, focused: isize, exited: &AtomicBool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWMINNOACTIVE,
@@ -127,7 +137,7 @@ fn minimize_first_window(app: u32, focused: isize) {
     };
 
     let deadline = Instant::now() + START_TIMEOUT;
-    while Instant::now() < deadline {
+    while Instant::now() < deadline && !exited.load(Ordering::Relaxed) {
         let mut previous = None;
         // SAFETY: without names, the call takes no pointers. A closed window is an error.
         while let Ok(window) = unsafe { FindWindowExW(None, previous, None, None) } {

@@ -344,7 +344,10 @@ impl StatusView {
                                 t3_code.open = false;
                             }
                         }
-                        T3CodeWindowEvent::Ended => view.t3_code = None,
+                        T3CodeWindowEvent::Ended => {
+                            view.t3_code = None;
+                            view.t3_code_files.finish();
+                        }
                         T3CodeWindowEvent::FilesRequested => {
                             view.t3_code_files = T3CodeFiles::Requested;
                         }

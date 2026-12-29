@@ -327,6 +327,8 @@ fn run_t3_screen(
         page_usable: false,
         first_frame: None,
         page_loads: 0,
+        top_frame: String::new(),
+        top_context: None,
     };
     let result = open_t3_server(&t3_home, || {
         events.try_send(T3ScreenEvent::AppStarting).ok();
@@ -424,6 +426,10 @@ struct ChromePipe {
     first_frame: Option<u64>,
     /// Number of documents that the page loaded.
     page_loads: u32,
+    /// ID of the frame that holds the interface.
+    top_frame: String,
+    /// JavaScript context of that frame. Pages that T3 Code embeds have others.
+    top_context: Option<i64>,
 }
 
 impl ChromePipe {
@@ -437,6 +443,8 @@ impl ChromePipe {
     /// Opens the interface, and signs in if T3 Code asks for it.
     fn open_t3_page(&mut self, origin: &str) -> Result<()> {
         let target = self.call("Target.createTarget", json!({"url": "about:blank"}))?;
+        // The top frame of a page has the ID of its target.
+        self.top_frame = target["targetId"].as_str().unwrap_or_default().to_owned();
         let attached = self.call(
             "Target.attachToTarget",
             json!({"targetId": target["targetId"], "flatten": true}),
@@ -669,12 +677,25 @@ impl ChromePipe {
                 "Page.handleJavaScriptDialog",
                 json!({"accept": params["type"] != "confirm" && params["type"] != "prompt"}),
             ),
+            Some("Runtime.executionContextCreated") => {
+                let context = &params["context"];
+                let place = &context["auxData"];
+                if place["frameId"] == self.top_frame && place["isDefault"] == true {
+                    self.top_context = context["id"].as_i64();
+                }
+            }
             Some("Runtime.bindingCalled") if params["name"] == PAGE_BINDING => {
+                let context = params["executionContextId"].as_i64();
+                let from_top = context.is_some() && context == self.top_context;
                 let report = params["payload"].as_str().unwrap_or_default();
-                if serde_json::from_str::<Value>(report).is_ok_and(|it| it["kind"] == "usable") {
+                if from_top
+                    && serde_json::from_str::<Value>(report).is_ok_and(|it| it["kind"] == "usable")
+                {
                     self.page_usable = true;
                     self.show_usable_page();
-                } else if let Some(event) = page_report_event(report) {
+                } else if let Some(event) = page_report_event(report)
+                    && (from_top || embedded_page_may_report(&event))
+                {
                     self.events.try_send(event).ok();
                 }
             }
@@ -713,6 +734,12 @@ fn page_report_event(report: &str) -> Option<T3ScreenEvent> {
     }
 }
 
+/// T3 Code can embed pages that it does not trust. Those must not open links or
+/// change the clipboard of the user.
+fn embedded_page_may_report(event: &T3ScreenEvent) -> bool {
+    matches!(event, T3ScreenEvent::CursorChanged(_))
+}
+
 fn css_cursor_style(cursor: &str) -> CursorStyle {
     match cursor {
         "text" => CursorStyle::IBeam,
@@ -746,6 +773,55 @@ mod tests {
         assert!(opens("mailto:someone@example.com"));
         assert!(!opens("file:///etc/passwd"));
         assert!(!opens("not a link"));
+    }
+
+    #[test]
+    fn embedded_pages_cannot_open_links_or_change_the_clipboard() {
+        let (commands, _sent) = mpsc::channel();
+        let (events, received) = async_channel::unbounded();
+        let mut chrome = ChromePipe {
+            page: PageLink {
+                commands,
+                state: Arc::default(),
+                scale: 1.,
+            },
+            replies: BufReader::new(Box::new(std::io::empty())),
+            events,
+            opening: None,
+            signed_in: false,
+            page_usable: false,
+            first_frame: None,
+            page_loads: 0,
+            top_frame: "top".to_owned(),
+            top_context: None,
+        };
+        for (id, frame, default) in [(7, "top", true), (8, "top", false), (9, "embedded", true)] {
+            let context = json!({"id": id, "auxData": {"frameId": frame, "isDefault": default}});
+            chrome
+                .handle_page_event(&json!({
+                    "method": "Runtime.executionContextCreated", "params": {"context": context},
+                }))
+                .unwrap();
+        }
+        let mut report = |context: i64, kind: &str, value: &str| {
+            let payload = json!({"kind": kind, "value": value}).to_string();
+            chrome
+                .handle_page_event(&json!({
+                    "method": "Runtime.bindingCalled",
+                    "params": {
+                        "name": PAGE_BINDING, "executionContextId": context, "payload": payload,
+                    },
+                }))
+                .unwrap();
+            (received.try_recv().is_ok(), chrome.page_usable)
+        };
+        for (kind, value) in [("open", "https://example.com/"), ("copy", "text")] {
+            assert_eq!(report(9, kind, value), (false, false), "{kind}");
+            assert_eq!(report(7, kind, value), (true, false), "{kind}");
+        }
+        assert_eq!(report(9, "cursor", "pointer"), (true, false));
+        assert_eq!(report(9, "usable", ""), (false, false));
+        assert_eq!(report(7, "usable", ""), (false, true));
     }
 
     #[test]
