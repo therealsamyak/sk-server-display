@@ -56,7 +56,7 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
 }
 
 /// Origin from the state file that the server keeps, if the server replies.
-fn running_t3_server(t3_home: &Path) -> Option<String> {
+pub(super) fn running_t3_server(t3_home: &Path) -> Option<String> {
     let state = std::fs::read(t3_home.join("userdata/server-runtime.json")).ok()?;
     let state = serde_json::from_slice::<Value>(&state).ok()?;
     let origin = state["origin"].as_str()?;

@@ -3,6 +3,46 @@
 (() => {
   const tell = (kind, value) => tellStatusDisplay(JSON.stringify({ kind, value }));
 
+  // The dashboard shows the page once the user can use it. The splash of T3 Code
+  // has no controls, but its interface, sign-in page and error page have some.
+  // The interface is there with its message field. The sidebar can come before it,
+  // so a page with only other controls must stay the same for a short time.
+  const LONGEST_LOADING = 6000;
+  const LONGEST_SETTLING = 2500;
+  const QUIET_TIME = 800;
+  const isShown = (element) =>
+    element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    element.getClientRects().length > 0;
+  const shows = (selector) => [...document.querySelectorAll(selector)].some(isShown);
+  let settling;
+  let quiet;
+  let reported = false;
+  const reportUsable = () => {
+    if (reported) return;
+    reported = true;
+    changes.disconnect();
+    [loading, settling, quiet].forEach(clearTimeout);
+    tell('usable', '');
+  };
+  const checkUsable = () => {
+    const hasMessageField = shows('textarea, [contenteditable="true"]');
+    if (hasMessageField && !shows('[aria-busy="true"], [data-slot="skeleton"]')) {
+      document.fonts.ready.then(reportUsable);
+    } else if (settling || hasMessageField || shows('button, input, select, a[href]')) {
+      settling ??= setTimeout(reportUsable, LONGEST_SETTLING);
+      clearTimeout(quiet);
+      quiet = setTimeout(reportUsable, QUIET_TIME);
+    }
+  };
+  const changes = new MutationObserver(checkUsable);
+  let loading;
+  if (window === top) {
+    changes.observe(document, {
+      childList: true, subtree: true, characterData: true, attributeFilter: ['aria-busy'],
+    });
+    loading = setTimeout(reportUsable, LONGEST_LOADING);
+  }
+
   let cursor;
   addEventListener('mousemove', (event) => {
     let next = getComputedStyle(event.target).cursor;

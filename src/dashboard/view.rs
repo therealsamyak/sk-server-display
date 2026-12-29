@@ -465,7 +465,7 @@ impl Render for StatusView {
             .children(
                 self.t3_code
                     .as_ref()
-                    .filter(|_| !modal)
+                    .filter(|t3_code| t3_code.open && !modal)
                     .map(|t3_code| t3_code.view.clone()),
             )
             .children(

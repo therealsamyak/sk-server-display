@@ -325,8 +325,13 @@ impl StatusView {
     /// Opens the T3 Code window, or moves the focus to an open one.
     fn open_t3_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = StatusTheme(self.wallpaper.style.palette);
-        let view = match &self.t3_code {
-            Some(t3_code) => t3_code.view.clone(),
+        let view = match &mut self.t3_code {
+            Some(t3_code) => {
+                if !std::mem::replace(&mut t3_code.open, true) {
+                    t3_code.view.update(cx, |view, cx| view.reopen(window, cx));
+                }
+                t3_code.view.clone()
+            }
             None => {
                 let focus = self.focus_handle.clone();
                 let view = cx.new(|cx| T3CodeWindowView::new(theme, focus, window, cx));
@@ -334,7 +339,12 @@ impl StatusView {
                 // change replaced the Wayland window.
                 let events = cx.subscribe(&view, |view, _, event: &T3CodeWindowEvent, cx| {
                     match event {
-                        T3CodeWindowEvent::Closed => view.t3_code = None,
+                        T3CodeWindowEvent::Closed => {
+                            if let Some(t3_code) = &mut view.t3_code {
+                                t3_code.open = false;
+                            }
+                        }
+                        T3CodeWindowEvent::Ended => view.t3_code = None,
                         T3CodeWindowEvent::FilesRequested => {
                             view.t3_code_files = T3CodeFiles::Requested;
                         }
@@ -344,6 +354,7 @@ impl StatusView {
                 });
                 self.t3_code = Some(T3CodeSession {
                     view: view.clone(),
+                    open: true,
                     _events: events,
                 });
                 view

@@ -3,15 +3,16 @@
 
 mod keys;
 
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase, DragMoveEvent,
-    ElementInputHandler, EmptyView, Entity, EntityInputHandler, EventEmitter, ExternalPaths,
-    FocusHandle, FontWeight, Hitbox, HitboxBehavior, IntoElement, KeyBinding, KeyDownEvent,
-    KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction,
-    PathPromptOptions, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Size, Task,
-    UTF16Selection, Window, canvas, div, point, prelude::*, px, size,
+    Animation, AnimationExt as _, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle,
+    DispatchPhase, DragMoveEvent, ElementInputHandler, EmptyView, Entity, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, FontWeight, Hitbox, HitboxBehavior, IntoElement,
+    KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NoAction, PathPromptOptions, Pixels, Point, Render, RenderImage, Role,
+    ScrollEvent, Size, Task, UTF16Selection, Window, canvas, div, ease_in_out, point, prelude::*,
+    px, relative, size,
 };
 use serde_json::{Value, json};
 
@@ -31,6 +32,13 @@ const T3_CODE_MIN_SIZE: Size<Pixels> = size(px(480.), px(360.));
 const T3_CODE_START_FRACTION: f32 = 0.86;
 /// Scroll distance of one mouse wheel line, close to that of a browser.
 const WHEEL_LINE: Pixels = px(40.);
+/// Time that a closed T3 Code stays ready to open again. Its browser needs
+/// about 300 MB of memory.
+const KEEP_CLOSED: Duration = Duration::from_secs(3 * 60);
+/// Time in which the loading bar moves once to the end and back.
+const LOADING_BAR_PERIOD: Duration = Duration::from_millis(2400);
+/// Part of the loading track that its bar covers.
+const LOADING_BAR_FRACTION: f32 = 0.3;
 
 /// Gives the single-key shortcuts of the dashboard to T3 Code while it has focus.
 pub(super) fn bind_t3_code_keys(cx: &mut App) {
@@ -41,6 +49,7 @@ pub(super) fn bind_t3_code_keys(cx: &mut App) {
 }
 
 enum T3CodeState {
+    /// The interface starts or loads, and the user cannot use it yet.
     Opening,
     StartingApp,
     Open,
@@ -67,11 +76,15 @@ pub(super) struct T3CodeWindowView {
     /// Text that an input method composes.
     composing: Option<String>,
     _events: Task<()>,
+    /// Ends T3 Code some time after the user closed it.
+    _end: Option<Task<()>>,
 }
 
 pub(super) enum T3CodeWindowEvent {
-    /// The user closed the T3 Code window.
+    /// The user closed the T3 Code window. It stays ready for a short time.
     Closed,
+    /// The closed T3 Code window is no longer ready. Drop it.
+    Ended,
     /// T3 Code asks for files. Call [`T3CodeWindowView::choose_files`] once a
     /// file dialog can show in front of the dashboard.
     FilesRequested,
@@ -92,7 +105,7 @@ impl T3CodeWindowView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (screen, events) = Self::open_screen(window, cx);
+        let (screen, events) = Self::open_screen(window.scale_factor(), cx);
         Self {
             focus: cx.focus_handle(),
             dashboard_focus,
@@ -113,11 +126,12 @@ impl T3CodeWindowView {
             file_request: None,
             composing: None,
             _events: events,
+            _end: None,
         }
     }
 
-    fn open_screen(window: &Window, cx: &Context<Self>) -> (T3Screen, Task<()>) {
-        let (screen, events) = T3Screen::open(window.scale_factor());
+    fn open_screen(scale: f32, cx: &Context<Self>) -> (T3Screen, Task<()>) {
+        let (screen, events) = T3Screen::open(scale);
         let task = cx.spawn(async move |view, cx| {
             while let Ok(event) = events.recv().await {
                 if view
@@ -131,11 +145,36 @@ impl T3CodeWindowView {
         (screen, task)
     }
 
-    fn retry(&mut self, window: &Window, cx: &mut Context<Self>) {
-        (self.screen, self._events) = Self::open_screen(window, cx);
+    fn retry(&mut self, scale: f32, cx: &mut Context<Self>) {
+        (self.screen, self._events) = Self::open_screen(scale, cx);
+        self.replace_image(None, cx);
         self.state = T3CodeState::Opening;
         self.sent_size = None;
         cx.notify();
+    }
+
+    /// Closes the window. T3 Code stays ready, so that it opens again at once.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dashboard_focus.focus(window, cx);
+        self.pressed = None;
+        self.composing = None;
+        self.screen.hide();
+        self._end = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(KEEP_CLOSED).await;
+            let _ = view.update(cx, |_, cx| cx.emit(T3CodeWindowEvent::Ended));
+        }));
+        cx.emit(T3CodeWindowEvent::Closed);
+    }
+
+    /// Opens the window again after [`Self::close`].
+    pub(super) fn reopen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self._end = None;
+        let scale = window.scale_factor();
+        if matches!(self.state, T3CodeState::Stopped(_)) || self.screen.scale() != scale {
+            self.retry(scale, cx);
+        } else {
+            self.screen.show();
+        }
     }
 
     pub(super) fn focus_t3_code(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,15 +189,17 @@ impl T3CodeWindowView {
     fn handle_screen_event(&mut self, event: T3ScreenEvent, cx: &mut Context<Self>) {
         match event {
             T3ScreenEvent::AppStarting => self.state = T3CodeState::StartingApp,
-            T3ScreenEvent::Opened => {
-                self.state = T3CodeState::Open;
-                self.sent_size = None;
+            T3ScreenEvent::Loading => {
+                self.replace_image(None, cx);
+                self.state = T3CodeState::Opening;
             }
+            T3ScreenEvent::ServerGone => self.retry(self.screen.scale(), cx),
             T3ScreenEvent::FrameReady => {
                 let Some(image) = self.screen.take_frame() else {
                     return;
                 };
                 self.replace_image(Some(image), cx);
+                self.state = T3CodeState::Open;
             }
             T3ScreenEvent::CursorChanged(cursor) => self.cursor = cursor,
             T3ScreenEvent::TextCopied(text) => {
@@ -196,7 +237,7 @@ impl T3CodeWindowView {
             f32::from(bounds.size.width).round().max(1.) as u32,
             f32::from(bounds.size.height).round().max(1.) as u32,
         );
-        if matches!(self.state, T3CodeState::Open) && self.sent_size != Some(size) {
+        if self.sent_size != Some(size) {
             self.sent_size = Some(size);
             self.screen.resize(size.0, size.1);
         }
@@ -429,21 +470,37 @@ impl T3CodeWindowView {
             T3CodeState::StartingApp => ("Starting T3 Code…".to_owned(), false),
             _ => ("Opening T3 Code…".to_owned(), false),
         };
+        let view = cx.entity();
         status_column()
+            .relative()
             .flex_1()
             .justify_center()
             .items_center()
-            .gap(s(12.))
+            .gap(s(16.))
             .px(s(24.))
+            // The interface gets its size before it loads.
+            .child(
+                canvas(
+                    move |bounds, _, cx| view.update(cx, |view, _| view.place_screen(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 status_text(s(16.), theme.muted())
                     .text_center()
                     .child(message),
             )
+            .when(!stopped, |column| column.child(loading_bar(s, theme)))
             .when(stopped, |column| {
                 column.child(
                     outlined_panel_button(panel_button(s, "retry-t3-code", 28.), theme, s(6.))
-                        .on_click(cx.listener(|view, _, window, cx| view.retry(window, cx)))
+                        .on_click(
+                            cx.listener(|view, _, window, cx| {
+                                view.retry(window.scale_factor(), cx)
+                            }),
+                        )
                         .child("Try again"),
                 )
             })
@@ -496,13 +553,38 @@ impl T3CodeWindowView {
             )
             .child(
                 outlined_panel_button(panel_button(s, "close-t3-code", 24.), theme, s(6.))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.dashboard_focus.focus(window, cx);
-                        cx.emit(T3CodeWindowEvent::Closed);
-                    }))
+                    .on_click(cx.listener(|view, _, window, cx| view.close(window, cx)))
                     .child("Close"),
             )
     }
+}
+
+/// A short bar that moves slowly from side to side while T3 Code loads.
+fn loading_bar(s: Scale, theme: StatusTheme) -> impl IntoElement {
+    let height = s(3.);
+    div()
+        .relative()
+        .w(s(120.))
+        .h(height)
+        .rounded(height / 2.)
+        .bg(theme.track())
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .w(relative(LOADING_BAR_FRACTION))
+                .rounded(height / 2.)
+                .bg(theme.muted())
+                .with_animation(
+                    "t3-code-loading",
+                    Animation::new(LOADING_BAR_PERIOD).repeat(),
+                    |bar, progress| {
+                        let position = ease_in_out(1. - (2. * progress - 1.).abs());
+                        bar.left(relative(position * (1. - LOADING_BAR_FRACTION)))
+                    },
+                ),
+        )
 }
 
 /// DevTools name of a mouse button, and its bit in the pressed buttons.
@@ -686,9 +768,11 @@ impl EntityInputHandler for T3CodeWindowView {
     }
 }
 
-/// The open T3 Code window of a dashboard.
+/// The T3 Code window of a dashboard.
 pub(super) struct T3CodeSession {
     pub(super) view: Entity<T3CodeWindowView>,
+    /// Whether the window shows. A closed one stays ready for a short time.
+    pub(super) open: bool,
     pub(super) _events: gpui::Subscription,
 }
 
