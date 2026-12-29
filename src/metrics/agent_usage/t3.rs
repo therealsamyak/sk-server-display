@@ -445,6 +445,7 @@ fn pool(
         days: vec![0; window.count],
         codex: vec![0; window.count],
         claude: vec![0; window.count],
+        antigravity: vec![0; window.count],
         tokens: Some(Tokens::default()),
         incomplete: false,
     };
@@ -499,6 +500,7 @@ fn pool(
                 let provider = match bucket.provider.as_str() {
                     "codex" => &mut result.codex,
                     "claude" => &mut result.claude,
+                    "antigravity" => &mut result.antigravity,
                     _ => continue,
                 };
                 provider[slot] = provider[slot].saturating_add(total);

@@ -90,9 +90,9 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                     if (positions["services"][0] >= WIDTH // 2) != right:
                         raise DashboardCheckFailed(f"Services in the wrong column in {corners}")
                     text, top, bottom = usage_text(frame, header_y=positions["usage"][1], right=right)
-                    labels = ("codex", "claude", "other", "dec 13", "dec 19", "cache write", "output")
+                    labels = ("codex", "claude", "gemini", "other", "dec 13", "dec 19", "cache write", "output")
                     # Text recognition can read a small B as 8 and skip the point in the large total.
-                    totals = ("45.55B 45.6%", "32.22B 32.2%", "22.22B 22.2%", "66.66B")
+                    totals = ("33.33B", "27.77B", "21.12B", "17.77B", "33.3%", "27.8%", "21.1%", "17.8%", "66.66B")
                     patterns = [re.escape(total).replace("B", "[b8]") for total in totals]
                     if not all(re.search(pattern, text) for pattern in (r"99[. ]{1,2}99[b8]", *patterns)):
                         raise DashboardCheckFailed(f"Usage totals clipped in {corners}: {text}")

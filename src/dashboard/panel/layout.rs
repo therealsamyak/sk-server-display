@@ -32,8 +32,8 @@ const HOST_DETAIL_BASE_HEIGHT: f32 = 2.
     + 5. * HOST_DETAIL_GAP;
 
 /// An expanded card shrinks to this height to leave room for the other cards,
-/// before its column starts to scroll. The complete Usage chart needs 245.
-pub const MIN_EXPANDED_HEIGHT: f32 = 248.;
+/// before its column starts to scroll. The complete Usage chart needs 257.
+pub const MIN_EXPANDED_HEIGHT: f32 = 260.;
 
 impl FeedPanelView {
     /// Whether the expanded content is between its two scroll ends.

@@ -58,6 +58,37 @@ fn combines_distinct_hosts_and_deduplicates_a_shared_source() {
 }
 
 #[test]
+fn groups_usage_by_provider_and_not_by_model() {
+    let zone = TimeZone::UTC;
+    let now = time::macros::datetime!(2026-12-19 12:00:00 UTC);
+    let window = Window::new(UsageRange::Week, now, &zone);
+    let mut machine = report(window, now, "first", "ok");
+    machine["timeZone"] = json!("UTC");
+    let providers = ["codex", "claude", "antigravity", "opencode"];
+    machine["sources"] = providers
+        .map(|provider| {
+            let mut source = machine["sources"][0].clone();
+            source["fingerprint"]["provider"] = json!(provider);
+            source
+        })
+        .to_vec()
+        .into();
+    machine["buckets"] = providers
+        .map(|provider| {
+            let mut bucket = bucket(window.end, "gemini-example", 4);
+            bucket["provider"] = json!(provider);
+            bucket
+        })
+        .to_vec()
+        .into();
+    let pooled = pool(&window, &zone, "UTC", &[success(machine)]).unwrap();
+    assert_eq!(pooled.days[6], 40);
+    for days in [&pooled.codex, &pooled.claude, &pooled.antigravity] {
+        assert_eq!(days[6], 10);
+    }
+}
+
+#[test]
 fn every_range_uses_calendar_days_in_one_reporting_zone() {
     let name = "America/Los_Angeles";
     let zone = TimeZone::get(name).unwrap();

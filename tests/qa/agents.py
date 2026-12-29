@@ -22,7 +22,8 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
             "days": [0, 0, 0, 0, 0, 6_000_000, 5_000_000],
             "providers": {
                 "codex": [0, 0, 0, 0, 0, 2_000_000, 1_000_000],
-                "claude": [0, 0, 0, 0, 0, 3_000_000, 3_000_000],
+                "claude": [0, 0, 0, 0, 0, 2_000_000, 2_000_000],
+                "antigravity": [0, 0, 0, 0, 0, 1_000_000, 1_000_000],
             },
             "incomplete": True,
             "tokens": {
@@ -33,7 +34,7 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
         f"{endpoint}?range=24h": {
             "start_time": now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="milliseconds"),
             "days": [1_000_000] * 24,
-            "providers": {"codex": [200_000] * 24, "claude": [300_000] * 24},
+            "providers": {"codex": [200_000] * 24, "claude": [300_000] * 24, "antigravity": [100_000] * 24},
             "incomplete": True,
         },
     }
@@ -41,8 +42,9 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
         payloads[endpoint] |= {
             "days": [0, 0, 0, 0, 0, 50_000_000_000, 49_990_000_000],
             "providers": {
-                "codex": [0, 0, 0, 0, 0, 25_550_000_000, 20_000_000_000],
-                "claude": [0, 0, 0, 0, 0, 20_000_000_000, 12_220_000_000],
+                "codex": [0, 0, 0, 0, 0, 18_330_000_000, 15_000_000_000],
+                "claude": [0, 0, 0, 0, 0, 14_770_000_000, 13_000_000_000],
+                "antigravity": [0, 0, 0, 0, 0, 11_120_000_000, 10_000_000_000],
             },
             "tokens": {
                 "input": 11_110_000_000, "cache_read": 66_660_000_000,
@@ -153,7 +155,7 @@ def check_agent_usage(
             click_qa_word(helper, session, words, "Usage")
             card = (size[0] - 600, size[1] - 620, 600, 620)
             words = wait_for_qa_frame(
-                session, frames / "usage-proxy.png", "11m", "codex", "claude", "other", "cache read", "done",
+                session, frames / "usage-proxy.png", "11m", "codex", "claude", "gemini", "other", "cache read", "done",
                 absent="today", region=card,
             )
             labels = {word["text"].casefold() for word in words}
@@ -161,8 +163,8 @@ def check_agent_usage(
                 raise AssertionError("Unexpected source control, warning or provider label")
             # Text recognition can add letters to the end of a colored name.
             summary_tops = [int(word["top"]) for word in words
-                            if word["text"].casefold().startswith(("codex", "claude", "other"))]
-            if len(summary_tops) != 3 or max(summary_tops) - min(summary_tops) > 3:
+                            if word["text"].casefold().startswith(("codex", "claude", "gemini", "other"))]
+            if len(summary_tops) != 4 or max(summary_tops) - min(summary_tops) > 3:
                 raise AssertionError("Usage providers must be in the same row")
 
             def control_top(frame):
@@ -171,7 +173,7 @@ def check_agent_usage(
             def wait_for_total(name, total, *expected, absent):
                 """Read the large total apart from the graph, which hides it from text recognition."""
                 words = wait_for_qa_frame(session, frames / f"{name}.png", *expected, "done", absent=absent, region=card)
-                summary = (card[0], control_top(words) + 24, card[2], 44)
+                summary = (card[0], control_top(words) + 24, card[2], 58)
                 wait_for_qa_frame(session, frames / f"{name}-total.png", total, region=summary)
                 return words
 
@@ -209,7 +211,7 @@ def check_agent_usage(
             )
             codex = next(word for word in words if word["text"].casefold() == "codex")
             chart_x = size[0] - 68
-            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 55))
+            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 75))
             words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m", region=card)
             send_qa_input(helper, session, "type", "r")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done", region=card)

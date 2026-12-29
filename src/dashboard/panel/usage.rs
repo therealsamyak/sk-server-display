@@ -14,6 +14,7 @@ use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline
 mod chart;
 
 const CLAUDE_COLOR: u32 = 0xd97757;
+const ANTIGRAVITY_COLOR: u32 = 0x8c7bd1;
 const OTHER_COLOR: u32 = 0x5b9bbd;
 /// Highest lightness of a provider color on a light card, where it is also text.
 const LIGHT_CARD_LIGHTNESS: f32 = 0.42;
@@ -22,6 +23,7 @@ const SECTION_GAP: f32 = 5.;
 const RANGE_BUTTON_HEIGHT: f32 = 22.;
 const RANGE_PADDING: f32 = 2.;
 const LABEL_SIZE: f32 = 12.;
+const SUMMARY_LINE_HEIGHT: f32 = 1.15;
 const TOTAL_SIZE: f32 = 23.;
 const LEGEND_SIZE: f32 = 11.;
 const ROW_GAP: f32 = 6.;
@@ -56,8 +58,8 @@ fn percent(count: u64, total: u64) -> String {
     format!("{percent:.1}%")
 }
 
-/// Providers with usage in display order. Tokens that a proxy does not assign to
-/// Codex or Claude form their own series.
+/// Providers with usage in display order. Tokens without one of the
+/// named providers form their own series.
 fn provider_series(text: Hsla, data: &UsageSummary) -> Vec<Series> {
     let provider_color = |color: u32| {
         let mut color = Hsla::from(rgb(color));
@@ -66,15 +68,24 @@ fn provider_series(text: Hsla, data: &UsageSummary) -> Vec<Series> {
         }
         color
     };
+    let named = [&data.codex, &data.claude, &data.antigravity];
     let mut other = data.days.clone();
-    for ((other, codex), claude) in other.iter_mut().zip(&data.codex).zip(&data.claude) {
-        *other = other.saturating_sub(codex.saturating_add(*claude));
+    for days in named {
+        for (other, count) in other.iter_mut().zip(days) {
+            *other = other.saturating_sub(*count);
+        }
     }
-    let known = range_total(&data.codex) > 0 || range_total(&data.claude) > 0;
+    let known = named.iter().any(|days| range_total(days) > 0);
     let other_name = if known { "Other" } else { "All models" };
     [
         ("Codex", text, data.codex.clone()),
         ("Claude", provider_color(CLAUDE_COLOR), data.claude.clone()),
+        (
+            // The full name does not fit beside the others on a narrow card.
+            "Gemini",
+            provider_color(ANTIGRAVITY_COLOR),
+            data.antigravity.clone(),
+        ),
         (other_name, provider_color(OTHER_COLOR), other),
     ]
     .into_iter()
@@ -107,7 +118,7 @@ fn usage_note(reading: &UsageReading) -> Option<&'static str> {
 }
 
 // Reserve the summary and breakdown rows across ranges. The plot absorbs height changes.
-const SUMMARY_HEIGHT: f32 = 2. * LABEL_SIZE * PANEL_LINE_HEIGHT;
+const SUMMARY_HEIGHT: f32 = 3. * LABEL_SIZE * SUMMARY_LINE_HEIGHT;
 const BREAKDOWN_HEIGHT: f32 =
     TYPE_BAR_HEIGHT + TYPE_BAR_GAP + 2. * LEGEND_SIZE * PANEL_LINE_HEIGHT + LEGEND_ROW_GAP;
 const DETAIL_WITHOUT_CHART: f32 =
@@ -245,7 +256,8 @@ fn usage_details(
         )
 }
 
-/// Range total across both lines, then each provider named in its line color.
+/// Range total, then the name, tokens and share of each provider. Every part
+/// has its own line, so four providers fit on the narrowest card.
 fn usage_summary_row(s: Scale, theme: StatusTheme, total: u64, series: &[Series]) -> Div {
     let strong = |text: String| {
         div()
@@ -258,33 +270,28 @@ fn usage_summary_row(s: Scale, theme: StatusTheme, total: u64, series: &[Series]
         .filter(|series| series.name != "All models")
         .map(|series| {
             let count = range_total(&series.days);
-            let amounts = div()
-                .flex()
-                .items_baseline()
-                .gap(s(4.))
+            status_column()
+                .flex_none()
+                .flex_grow(1.)
+                .items_center()
+                .child(strong(series.name.to_owned()).text_color(series.color))
                 .child(strong(tokens(count)))
                 .child(
                     div()
                         .flex_none()
                         .text_color(theme.muted())
                         .child(percent(count, total)),
-                );
-            status_column()
-                .min_w_0()
-                .flex_1()
-                .items_center()
-                .child(strong(series.name.to_owned()).text_color(series.color))
-                .child(amounts)
+                )
         });
     centered_row()
         .h(s(SUMMARY_HEIGHT))
         .flex_none()
         .text_size(s(LABEL_SIZE))
+        .line_height(relative(SUMMARY_LINE_HEIGHT))
         .gap(s(ROW_GAP))
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
                 .text_size(s(TOTAL_SIZE))
                 .line_height(relative(1.))
                 .child(strong(tokens(total))),
@@ -361,6 +368,7 @@ mod tests {
             days: vec![1; 7],
             codex: vec![1; 7],
             claude: vec![0; 7],
+            antigravity: vec![0; 7],
             tokens: None,
             incomplete: true,
         };
@@ -394,13 +402,14 @@ mod tests {
 
     #[test]
     fn proxy_tokens_without_a_known_provider_get_their_own_series() {
-        let data = |codex, claude| UsageSummary {
+        let data = |codex, claude, antigravity| UsageSummary {
             hourly_start: None,
             history: crate::metrics::agent_usage::UsageHistory::Local,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![10; 7],
             codex: vec![codex; 7],
             claude: vec![claude; 7],
+            antigravity: vec![antigravity; 7],
             tokens: None,
             incomplete: false,
         };
@@ -411,10 +420,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            names(data(2, 5)),
-            [("Codex", 2), ("Claude", 5), ("Other", 3)]
+            names(data(2, 4, 1)),
+            [("Codex", 2), ("Claude", 4), ("Gemini", 1), ("Other", 3)]
         );
-        assert_eq!(names(data(4, 6)), [("Codex", 4), ("Claude", 6)]);
-        assert_eq!(names(data(0, 0)), [("All models", 10)]);
+        assert_eq!(names(data(4, 6, 0)), [("Codex", 4), ("Claude", 6)]);
+        assert_eq!(names(data(0, 0, 4)), [("Gemini", 4), ("Other", 6)]);
+        assert_eq!(names(data(0, 0, 0)), [("All models", 10)]);
     }
 }

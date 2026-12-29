@@ -11,7 +11,7 @@
 
 ## AI Usage
 
-Without a table, the app reads `~/.codex` and `~/.claude/projects`, or `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Use one table at most. Ranges are calendar days that end today. The card stays hidden until there is usage to show.
+Without a table, the app reads `~/.codex` and `~/.claude/projects`, or `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Antigravity usage needs one of the tables. Use one table at most. Ranges are calendar days that end today. The card stays hidden until there is usage to show.
 
 Both tables need HTTPS, or HTTP over loopback or Tailscale. `allow_http = true` permits other HTTP, which sends tokens unencrypted.
 
@@ -33,7 +33,8 @@ The app sends GET to `url` each minute, with the token from the variable that `t
   "days": [10, 20, 30, 40, 50, 60, 70],
   "providers": {
     "codex": [4, 8, 12, 16, 20, 24, 28],
-    "claude": [6, 12, 18, 24, 30, 36, 42]
+    "claude": [3, 6, 9, 12, 15, 18, 21],
+    "antigravity": [2, 4, 6, 8, 10, 12, 14]
   },
   "tokens": { "input": 40, "cache_read": 200, "cache_write": 10, "output": 30 }
 }
@@ -41,7 +42,7 @@ The app sends GET to `url` each minute, with the token from the variable that `t
 
 - `days` has one total for each day, oldest first, ending today. The arrays in `providers` have the same length.
 - For `24h`, replace `start_date` with `start_time`: midnight today in RFC 3339 with an offset. `days` then has one total for each hour so far.
-- `providers` and `tokens` are optional. `input` leaves out cached tokens. The response limit is 16 KB.
+- `providers`, each array in it and `tokens` are optional. The card shows `antigravity` as **Gemini**, and tokens without a provider as **Other**. `input` leaves out cached tokens. The response limit is 16 KB.
 
 ## State file
 

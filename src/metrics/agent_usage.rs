@@ -88,10 +88,11 @@ pub(crate) struct UsageSummary {
     /// Midnight today, when the totals are hourly.
     pub hourly_start: Option<OffsetDateTime>,
     pub history: UsageHistory,
-    /// All providers. A proxy can count more than `codex` and `claude` together.
+    /// All providers. The provider totals below can add up to less.
     pub days: TokenBuckets,
     pub codex: TokenBuckets,
     pub claude: TokenBuckets,
+    pub antigravity: TokenBuckets,
     /// The selected range by token type, when the source reports it.
     pub tokens: Option<Tokens>,
     pub incomplete: bool,
@@ -247,6 +248,8 @@ impl UsageReader {
             days: vec![0; count],
             codex: vec![0; count],
             claude: vec![0; count],
+            // The app has no reader for local Antigravity sessions.
+            antigravity: vec![0; count],
             tokens: Some(Tokens::default()),
             incomplete: false,
         };
