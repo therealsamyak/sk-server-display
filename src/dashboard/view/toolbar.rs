@@ -50,8 +50,8 @@ const BUTTON_LABELS: &[&str] = &[
     SETTINGS_LABEL,
     T3_CODE_LABEL,
 ];
-/// T3 Code, Stay awake, Refresh, the version, Quit and Settings.
-const BUTTON_COUNT: usize = 6;
+/// Buttons in the row: Stay awake, Refresh, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 5;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -157,15 +157,7 @@ impl StatusView {
                         .when(!visible, |controls| controls.invisible()),
                 )
             })
-            .child(
-                controls
-                    .control_button(
-                        "open-settings",
-                        SETTINGS_LABEL,
-                        cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
-                    )
-                    .flex_none(),
-            );
+            .child(self.permanent_controls(controls, cx));
         div()
             .absolute()
             .top_0()
@@ -274,6 +266,33 @@ impl StatusView {
             )
     }
 
+    /// Settings with T3 Code below it. Both stay visible without the pointer.
+    fn permanent_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex_none()
+            .child(controls.control_button(
+                "open-settings",
+                SETTINGS_LABEL,
+                cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
+            ))
+            // A wallpaper preview hides the T3 Code window.
+            .when(self.preview.is_none(), |column| {
+                column.child(
+                    controls
+                        .control_button(
+                            "open-t3-code",
+                            T3_CODE_LABEL,
+                            cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+                        )
+                        .absolute()
+                        .top(relative(1.))
+                        .mt((controls.s)(TOOLBAR_CONTROL_GAP))
+                        .left_0(),
+                )
+            })
+    }
+
     fn window_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
         let (awake_label, awake_description) =
             keep_awake_label(self.settings.power.read(cx).idle_power_state());
@@ -282,11 +301,6 @@ impl StatusView {
             .flex_none()
             .items_center()
             .gap((controls.s)(TOOLBAR_CONTROL_GAP))
-            .child(controls.control_button(
-                "control-t3-code",
-                T3_CODE_LABEL,
-                cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
-            ))
             .child(
                 controls
                     .control_button(
