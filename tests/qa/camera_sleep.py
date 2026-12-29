@@ -92,14 +92,13 @@ def show_camera_image(frame: Path, name: str) -> None:
 
 @contextmanager
 def running_camera_app(
-    binary: Path, session: NestedSession, home: Path, image: str, state: str, env: dict[str, str],
+    binary: Path, session: NestedSession, home: Path, image: str, settings: str, env: dict[str, str],
 ) -> Iterator[tuple[Path, Path, subprocess.Popen]]:
     log, frame, tools = home / "events.log", home / "camera.jpg", home / "bin"
     tools.mkdir(parents=True)
     (tools / "kscreen-doctor").write_text(FAKE_KSCREEN)
     (tools / "kscreen-doctor").chmod(0o755)
-    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n')
-    (home / "status-display-state.toml").write_text(state)
+    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n' + settings)
     show_camera_image(frame, image)
     portal = subprocess.Popen(["/usr/bin/python3", "-c", FAKE_PORTAL, str(log)], env=session.session_env())
     app = None
@@ -123,11 +122,11 @@ def running_camera_app(
 
 
 def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_awake: bool) -> None:
-    state = (
-        f"keep_awake = {str(keep_awake).lower()}\n"
-        f"[presence]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
+    settings = (
+        f"[power]\nkeep_awake = {str(keep_awake).lower()}\n"
+        f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
     )
-    with running_camera_app(binary, session, home, "person-silhouette.jpg", state, {}) as (log, frame, _):
+    with running_camera_app(binary, session, home, "person-silhouette.jpg", settings, {}) as (log, frame, _):
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}"}, 15, "person at start")
         # A person in view keeps the display on for longer than the sleep time.
         time.sleep(TIMEOUT_SECONDS + 4)
@@ -150,13 +149,13 @@ def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_aw
 
 def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None:
     """No one is in view. The camera decides only from 12:01 to 12:02."""
-    state = (
-        f"[presence]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
-        '[presence.active_hours]\nenabled = true\nstart = "12:02"\nend = "12:01"\n'
+    settings = (
+        f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
+        'active_hours = { start = "12:02", end = "12:01" }\n'
     )
     zone = {"TZ": clock_zone(12, 0, 45)}
     began = time.monotonic()
-    with running_camera_app(binary, session, home, "empty-room.jpg", state, zone) as (log, _, _):
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings, zone) as (log, _, _):
         # The display can be off when active hours start, so they always wake it.
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display on"}, 10, "active hours at start")
         # The camera must open only at 12:01, so the full sleep time follows it.

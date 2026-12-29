@@ -58,7 +58,7 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
             config.write_text(
                 '[[host]]\nname = "Device fixture"\nsource = "local"\n'
                 f'[uptime_kuma]\nurl = "http://127.0.0.1:{port}"\nstatus_page = "fixture"\n'
-                f'[usage_proxy]\nurl = "http://127.0.0.1:{port}/v1/usage"\n'
+                f'[ai_usage.proxy]\nurl = "http://127.0.0.1:{port}/v1/usage"\n'
                 'token_env = "SSD_QA_USAGE_TOKEN"\n',
                 encoding="utf-8",
             )

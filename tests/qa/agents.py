@@ -138,7 +138,7 @@ def check_agent_usage(
     with usage_proxy(now) as (port, requests, requested, release):
         config.write_text(
             '[[host]]\nname = "Studio"\nsource = "local"\n'
-            f'\n[usage_proxy]\nurl = "http://127.0.0.1:{port}/v1/usage"\n'
+            f'\n[ai_usage.proxy]\nurl = "http://127.0.0.1:{port}/v1/usage"\n'
             'token_env = "SSD_QA_USAGE_TOKEN"\n',
             encoding="utf-8",
         )

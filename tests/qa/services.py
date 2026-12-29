@@ -112,14 +112,10 @@ def write_profile(home: Path, port: int, placement: str, usage_port: int | None 
         '[[host]]\nname = "Office"\nsource = "local"\n'
         f'[uptime_kuma]\nurl = "http://127.0.0.1:{port}"\nstatus_page = "fixture"\n'
         f'[scrutiny]\nurl = "http://127.0.0.1:{port}"\n'
-        + (f'[usage_proxy]\nurl = "http://127.0.0.1:{usage_port}/v1/usage"\ntoken_env = "SSD_QA_USAGE_TOKEN"\n'
-           if usage_port else ""),
-        encoding="utf-8",
-    )
-    (folder / "status-display-state.toml").write_text(
-        '[settings]\nslideshows = []\n[settings.favorites]\nname = "Favorites"\nstyles = [1]\n'
-        f'interval_minutes = 60\n[[imports]]\nid = 1\nname = "Plain"\npath = "{image}"\n'
-        f'placement = "{placement}"\nappearance = "opaque"\n[playback]\nmode = "fixed"\nselection = 1\n',
+        + (f'[ai_usage.proxy]\nurl = "http://127.0.0.1:{usage_port}/v1/usage"\ntoken_env = "SSD_QA_USAGE_TOKEN"\n'
+           if usage_port else "")
+        + '[wallpapers]\nshow = "slate"\n'
+        f'[[wallpapers.images]]\nid = "slate"\npath = "{image}"\nplacement = "{placement}"\nappearance = "opaque"\n',
         encoding="utf-8",
     )
     return {"XDG_CONFIG_HOME": str(home), "TZ": "UTC", "SSD_QA_USAGE_TOKEN": "fixture-token"}
