@@ -186,8 +186,11 @@ pub(super) fn validation_notice(label: impl Into<SharedString>) -> Div {
     div().text_color(rgb(PICKER_ERROR)).child(label.into())
 }
 
-pub(super) fn settings_help(text: &'static str) -> Div {
-    div().text_sm().text_color(rgb(PICKER_MUTED)).child(text)
+pub(super) fn settings_help(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_sm()
+        .text_color(rgb(PICKER_MUTED))
+        .child(text.into())
 }
 
 pub(super) const fn selected_tone(selected: bool) -> ButtonTone {

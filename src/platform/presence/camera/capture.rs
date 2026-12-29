@@ -62,14 +62,23 @@ pub(super) fn request_camera_permission(
 ///
 /// Linux V4L2 streams queue four buffers. At one check each second, the oldest
 /// queued frame is seconds old. On macOS, nokhwa returns the oldest queued
-/// frame and drops the rest, so one skipped read is enough. The Windows source
-/// reader returns the next frame.
+/// frame and drops the rest, so one skipped read is enough. Windows skips
+/// queued frames by read time, see [`QUEUED_FRAME_READ_TIME`].
 #[cfg(target_os = "linux")]
 const STALE_CAMERA_FRAMES: usize = 4;
 #[cfg(target_os = "macos")]
 const STALE_CAMERA_FRAMES: usize = 1;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const STALE_CAMERA_FRAMES: usize = 0;
+
+/// A Windows read that ends sooner returned a queued frame. The source reader
+/// queues the last few frames, which are up to a third of a second old. A read
+/// of a new frame waits for the camera.
+#[cfg(target_os = "windows")]
+const QUEUED_FRAME_READ_TIME: Duration = Duration::from_millis(5);
+/// Most queued frames to skip, for a camera that always answers at once.
+#[cfg(target_os = "windows")]
+const MAX_QUEUED_FRAMES: usize = 10;
 
 /// Longest time to read the frames for one check.
 ///
@@ -101,6 +110,14 @@ impl PresenceFrameSource for Camera {
         };
         for _ in 0..STALE_CAMERA_FRAMES {
             capture()?;
+        }
+        #[cfg(target_os = "windows")]
+        for _ in 0..MAX_QUEUED_FRAMES {
+            let read_started = std::time::Instant::now();
+            let frame = capture()?;
+            if read_started.elapsed() >= QUEUED_FRAME_READ_TIME {
+                return decode_presence_frame(&frame).map_err(PresenceFailure::CameraError);
+            }
         }
         decode_presence_frame(&capture()?).map_err(PresenceFailure::CameraError)
     }

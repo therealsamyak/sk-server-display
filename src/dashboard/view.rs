@@ -16,7 +16,7 @@ mod update_dialog;
 use chrono::TimeZone as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, IntoElement, KeyBinding, Pixels,
-    Render, Subscription, WeakEntity, Window, actions, div, prelude::*, relative,
+    Render, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, relative,
 };
 use time::{OffsetDateTime, UtcOffset};
 
@@ -24,7 +24,8 @@ use crate::{
     fonts::STATUS_MONO_FONT_FAMILY,
     metrics::StatusBoard,
     platform::{
-        IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence, update::finish_app_update,
+        IdlePowerState, LocalBatteryStatus, StatusPower, StatusPresence, keep_window_in_front,
+        update::finish_app_update,
     },
     startup::{StartupMilestone, log_startup_milestone},
     wallpaper::StatusCarousel,
@@ -119,6 +120,9 @@ pub struct StatusView {
     incoming_panels: Option<IncomingPanels>,
     /// A swipe moved the pointer since the last press, so its release is not a tap.
     swipe_consumed: bool,
+    /// The window is fullscreen, so it stays in front of other windows.
+    kept_in_front: bool,
+    front_task: Option<Task<()>>,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
     refresh_controls_hovered: bool,
@@ -184,6 +188,8 @@ impl StatusView {
             swipe: None,
             incoming_panels: None,
             swipe_consumed: false,
+            kept_in_front: false,
+            front_task: None,
             toolbar_hovered: false,
             toolbar_bounds: None,
             refresh_controls_hovered: false,
@@ -244,6 +250,8 @@ impl StatusView {
         cx: &mut Context<Self>,
     ) {
         self.settings.layer_fullscreen = layer_fullscreen;
+        self.kept_in_front = false;
+        self.front_task = None;
         self.window_subscriptions = Self::observe_status_window(window, cx);
         self.pointer_pressed = false;
         self.swipe = None;
@@ -390,8 +398,11 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
+        let fullscreen = self.status_is_fullscreen(window);
+        if std::mem::replace(&mut self.kept_in_front, fullscreen) != fullscreen {
+            self.front_task = keep_window_in_front(fullscreen, window, cx);
+        }
         if let Some(picker) = &self.picker {
-            let fullscreen = self.status_is_fullscreen(window);
             picker
                 .view
                 .update(cx, |picker, _| picker.status_fullscreen = fullscreen);

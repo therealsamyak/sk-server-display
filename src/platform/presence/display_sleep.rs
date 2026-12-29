@@ -163,7 +163,19 @@ impl DisplaySleep {
     pub(super) fn person_returned(&mut self) -> bool {
         // A sleep that waits for the system hold never reached the display,
         // but an earlier sleep may still owe a wake.
-        !std::mem::take(&mut self.sleep_pending) || self.wake_owed
+        let sleep_reached_queue = !self.sleep_pending;
+        self.withdraw_waiting_sleep();
+        sleep_reached_queue || self.wake_owed
+    }
+
+    /// Ends a sleep that has not started.
+    fn withdraw_waiting_sleep(&mut self) {
+        self.sleep_pending = false;
+        if !self.wake_owed {
+            // No sleep ran, so a requested one still waits behind a wake, such
+            // as the wake at the start of active hours.
+            self.queue.desired = None;
+        }
     }
 
     /// Camera sleep stops or is canceled. Ends a waiting sleep, and returns
@@ -171,7 +183,7 @@ impl DisplaySleep {
     pub(super) fn stop_display_sleep(&mut self) -> bool {
         // A waiting sleep never ran, but an earlier sleep can still leave the
         // display dark after a failed wake.
-        self.sleep_pending = false;
+        self.withdraw_waiting_sleep();
         self.wake_owed
     }
 }
@@ -306,6 +318,29 @@ mod tests {
             Some(true)
         );
         assert!(sleep.wake_owed());
+    }
+
+    #[test]
+    fn withdrawn_sleep_does_not_run_after_a_running_wake() {
+        // The sleep is canceled, or a person returns while it repeats.
+        for person_returns in [false, true] {
+            let mut sleep = DisplaySleep::default();
+            // Active hours start with a wake, also when the display is on.
+            assert_eq!(sleep.request_display_power(true), Some(true));
+            let owed = run(&mut sleep, true);
+            assert_eq!(sleep.request_display_power(false), None);
+            if person_returns {
+                sleep.wait_for_system_hold();
+                assert!(!sleep.person_returned());
+            } else {
+                assert!(!sleep.stop_display_sleep());
+            }
+            assert_eq!(
+                sleep.finish_display_power(true, owed, DisplayPowerResult::Done),
+                None
+            );
+            assert!(!sleep.command_running());
+        }
     }
 
     #[test]

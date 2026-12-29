@@ -12,7 +12,8 @@ use gpui::{App, Context, Window};
 
 use super::{StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs};
 use crate::platform::{
-    MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
+    ActiveHours, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
+    TimeOfDay,
 };
 
 const SECONDS_PER_MINUTE: u32 = 60;
@@ -21,6 +22,15 @@ pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
     ("Minutes", MAX_PRESENCE_TIMEOUT_SECONDS / SECONDS_PER_MINUTE),
     ("Seconds", SECONDS_PER_MINUTE - 1),
 ];
+/// Labels and upper limits of the active hours fields.
+pub(super) const ACTIVE_HOURS_FIELDS: [(&str, u32); 4] = [
+    ("Start hour", 23),
+    ("Start minute", 59),
+    ("End hour", 23),
+    ("End minute", 59),
+];
+const ACTIVE_HOURS_HINT: &str =
+    "Use hours 0–23 and minutes 0–59. The start and the end must differ.";
 const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
 
 fn presence_timeout_parts(seconds: u32) -> [u32; 2] {
@@ -40,6 +50,14 @@ fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
         .contains(&total)
         .then(|| NonZeroU32::new(total))
         .flatten()
+}
+
+/// Reads the start and end fields. Empty fields count as zero.
+fn parse_active_hours(fields: [&str; 4]) -> Option<(TimeOfDay, TimeOfDay)> {
+    let [start_hour, start_minute, end_hour, end_minute] = fields.map(read_numeric_input);
+    let start = TimeOfDay::from_hour_minute(start_hour?, start_minute?)?;
+    let end = TimeOfDay::from_hour_minute(end_hour?, end_minute?)?;
+    (start != end).then_some((start, end))
 }
 
 /// Camera button labels. Cameras with the same name get a number, such as `Webcam (2)`.
@@ -75,6 +93,8 @@ impl StatusPicker {
     pub(super) fn open_advanced_page(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.presence_validation = None;
         self.reset_presence_timeout(window, cx);
+        self.active_hours_validation = None;
+        self.reset_active_hours(window, cx);
         self.presence
             .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
     }
@@ -119,6 +139,50 @@ impl StatusPicker {
         self.reset_presence_timeout(window, cx);
     }
 
+    fn reset_active_hours(&self, window: &Window, cx: &mut Context<Self>) {
+        let hours = self.presence.read(cx).presence_settings().active_hours;
+        self.show_active_hours(hours, window, cx);
+    }
+
+    fn show_active_hours(&self, hours: ActiveHours, window: &Window, cx: &mut Context<Self>) {
+        let [start_hour, start_minute] = hours.start.hour_minute();
+        let [end_hour, end_minute] = hours.end.hour_minute();
+        let values = [start_hour, start_minute, end_hour, end_minute];
+        write_numeric_inputs(&self.active_hours, values, window, cx);
+    }
+
+    /// Turns active hours on or off and shows the saved hours again.
+    fn toggle_active_hours(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let mut settings = self.presence.read(cx).presence_settings().clone();
+        settings.active_hours.enabled = !settings.active_hours.enabled;
+        self.save_presence(settings, cx);
+        self.active_hours_validation = None;
+        self.reset_active_hours(window, cx);
+    }
+
+    fn save_active_hours(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let fields = self
+            .active_hours
+            .each_ref()
+            .map(|field| field.read(cx).picker_input_text());
+        let Some((start, end)) = parse_active_hours(fields) else {
+            self.active_hours_validation = Some(ACTIVE_HOURS_HINT);
+            cx.notify();
+            return;
+        };
+        self.active_hours_validation = None;
+        let mut settings = self.presence.read(cx).presence_settings().clone();
+        settings.active_hours = ActiveHours {
+            start,
+            end,
+            ..settings.active_hours
+        };
+        let hours = settings.active_hours;
+        self.save_presence(settings, cx);
+        // The status view applies the saved settings later, so show the new hours directly.
+        self.show_active_hours(hours, window, cx);
+    }
+
     /// Turns the lock after display off on or off.
     fn toggle_stay_signed_in(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.presence.read(cx).presence_settings().clone();
@@ -158,8 +222,8 @@ impl StatusPicker {
 #[cfg(test)]
 mod tests {
     use super::{
-        NonZeroU32, PresenceSettings, parse_presence_timeout, presence_camera_labels,
-        presence_camera_selected, presence_timeout_parts,
+        NonZeroU32, PresenceSettings, parse_active_hours, parse_presence_timeout,
+        presence_camera_labels, presence_camera_selected, presence_timeout_parts,
     };
 
     #[test]
@@ -179,6 +243,23 @@ mod tests {
             parse_presence_timeout("1440", "").map(NonZeroU32::get),
             Some(86_400)
         );
+    }
+
+    #[test]
+    fn active_hours_fields_accept_a_day_and_reject_equal_times() {
+        let (start, end) = parse_active_hours(["22", "", "6", "30"]).unwrap();
+        assert_eq!(
+            (start.to_string(), end.to_string()),
+            ("22:00".into(), "06:30".into())
+        );
+        for fields in [
+            ["8", "0", "8", "0"],
+            ["24", "0", "8", "0"],
+            ["8", "60", "9", "0"],
+            ["x", "0", "9", "0"],
+        ] {
+            assert!(parse_active_hours(fields).is_none(), "{fields:?}");
+        }
     }
 
     #[test]

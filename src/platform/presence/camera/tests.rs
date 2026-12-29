@@ -1,8 +1,8 @@
 #[cfg(target_os = "linux")]
 use super::discovery::{v4l_primary_node, v4l_single_plane_capture};
 use super::{
-    PRESENCE_PREVIEW_WIDTH, PersonDetector, PresenceCameraChoice, PresenceFailure,
-    PresenceFrameSource, PresencePreview, PresenceSignal, classify_camera_error,
+    PRESENCE_PREVIEW_WIDTH, PersonDetector, PresenceCameraChoice, PresenceCheckIntervals,
+    PresenceFailure, PresenceFrameSource, PresencePreview, PresenceSignal, classify_camera_error,
     discovery::{opened_presence_camera_matches, presence_camera_choice, select_presence_camera},
     formats::{presence_camera_format_candidates, rank_presence_camera_formats},
     run_presence_loop,
@@ -12,7 +12,11 @@ use nokhwa::{
     NokhwaError,
     utils::{CameraFormat, CameraIndex, CameraInfo, FrameFormat, Resolution},
 };
-use std::{collections::VecDeque, sync::mpsc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{atomic::AtomicBool, mpsc},
+    time::Duration,
+};
 
 struct FixtureCamera(VecDeque<Result<RgbImage, PresenceFailure>>);
 
@@ -23,6 +27,13 @@ impl PresenceFrameSource for FixtureCamera {
                 "the camera stopped sending frames".into(),
             ))
         })
+    }
+}
+
+fn same_interval(interval: Duration) -> PresenceCheckIntervals {
+    PresenceCheckIntervals {
+        display_on: interval,
+        display_off: interval,
     }
 }
 
@@ -48,8 +59,9 @@ fn fixture_frames_report_presence_until_the_camera_disconnects() {
         &mut camera,
         &detector,
         &preview,
+        &AtomicBool::new(false),
         &stop,
-        Duration::ZERO,
+        same_interval(Duration::ZERO),
         &mut |signal| {
             signals.push(signal);
             true
@@ -93,8 +105,9 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
         &mut camera,
         &detector,
         &preview,
+        &AtomicBool::new(false),
         &stop,
-        Duration::from_secs(60),
+        same_interval(Duration::from_secs(60)),
         &mut |signal| {
             signals.push(signal);
             true
@@ -112,6 +125,38 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
 }
 
 #[test]
+fn a_dark_display_needs_a_person_in_two_frames() {
+    let person = fixture_frame(include_bytes!("../fixtures/person-silhouette.jpg"));
+    let empty = fixture_frame(include_bytes!("../fixtures/empty-room.jpg"));
+    let detector = PersonDetector::new().unwrap();
+    for (display_off, expected) in [
+        (true, vec![false, true]),
+        (false, vec![true, false, true, true]),
+    ] {
+        let mut camera = FixtureCamera(VecDeque::from(
+            [&person, &empty, &person, &person].map(|frame| Ok(frame.clone())),
+        ));
+        let (_stop_sender, stop) = mpsc::channel();
+        let mut people = Vec::new();
+        run_presence_loop(
+            &mut camera,
+            &detector,
+            &PresencePreview::default(),
+            &AtomicBool::new(display_off),
+            &stop,
+            same_interval(Duration::ZERO),
+            &mut |signal| {
+                if let PresenceSignal::FrameChecked { person, .. } = signal {
+                    people.push(person);
+                }
+                true
+            },
+        );
+        assert_eq!(people, expected, "display off: {display_off}");
+    }
+}
+
+#[test]
 fn closed_controller_ends_the_loop() {
     let mut camera = FixtureCamera(VecDeque::from([Ok(RgbImage::new(64, 48))]));
     let detector = PersonDetector::new().unwrap();
@@ -122,8 +167,9 @@ fn closed_controller_ends_the_loop() {
         &mut camera,
         &detector,
         &preview,
+        &AtomicBool::new(false),
         &stop,
-        Duration::ZERO,
+        same_interval(Duration::ZERO),
         &mut |_| {
             sent += 1;
             false

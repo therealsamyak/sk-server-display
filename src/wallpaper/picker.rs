@@ -112,6 +112,8 @@ pub struct StatusPicker {
     presence: Entity<StatusPresence>,
     presence_timeout: [Entity<PickerInput>; 2],
     presence_validation: Option<&'static str>,
+    active_hours: [Entity<PickerInput>; 4],
+    active_hours_validation: Option<&'static str>,
     /// Whether the status window is fullscreen. The dashboard sets it for each frame.
     pub(crate) status_fullscreen: bool,
     /// Hide the Dock icon or taskbar button.
@@ -186,6 +188,8 @@ impl StatusPicker {
             presence,
             presence_timeout: numeric_inputs(advanced::PRESENCE_TIMEOUT_FIELDS, cx),
             presence_validation: None,
+            active_hours: numeric_inputs(advanced::ACTIVE_HOURS_FIELDS, cx),
+            active_hours_validation: None,
             status_fullscreen: false,
             app_icon_hidden,
             release_candidates,

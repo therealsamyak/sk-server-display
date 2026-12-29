@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use gpui::{
-    Div, FontWeight, InteractiveElement, ObjectFit, ParentElement, RenderImage, Role, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage as _, Toggled, div, img, px, rgb,
+    Context, Div, FontWeight, InteractiveElement, ObjectFit, ParentElement, RenderImage, Role,
+    Stateful, StatefulInteractiveElement, Styled, StyledImage as _, Toggled, div, img, px, rgb,
 };
 
 use super::super::{
     PICKER_BG, PICKER_BORDER, PICKER_FOCUS, PICKER_MUTED, PICKER_SURFACE, PICKER_TEXT,
-    picker_column,
+    StatusPicker, StatusPickerEvent, picker_column,
 };
 
 /// Upstream license of the bundled YOLOX-Nano model, pinned to the copied commit.
@@ -146,7 +146,7 @@ pub(super) fn camera_check(status: Option<String>, preview: Option<Arc<RenderIma
 }
 
 /// Credit line for the bundled person detector, with a link to its license.
-pub(super) fn model_license_line() -> Div {
+pub(super) fn model_license_line(cx: &mut Context<StatusPicker>) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -166,6 +166,12 @@ pub(super) fn model_license_line() -> Div {
                 .tab_stop(true)
                 .focus_visible(|style| style.text_color(rgb(PICKER_TEXT)))
                 .child("View license")
-                .on_click(|_, _, cx| cx.open_url(YOLOX_LICENSE_URL)),
+                .on_click(cx.listener(|picker, _, _, cx| {
+                    // The fullscreen dashboard would cover the browser.
+                    if picker.status_fullscreen {
+                        cx.emit(StatusPickerEvent::ToggleFullscreen);
+                    }
+                    cx.open_url(YOLOX_LICENSE_URL);
+                })),
         )
 }

@@ -37,7 +37,7 @@ You can also follow the [setup steps](docs/setup.md) yourself.
 ## Use it
 
 - Tap the top-right corner, or move the pointer there, to show the toolbar.
-- Open **Settings** and select **Windowed** or **Fullscreen** to change the window.
+- Open **Settings** and select **Windowed** or **Fullscreen** to change the window. In fullscreen, the dashboard covers all other windows on its display.
 - Select a card to open it. Press **Esc** to close it.
 - Open **Settings** to change wallpapers or let a camera sleep the display when you leave.
 

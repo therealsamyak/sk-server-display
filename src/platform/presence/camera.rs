@@ -28,8 +28,18 @@ use discovery::init_presence_com_thread;
 use discovery::select_presence_camera;
 pub(crate) use discovery::{PresenceCameraChoice, list_presence_cameras};
 
-/// Time between camera frames that the detector reads.
-pub(super) const PRESENCE_FRAME_INTERVAL: Duration = Duration::from_secs(1);
+/// Wait times between two camera checks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PresenceCheckIntervals {
+    display_on: Duration,
+    /// Shorter, so the display wakes soon after a person returns.
+    display_off: Duration,
+}
+
+const PRESENCE_CHECK_INTERVALS: PresenceCheckIntervals = PresenceCheckIntervals {
+    display_on: Duration::from_secs(1),
+    display_off: Duration::from_millis(200),
+};
 /// Width of the camera preview on the Advanced page, in pixels.
 const PRESENCE_PREVIEW_WIDTH: u32 = 240;
 
@@ -161,21 +171,34 @@ fn presence_stopped(stop: &Receiver<()>) -> bool {
 
 /// Reads, checks, and drops one frame per interval until a stop or a failure.
 ///
+/// While `display_off` is set, checks run more often. A person must then also be
+/// in a second frame, so the extra checks do not cause more false wakes.
 /// `send` returns false when the controller no longer listens.
 pub(super) fn run_presence_loop(
     source: &mut impl PresenceFrameSource,
     detector: &PersonDetector,
     preview: &PresencePreview,
+    display_off: &AtomicBool,
     stop: &Receiver<()>,
-    interval: Duration,
+    intervals: PresenceCheckIntervals,
     send: &mut impl FnMut(PresenceSignal) -> bool,
 ) {
+    let mut check_frame = || {
+        let frame = source.read_presence_frame()?;
+        preview.offer_preview_frame(&frame);
+        detector
+            .person_score(&frame)
+            .map_err(PresenceFailure::DetectorError)
+    };
     loop {
-        let checked = source.read_presence_frame().and_then(|frame| {
-            preview.offer_preview_frame(&frame);
-            detector
-                .person_score(&frame)
-                .map_err(PresenceFailure::DetectorError)
+        let checked = check_frame().and_then(|score| {
+            if score >= PERSON_SCORE_THRESHOLD
+                && display_off.load(Ordering::Relaxed)
+                && !presence_stopped(stop)
+            {
+                return Ok(score.min(check_frame()?));
+            }
+            Ok(score)
         });
         let signal = match checked {
             Ok(score) => PresenceSignal::FrameChecked {
@@ -191,6 +214,11 @@ pub(super) fn run_presence_loop(
         if !send(signal) {
             return;
         }
+        let interval = if display_off.load(Ordering::Relaxed) {
+            intervals.display_off
+        } else {
+            intervals.display_on
+        };
         match stop.recv_timeout(interval) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
@@ -208,6 +236,7 @@ pub(super) fn run_presence_camera(
     signals: async_channel::Sender<PresenceSignal>,
     camera: Option<String>,
     preview: &PresencePreview,
+    display_off: &AtomicBool,
 ) {
     #[cfg(target_os = "windows")]
     init_presence_com_thread();
@@ -231,8 +260,9 @@ pub(super) fn run_presence_camera(
                     &mut capture::FixtureFrame(path.into()),
                     &detector,
                     preview,
+                    display_off,
                     &stop,
-                    PRESENCE_FRAME_INTERVAL,
+                    PRESENCE_CHECK_INTERVALS,
                     &mut send,
                 );
             }
@@ -246,8 +276,9 @@ pub(super) fn run_presence_camera(
             &mut camera,
             &detector,
             preview,
+            display_off,
             &stop,
-            PRESENCE_FRAME_INTERVAL,
+            PRESENCE_CHECK_INTERVALS,
             &mut send,
         );
         Ok(())

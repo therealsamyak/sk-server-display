@@ -4,6 +4,7 @@
 //! Frames stay in memory on this device. The bundled detector checks each
 //! frame once, and the worker drops it. Nothing is saved or uploaded.
 
+mod active_hours;
 mod camera;
 mod detector;
 mod display_hold;
@@ -15,7 +16,7 @@ mod tracker;
 
 use std::{
     num::NonZeroU32,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -24,6 +25,7 @@ use gpui::{Context, Entity, RenderImage, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use super::power::StatusPower;
+pub(crate) use active_hours::{ActiveHours, TimeOfDay};
 pub(crate) use camera::PresenceCameraChoice;
 use camera::{PresenceFailure, PresencePreview, list_presence_cameras};
 use display_sleep::DisplaySleep;
@@ -51,6 +53,9 @@ pub struct PresenceSettings {
     /// default, because anyone in view can then use the computer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stay_signed_in: bool,
+    /// Time of day when the display stays on without the camera.
+    #[serde(default, skip_serializing_if = "ActiveHours::is_default")]
+    pub active_hours: ActiveHours,
 }
 
 impl Default for PresenceSettings {
@@ -60,6 +65,7 @@ impl Default for PresenceSettings {
             absence_timeout_seconds: DEFAULT_PRESENCE_TIMEOUT_SECONDS,
             camera: None,
             stay_signed_in: false,
+            active_hours: ActiveHours::default(),
         }
     }
 }
@@ -70,14 +76,14 @@ impl PresenceSettings {
         Duration::from_secs(u64::from(self.absence_timeout_seconds.get()))
     }
 
-    /// Rejects a saved timeout outside 10 seconds to one day.
+    /// Rejects a saved timeout outside 10 seconds to one day, and equal active hours.
     pub fn validate_presence_settings(&self) -> anyhow::Result<()> {
         let seconds = self.absence_timeout_seconds.get();
         ensure!(
             (MIN_PRESENCE_TIMEOUT_SECONDS..=MAX_PRESENCE_TIMEOUT_SECONDS).contains(&seconds),
             "sleep time must be from 10 seconds to 24 hours"
         );
-        Ok(())
+        self.active_hours.validate_active_hours()
     }
 }
 
@@ -112,7 +118,15 @@ pub(crate) struct StatusPresence {
     last_check: Option<PresenceCheck>,
     /// Shared with the camera worker. Filled only while the Advanced page is open.
     preview: Arc<PresencePreview>,
+    /// Shared with the camera worker, which checks more often while it is set.
+    /// Updated with each worker message.
+    camera_display_off: Arc<AtomicBool>,
     preview_image: Option<Arc<RenderImage>>,
+    /// The Advanced page is open and shows the camera, also in active hours.
+    preview_open: bool,
+    /// Camera detection is on, and active hours keep the display on now.
+    always_on: bool,
+    active_hours_watch: Option<Task<()>>,
     /// The app quits after the display settles. No new sleep starts.
     exiting: bool,
     _power_watch: Subscription,
@@ -151,7 +165,11 @@ impl StatusPresence {
             camera_list: None,
             last_check: None,
             preview: Arc::default(),
+            camera_display_off: Arc::default(),
             preview_image: None,
+            preview_open: false,
+            always_on: false,
+            active_hours_watch: None,
             exiting: false,
             _power_watch: power_watch,
             _quit_watch: quit_watch,
@@ -215,21 +233,16 @@ impl StatusPresence {
         settings: PresenceSettings,
         cx: &mut Context<Self>,
     ) {
-        let was_enabled = self.settings.enabled;
         let camera_changed = self.settings.camera != settings.camera;
         self.settings = settings;
         if let Some(tracker) = &mut self.tracker {
             tracker.timeout = self.settings.absence_timeout();
         }
-        match (was_enabled, self.settings.enabled) {
-            (false, true) => self.start_presence_session(cx),
-            (true, false) => self.stop_presence_detection(PresencePhase::Off, cx),
-            (true, true) if camera_changed => {
-                self.stop_presence_detection(PresencePhase::Off, cx);
-                self.start_presence_session(cx);
-            }
-            _ => {}
+        if camera_changed && self.session.is_some() {
+            self.stop_presence_detection(PresencePhase::Off, cx);
         }
+        self.watch_active_hours(cx);
+        self.sync_presence_session(cx);
         cx.notify();
     }
 
@@ -253,6 +266,10 @@ impl StatusPresence {
             PresencePhase::Watching => Some(match (self.last_check, self.tracker) {
                 (None, _) => "Camera on. Checking the first frame.".into(),
                 (Some(check), _) if check.person => format!("Person in view ({}%).", check.score),
+                (Some(check), _) if self.always_on => format!(
+                    "No one in view ({}%). On until {}.",
+                    check.score, self.settings.active_hours.end
+                ),
                 (Some(check), Some(tracker)) if tracker.asleep => {
                     format!("No one in view ({}%). The display sleeps.", check.score)
                 }
