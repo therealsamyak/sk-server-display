@@ -5,8 +5,10 @@
 //! that Chrome, streams its frames, and sends it input. Chrome listens on a
 //! private pipe and not on a port, so no other program can use the session.
 
+mod desktop_app;
+
 use std::{
-    io::{BufRead as _, BufReader, ErrorKind, Write as _},
+    io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, Stdio},
     sync::{
@@ -14,23 +16,25 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
 };
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gpui::{CursorStyle, RenderImage};
 use image::{Frame, ImageFormat};
 use serde_json::{Value, json};
 
+use desktop_app::{find_t3_command, open_t3_server};
+
 /// Page function that reports to [`T3Screen`]. See `t3_code_page.js`.
 const PAGE_BINDING: &str = "tellStatusDisplay";
 const PAGE_SCRIPT: &str = include_str!("t3_code_page.js");
-const SERVER_TIMEOUT: Duration = Duration::from_secs(3);
 /// High enough to keep small text sharp.
 const FRAME_JPEG_QUALITY: u32 = 92;
 
 pub(crate) enum T3ScreenEvent {
+    /// T3 Code did not run, so its desktop app starts now.
+    AppStarting,
     /// The interface loaded, for the first time or again. It sends frames after
     /// [`T3Screen::resize`].
     Opened,
@@ -162,10 +166,12 @@ fn run_t3_screen(
         .map(PathBuf::from)
         .or_else(|| Some(dirs::home_dir()?.join(".t3")))
         .context("no home folder")?;
-    let origin = running_t3_server(&t3_home)?;
     let chrome = find_headless_chrome(&t3_home).context(
         "T3 Code has not installed its browser yet. Open a browser tab in T3 Code once, then try again.",
     )?;
+    let origin = open_t3_server(&t3_home, || {
+        events.try_send(T3ScreenEvent::AppStarting).ok();
+    })?;
     let profile = private_chrome_profile()?;
     // Chrome reads commands from file descriptor 3 and writes replies to 4.
     let mut child = Command::new("sh")
@@ -219,24 +225,6 @@ fn run_t3_screen(
     result
 }
 
-/// Origin of the running T3 Code server, from the state file that it keeps.
-fn running_t3_server(t3_home: &Path) -> Result<String> {
-    const NOT_RUNNING: &str = "T3 Code is not running. Start it, then try again.";
-    let state = std::fs::read(t3_home.join("userdata/server-runtime.json"))
-        .map_err(|_| anyhow!(NOT_RUNNING))?;
-    let origin = serde_json::from_slice::<Value>(&state)?["origin"]
-        .as_str()
-        .context("T3 Code did not report its address")?
-        .to_owned();
-    ureq::get(format!("{origin}/api/auth/session"))
-        .config()
-        .timeout_global(Some(SERVER_TIMEOUT))
-        .build()
-        .call()
-        .map_err(|_| anyhow!(NOT_RUNNING))?;
-    Ok(origin)
-}
-
 /// The newest headless Chrome that T3 Code installed.
 fn find_headless_chrome(t3_home: &Path) -> Option<PathBuf> {
     let list = |folder: &Path| {
@@ -275,33 +263,21 @@ fn private_chrome_profile() -> Result<PathBuf> {
 
 /// One-time link that signs this display in, from the installed `t3` command.
 fn t3_pairing_url(origin: &str) -> Result<String> {
-    let home = dirs::home_dir().unwrap_or_default();
-    // A desktop launcher may start the display with a short PATH.
-    for t3 in [
-        PathBuf::from("t3"),
-        home.join(".local/bin/t3"),
-        home.join(".t3/bin/t3"),
-    ] {
-        let output = match Command::new(t3)
-            .args(["auth", "pairing", "create", "--json", "--ttl", "5m"])
-            .args(["--label", "Server Status Display", "--base-url", origin])
-            .stdin(Stdio::null())
-            .output()
-        {
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            output => output.context("could not run the `t3` command")?,
-        };
-        // The output holds a credential, so errors never include it.
-        ensure!(
-            output.status.success(),
-            "T3 Code did not let this display sign in"
-        );
-        return serde_json::from_slice::<Value>(&output.stdout)
-            .ok()
-            .and_then(|pairing| Some(pairing["pairUrl"].as_str()?.to_owned()))
-            .context("T3 Code did not return a sign-in link");
-    }
-    bail!("The `t3` command is not installed")
+    let output = Command::new(find_t3_command()?)
+        .args(["auth", "pairing", "create", "--json", "--ttl", "5m"])
+        .args(["--label", "Server Status Display", "--base-url", origin])
+        .stdin(Stdio::null())
+        .output()
+        .context("could not run the `t3` command")?;
+    // The output holds a credential, so errors never include it.
+    ensure!(
+        output.status.success(),
+        "T3 Code did not let this display sign in"
+    );
+    serde_json::from_slice::<Value>(&output.stdout)
+        .ok()
+        .and_then(|pairing| Some(pairing["pairUrl"].as_str()?.to_owned()))
+        .context("T3 Code did not return a sign-in link")
 }
 
 struct ChromePipe {
@@ -496,21 +472,6 @@ mod tests {
             find_headless_chrome(home.path()),
             Some(versions.join("158.0.10.3/chrome-headless-shell"))
         );
-    }
-
-    #[test]
-    fn missing_or_stopped_server_asks_to_start_t3_code() {
-        let home = tempfile::tempdir().unwrap();
-        let error = running_t3_server(home.path()).unwrap_err();
-        assert!(error.to_string().contains("not running"));
-        std::fs::create_dir(home.path().join("userdata")).unwrap();
-        std::fs::write(
-            home.path().join("userdata/server-runtime.json"),
-            r#"{"origin":"http://127.0.0.1:1"}"#,
-        )
-        .unwrap();
-        let error = running_t3_server(home.path()).unwrap_err();
-        assert!(error.to_string().contains("not running"));
     }
 
     #[test]

@@ -1,0 +1,266 @@
+//! Finds the server of the T3 Code desktop app, and opens the app if it does
+//! not run. The app owns the server, so it stays open after the dashboard quits.
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::Value;
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+/// T3 Code can need more than a minute to open a large database.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
+const START_POLL_INTERVAL: Duration = Duration::from_millis(200);
+#[cfg(target_os = "macos")]
+const MACOS_APP_ID: &str = "com.t3tools.t3code";
+
+/// Settings of a T3 Code terminal that the app must not get from the dashboard.
+const REMOVED_ENVIRONMENT: [&str; 8] = [
+    "ELECTRON_RUN_AS_NODE",
+    "T3CODE_BOOTSTRAP_FD",
+    "T3CODE_HOST",
+    "T3CODE_LAN",
+    "T3CODE_PORT",
+    "T3_BOOT_SERVICE_UNIT",
+    "T3_SERVICE_LAUNCHER_CONTEXT",
+    "VITE_DEV_SERVER_URL",
+];
+
+/// Origin of the T3 Code server. Opens the desktop app if there is none, and
+/// calls `on_start` first.
+pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<String> {
+    // A window that opens while the app starts waits for that start.
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(origin) = running_t3_server(t3_home) {
+        return Ok(origin);
+    }
+    on_start();
+    let mut app = open_t3_desktop_app()?;
+    let origin = wait_for_t3_server(&mut app, t3_home, START_TIMEOUT);
+    // The app outlives this start. Collect its exit status when it closes.
+    std::thread::spawn(move || app.wait());
+    origin
+}
+
+/// Origin from the state file that the server keeps, if the server replies.
+fn running_t3_server(t3_home: &Path) -> Option<String> {
+    let state = std::fs::read(t3_home.join("userdata/server-runtime.json")).ok()?;
+    let state = serde_json::from_slice::<Value>(&state).ok()?;
+    let origin = state["origin"].as_str()?;
+    ureq::get(format!("{origin}/api/auth/session"))
+        .config()
+        .timeout_global(Some(REPLY_TIMEOUT))
+        .build()
+        .call()
+        .ok()?;
+    Some(origin.to_owned())
+}
+
+fn wait_for_t3_server(app: &mut Child, t3_home: &Path, timeout: Duration) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(origin) = running_t3_server(t3_home) {
+            return Ok(origin);
+        }
+        // A launcher can exit successfully before its app is ready.
+        if app.try_wait()?.is_some_and(|status| !status.success()) {
+            bail!("T3 Code could not start. Open it yourself, then try again.");
+        }
+        if Instant::now() > deadline {
+            bail!("T3 Code took too long to start. Open it yourself, then try again.");
+        }
+        std::thread::sleep(START_POLL_INTERVAL);
+    }
+}
+
+fn open_t3_desktop_app() -> Result<Child> {
+    let mut command = t3_desktop_app_command()?;
+    for name in REMOVED_ENVIRONMENT {
+        command.env_remove(name);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // Ctrl+C in the terminal of the dashboard must not close the app.
+        command.process_group(0);
+    }
+    command
+        .current_dir(dirs::home_dir().context("no home folder")?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not open T3 Code")
+}
+
+/// Opens the app hidden and behind other windows.
+#[cfg(target_os = "macos")]
+fn t3_desktop_app_command() -> Result<Command> {
+    let mut command = Command::new("/usr/bin/open");
+    command.args(["-g", "-j", "-b", MACOS_APP_ID]);
+    Ok(command)
+}
+
+/// Runs the menu entry of the app.
+#[cfg(not(target_os = "macos"))]
+fn t3_desktop_app_command() -> Result<Command> {
+    let folders =
+        std::env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let folders: Vec<_> = dirs::data_dir()
+        .into_iter()
+        .chain(std::env::split_paths(&folders))
+        .map(|folder| folder.join("applications"))
+        .collect();
+    let exec = find_t3_menu_entry(&folders)
+        .context("The T3 Code desktop app is not installed. Get it from https://t3.codes.")?;
+    let mut command = Command::new("sh");
+    command.args(["-c", &format!("exec {exec}")]);
+    Ok(command)
+}
+
+/// Command of the T3 Code entry in the first of `folders` that has one.
+/// T3 Code also adds a hidden entry for its links, whose program can be gone.
+#[cfg(not(target_os = "macos"))]
+fn find_t3_menu_entry(folders: &[PathBuf]) -> Option<String> {
+    let mut entries: Vec<_> = folders
+        .iter()
+        .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "desktop")
+        })
+        .filter_map(|path| t3_menu_entry_command(&std::fs::read_to_string(path).ok()?))
+        .collect();
+    // The sort keeps the folder order of entries that are equally visible.
+    entries.sort_by_key(|(hidden, _)| *hidden);
+    entries.into_iter().next().map(|(_, exec)| exec)
+}
+
+/// Whether a T3 Code desktop entry is hidden, and its command for `sh`.
+#[cfg(not(target_os = "macos"))]
+fn t3_menu_entry_command(entry: &str) -> Option<(bool, String)> {
+    let main = entry.split("\n[").next()?;
+    let value = |key: &str| {
+        main.lines()
+            .find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))
+            .map(str::trim)
+    };
+    let opens_t3 = value("StartupWMClass") == Some("com.t3tools.T3Code")
+        || value("MimeType")?
+            .split(';')
+            .any(|kind| kind == "x-scheme-handler/t3code");
+    if !opens_t3 || value("Hidden") == Some("true") {
+        return None;
+    }
+    // Field codes stand for links and files to open, and there are none.
+    let exec = value("Exec")?
+        .split(' ')
+        .filter(|word| !(word.len() == 2 && word.starts_with('%') && *word != "%%"))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("%%", "%")
+        .replace(r"\\", r"\");
+    let program = match exec.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => exec.split(' ').next()?,
+    };
+    let installed = if program.contains('/') {
+        Path::new(program).is_file()
+    } else {
+        find_program(program, &[]).is_some()
+    };
+    installed.then(|| (value("NoDisplay") == Some("true"), exec))
+}
+
+/// The installed `t3` command. A desktop launcher may start the dashboard with
+/// a short PATH, so this also looks in the folders that T3 Code installs to.
+pub(super) fn find_t3_command() -> Result<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    find_program("t3", &[home.join(".local/bin"), home.join(".t3/bin")]).ok_or_else(|| {
+        anyhow!("The `t3` command is not installed. Install it in the settings of T3 Code.")
+    })
+}
+
+/// Finds a program in PATH, and then in `folders`.
+fn find_program(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .chain(folders.iter().cloned())
+        // A relative folder would run a program from the current folder.
+        .filter(|folder| folder.is_absolute())
+        .map(|folder| folder.join(name))
+        .find(|program| program.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopped_server_is_not_running() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(running_t3_server(home.path()), None);
+        std::fs::create_dir(home.path().join("userdata")).unwrap();
+        // The file stays after a crash.
+        std::fs::write(
+            home.path().join("userdata/server-runtime.json"),
+            r#"{"origin":"http://127.0.0.1:1"}"#,
+        )
+        .unwrap();
+        assert_eq!(running_t3_server(home.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_that_fails_ends_the_wait() {
+        let home = tempfile::tempdir().unwrap();
+        let wait = |program: &str| {
+            let mut app = Command::new(program).spawn().unwrap();
+            wait_for_t3_server(&mut app, home.path(), Duration::from_millis(600))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(wait("false").contains("could not start"));
+        // Another copy of the app exits, and the first one may still start.
+        assert!(wait("true").contains("too long"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn menu_entry_wins_over_the_link_handler() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("t3 app");
+        let program = program.to_str().unwrap();
+        let write = |name: &str, text: String| {
+            std::fs::write(folder.path().join(name), text).unwrap();
+        };
+        let find = || find_t3_menu_entry(&[folder.path().to_owned()]);
+        let links = "MimeType=x-scheme-handler/t3code;";
+        write(
+            "handler.desktop",
+            format!("[Desktop Entry]\nExec=\"{program}\" --links %U\nNoDisplay=true\n{links}\n"),
+        );
+        // The handler of an app that moved has no program.
+        assert_eq!(find(), None);
+        std::fs::write(program, "").unwrap();
+        assert_eq!(find(), Some(format!("\"{program}\" --links")));
+        write(
+            "menu.desktop",
+            format!(
+                "[Desktop Entry]\nExec=\"{program}\" %U\n{links}\n[Desktop Action a]\nExec=x\n"
+            ),
+        );
+        write(
+            "other.desktop",
+            format!("[Desktop Entry]\nExec=\"{program}\" --other\nMimeType=text/html;\n"),
+        );
+        assert_eq!(find(), Some(format!("\"{program}\"")));
+    }
+}

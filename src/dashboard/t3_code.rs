@@ -42,6 +42,7 @@ pub(super) fn bind_t3_code_keys(cx: &mut App) {
 
 enum T3CodeState {
     Opening,
+    StartingApp,
     Open,
     Stopped(String),
 }
@@ -131,6 +132,7 @@ impl T3CodeWindowView {
 
     fn handle_screen_event(&mut self, event: T3ScreenEvent, cx: &mut Context<Self>) {
         match event {
+            T3ScreenEvent::AppStarting => self.state = T3CodeState::StartingApp,
             T3ScreenEvent::Opened => {
                 self.state = T3CodeState::Open;
                 self.sent_size = None;
@@ -365,6 +367,7 @@ impl T3CodeWindowView {
         let theme = self.theme;
         let (message, stopped) = match &self.state {
             T3CodeState::Stopped(reason) => (reason.clone(), true),
+            T3CodeState::StartingApp => ("Starting T3 Code…".to_owned(), false),
             _ => ("Opening T3 Code…".to_owned(), false),
         };
         status_column()
