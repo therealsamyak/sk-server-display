@@ -46,6 +46,7 @@ selection = "plain"
         enabled: true,
         absence_timeout_seconds: NonZeroU32::new(95).unwrap(),
         camera: Some("/dev/v4l/by-id/usb-camera-video-index0".into()),
+        stay_signed_in: true,
     };
     state.hide_app_icon = true;
     state.release_candidates = true;

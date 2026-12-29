@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.3.0-rc3"
+version = "0.3.0-rc4"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -73,6 +73,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-registry = "0.6.1"
 raw-window-handle = "0.6.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

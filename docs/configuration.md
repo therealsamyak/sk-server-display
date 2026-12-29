@@ -85,6 +85,7 @@ With camera detection on, the screen turns off when the camera sees no person fo
 - Windows and macOS need camera permission in the system settings.
 - While a person is in view, the computer does not lock itself for inactivity.
 - On Windows laptops, the computer must be plugged in. The screen also turns on and off while the computer is locked.
+- The app cannot unlock a computer. By default, Windows laptops can lock some time after the screen turns off. To return to the dashboard without signing in, turn on **Settings** > **Advanced** > **Stay signed in**. Anyone the camera sees can then use the computer. To lock it, press **Windows** + **L**. Closing the lid does not lock it while the camera has the screen off.
 
 ## Command line
 

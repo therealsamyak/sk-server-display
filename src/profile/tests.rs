@@ -49,6 +49,7 @@ fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
     original.playback = StatusPlaybackMode::Fixed(selection);
     original.keep_awake = true;
     original.presence.enabled = true;
+    original.presence.stay_signed_in = true;
     original.presence.absence_timeout_seconds = NonZeroU32::new(90).unwrap();
     original.presence.camera = Some("/dev/v4l/by-id/usb-camera-video-index0".into());
     original
@@ -79,8 +80,10 @@ fn portable_profile_keeps_wallpapers_and_favorites_after_export_and_import() {
     // Camera access needs consent on the new device. The timeout is kept.
     assert!(!state.presence.enabled);
     assert_eq!(state.presence.camera, None);
+    assert!(!state.presence.stay_signed_in);
     assert_eq!(state.presence.absence_timeout_seconds.get(), 90);
     state.presence.enabled = true;
+    state.presence.stay_signed_in = true;
     state.presence.camera = original.presence.camera.clone();
     assert_eq!(state, original);
 }

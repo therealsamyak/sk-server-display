@@ -119,6 +119,13 @@ impl StatusPicker {
         self.reset_presence_timeout(window, cx);
     }
 
+    /// Turns the lock after display off on or off.
+    fn toggle_stay_signed_in(&mut self, cx: &mut Context<Self>) {
+        let mut settings = self.presence.read(cx).presence_settings().clone();
+        settings.stay_signed_in = !settings.stay_signed_in;
+        self.save_presence(settings, cx);
+    }
+
     fn save_presence_timeout(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(absence_timeout_seconds) = self.read_presence_timeout(cx) else {
             self.presence_validation = Some(PRESENCE_TIMEOUT_HINT);

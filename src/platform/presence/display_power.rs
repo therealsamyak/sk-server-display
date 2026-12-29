@@ -40,7 +40,11 @@ impl StatusPresence {
         };
         self.wake_retry = None;
         let window = display_power_window(cx);
-        let change = cx.background_spawn(set_status_display_power(on, window));
+        let change = cx.background_spawn(set_status_display_power(
+            on,
+            self.settings.stay_signed_in,
+            window,
+        ));
         cx.spawn(async move |presence, cx| {
             let result = change.await;
             if let Err(error) = presence.update(cx, |presence, cx| {
@@ -158,7 +162,7 @@ impl StatusPresence {
         #[cfg(not(target_os = "macos"))]
         let wake = needed.then(|| {
             let window = display_power_window(cx);
-            cx.background_spawn(set_status_display_power(true, window))
+            cx.background_spawn(set_status_display_power(true, false, window))
         });
         async move {
             if let Some(wake) = wake

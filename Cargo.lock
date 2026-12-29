@@ -5085,7 +5085,7 @@ dependencies = [
 
 [[package]]
 name = "server-status-display"
-version = "0.3.0-rc3"
+version = "0.3.0-rc4"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5132,6 +5132,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2",
+ "windows-registry",
 ]
 
 [[package]]

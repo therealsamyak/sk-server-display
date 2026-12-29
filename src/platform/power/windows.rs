@@ -34,6 +34,10 @@ use super::{
 use crate::platform::display_windows::active_display_target_count;
 
 mod idle_display;
+mod sign_in_delay;
+
+pub(crate) use sign_in_delay::sign_in_delay_suspended;
+use sign_in_delay::{restore_sign_in_delay, suspend_sign_in_delay};
 
 /// Owns the Windows idle requests and renews them after a manual suspend.
 pub(super) struct DisplayPowerMonitor {
@@ -182,11 +186,41 @@ impl Drop for IdlePowerRequests {
 ///
 /// Windows has no per-monitor power command here, so the caller uses it only
 /// when the dashboard has the only display.
-#[expect(unsafe_code, reason = "GPUI has no Windows monitor power command")]
-pub(crate) async fn set_display_power(on: bool, window: DisplayPowerWindow) -> Result<()> {
+///
+/// With `stay_signed_in`, Windows does not lock until the display is on again.
+pub(crate) async fn set_display_power(
+    on: bool,
+    stay_signed_in: bool,
+    window: DisplayPowerWindow,
+) -> Result<()> {
     if on {
-        return wake_display();
+        let woke = wake_display();
+        // Also after a failed wake, so a dark computer can lock.
+        restore_sign_in_delay()?;
+        return woke;
     }
+    if stay_signed_in && stay_signed_in_supported() {
+        suspend_sign_in_delay().map_err(DisplaySleepRefused)?;
+    } else {
+        restore_sign_in_delay().map_err(DisplaySleepRefused)?;
+    }
+    let slept = turn_display_off(window);
+    // Report why the sleep failed, not a failed restore after it.
+    if slept.is_err()
+        && let Err(error) = restore_sign_in_delay()
+    {
+        log::warn!("{error:#}");
+    }
+    slept
+}
+
+/// Whether Windows locks a set time after the display turns off.
+pub(crate) fn stay_signed_in_supported() -> bool {
+    modern_standby_present()
+}
+
+#[expect(unsafe_code, reason = "GPUI has no Windows monitor power command")]
+fn turn_display_off(window: DisplayPowerWindow) -> Result<()> {
     const MONITOR_OFF: isize = 2;
     // GPUI counts HMONITOR handles, and one handle can cover several cloned
     // monitors. The command turns off all of them, so count the targets.

@@ -92,6 +92,7 @@ fn copy_profile(
     // this device. A copied profile starts with sleep off and no chosen camera.
     state.presence.enabled = false;
     state.presence.camera = None;
+    state.presence.stay_signed_in = false;
     copy_imports(&mut state, staging_path, portable_root)?;
     copy_presets(&mut config, staging_path, portable_root)?;
 

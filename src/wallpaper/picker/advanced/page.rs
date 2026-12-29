@@ -15,7 +15,9 @@ use super::{
     PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker, StatusPickerEvent,
     presence_camera_labels, presence_camera_selected,
 };
-use crate::platform::{AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice};
+use crate::platform::{
+    AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported,
+};
 
 /// Fits both timeout inputs and Save side by side before the columns stack.
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
@@ -99,6 +101,9 @@ impl StatusPicker {
                             .child(controls)
                             .child(camera_check(status, preview)),
                     )
+                    .when(stay_signed_in_supported(), |section| {
+                        section.child(Self::stay_signed_in_switch(settings.stay_signed_in, cx))
+                    })
                     .children(notice.map(|notice| {
                         div()
                             .id("sleep-notice")
@@ -107,6 +112,20 @@ impl StatusPicker {
                     }))
                     .child(model_license_line())
             })
+    }
+
+    fn stay_signed_in_switch(enabled: bool, cx: &mut Context<Self>) -> Div {
+        let label = "Stay signed in";
+        picker_column()
+            .gap_2()
+            .child(settings_switch_row(
+                label,
+                settings_switch("stay-signed-in-switch", label, enabled)
+                    .on_click(cx.listener(|picker, _, _, cx| picker.toggle_stay_signed_in(cx))),
+            ))
+            .child(settings_help(
+                "Windows does not lock while the camera has the screen off. Anyone the camera sees can then use this computer.",
+            ))
     }
 
     /// Release candidate switch.
