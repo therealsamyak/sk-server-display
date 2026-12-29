@@ -15,7 +15,7 @@ pub(crate) use config::{
     ClockFormat, StatusConfig, StatusConfigFile, StatusFeedSpec, TemperatureUnit,
     build_status_feeds, default_status_config_path, load_status_config, status_state_path,
 };
-pub(crate) use feed::{HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
+pub(crate) use feed::{FeedId, HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
 pub(crate) use freshness::FeedFreshness;
 #[cfg(test)]
 pub(crate) use model::ServiceHeartbeat;

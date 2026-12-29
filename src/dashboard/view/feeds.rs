@@ -1,92 +1,107 @@
-use super::{BtopSession, CardStacks, FeedDetailsSession, StatusView, ToggleAgentUsage};
+use super::{BtopSession, FeedDetailsSession, StatusView, ToggleAgentUsage};
 use crate::dashboard::{
     btop::{BtopWindowClosed, BtopWindowView},
     panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
 };
 use crate::{
-    metrics::{StatusCollector, StatusFeedUpdated},
+    metrics::{FeedId, StatusBoard, StatusCollector, StatusFeedUpdated},
     platform::LocalBatteryStatus,
     wallpaper::StatusStyle,
 };
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Window};
 
 impl StatusView {
-    pub(super) fn rebuild_feed_panels(&mut self, cx: &mut Context<Self>) {
-        let feeds = self.board.read(cx).status_feeds();
-        self.carded = CardedTailnetDevices::from_status_feeds(feeds);
-        self.card_stacks = CardStacks::default();
-        let usage = feeds
-            .iter()
-            .position(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)));
-        self.usage_updates = usage.map(|usage| {
-            cx.subscribe(&self.board, move |_, _, event: &StatusFeedUpdated, cx| {
-                if event.index == usage {
-                    cx.notify();
-                }
-            })
+    /// Match the panels to the feeds of the board. A feed that stays keeps its
+    /// panel, expanded card, and btop window.
+    pub(super) fn update_feed_panels(&mut self, cx: &mut Context<Self>) {
+        let board = self.board.read(cx);
+        self.carded = CardedTailnetDevices::from_status_feeds(board.status_feeds());
+        self.details
+            .retain_feed_cards(|feed| board.status_feed(feed).is_some());
+        self.btop.take_if(|btop| {
+            !board
+                .status_feed(btop.view.read(cx).btop_feed())
+                .is_some_and(|feed| feed.spec.collector.shows_host_btop())
         });
-        let feeds = self.board.read(cx).status_feeds();
-        self.panels = (0..feeds.len())
-            .map(|index| self.create_feed_panel(index, self.wallpaper.style, cx))
-            .collect();
+        let panels = std::mem::take(&mut self.panels);
+        self.panels = self.panels_for_feeds(panels, self.wallpaper.style, cx);
+        if let Some(mut incoming) = self.incoming_panels.take() {
+            let style = self.carousel.read(cx).wallpaper_style(incoming.id);
+            incoming.panels = self.panels_for_feeds(incoming.panels, style, cx);
+            self.incoming_panels = Some(incoming);
+        }
     }
 
-    pub(super) fn create_feed_panel(
+    /// One panel for each feed, in feed order. Panels in `current` stay with their feed.
+    pub(super) fn panels_for_feeds(
         &self,
-        index: usize,
+        mut current: Vec<Entity<FeedPanelView>>,
         style: StatusStyle,
         cx: &mut Context<Self>,
-    ) -> Entity<FeedPanelView> {
-        let battery = self.feed_battery(index, cx);
-        cx.new(|cx| {
-            FeedPanelView::new(
-                self.board.clone(),
-                index,
-                style,
-                self.carded.clone(),
-                battery,
-                cx,
-            )
-        })
+    ) -> Vec<Entity<FeedPanelView>> {
+        let feeds = self.board.read(cx).status_feeds();
+        let ids: Vec<_> = feeds.iter().map(|feed| feed.id).collect();
+        ids.into_iter()
+            .map(|id| {
+                let shown = current.iter().position(|panel| panel.read(cx).feed == id);
+                match shown {
+                    Some(index) => current.swap_remove(index),
+                    None => {
+                        let battery = self.feed_battery(id, cx);
+                        let board = self.board.clone();
+                        cx.new(|cx| FeedPanelView::new(board, id, style, battery, cx))
+                    }
+                }
+            })
+            .collect()
     }
 
-    fn feed_battery(&self, index: usize, cx: &App) -> Option<Entity<LocalBatteryStatus>> {
-        matches!(
-            self.board.read(cx).status_feeds()[index].spec.collector,
-            StatusCollector::Local(_)
-        )
-        .then(|| self.battery.clone())
+    /// Show or hide the usage card when its feed changes.
+    pub(super) fn usage_feed_updated(
+        &mut self,
+        board: Entity<StatusBoard>,
+        event: &StatusFeedUpdated,
+        cx: &mut Context<Self>,
+    ) {
+        let feed = board.read(cx).status_feed(event.feed);
+        if feed.is_some_and(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_))) {
+            cx.notify();
+        }
+    }
+
+    fn feed_battery(&self, id: FeedId, cx: &App) -> Option<Entity<LocalBatteryStatus>> {
+        let feed = self.board.read(cx).status_feed(id)?;
+        matches!(feed.spec.collector, StatusCollector::Local(_)).then(|| self.battery.clone())
     }
 
     pub(super) fn open_feed_details(
         &mut self,
-        index: usize,
+        feed: FeedId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(group) = self
             .board
             .read(cx)
-            .status_feeds()
-            .get(index)
+            .status_feed(feed)
             .and_then(|feed| feed.spec.collector.feed_expansion_group())
         else {
             return;
         };
         let board = self.board.clone();
-        let battery = self.feed_battery(index, cx);
+        let battery = self.feed_battery(feed, cx);
         let panel = cx.new(|cx| {
-            FeedPanelView::new_expanded_panel(board, index, self.wallpaper.style, battery, cx)
+            FeedPanelView::new_expanded_panel(board, feed, self.wallpaper.style, battery, cx)
         });
         let close = cx.subscribe(&panel, move |view, _, _: &FeedDetailsClosed, cx| {
             if !view.swipe_consumed && !view.swipe_in_motion() {
-                view.details.collapse_feed_card(index);
+                view.details.collapse_feed_card(feed);
                 cx.notify();
             }
         });
-        let btop = Self::subscribe_status_btop(index, &panel, window, cx);
+        let btop = Self::subscribe_status_btop(feed, &panel, window, cx);
         self.details.expand_feed_card(
-            index,
+            feed,
             group,
             FeedDetailsSession {
                 panel,
@@ -95,7 +110,7 @@ impl StatusView {
                 _btop: btop,
             },
         );
-        self.card_stacks.reveal.set(Some(index));
+        self.card_stacks.reveal.set(Some(feed));
         cx.notify();
     }
 
@@ -109,23 +124,24 @@ impl StatusView {
             return;
         }
         let feeds = self.board.read(cx).status_feeds();
-        let Some(index) = feeds
+        let Some(feed) = feeds
             .iter()
-            .position(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)))
+            .find(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)))
+            .map(|feed| feed.id)
         else {
             return;
         };
-        if self.details.expanded_session(index).is_some() && self.btop.is_none() {
-            self.details.collapse_feed_card(index);
+        if self.details.expanded_session(feed).is_some() && self.btop.is_none() {
+            self.details.collapse_feed_card(feed);
             cx.notify();
         } else {
             self.btop = None;
-            self.open_feed_details(index, window, cx);
+            self.open_feed_details(feed, window, cx);
         }
     }
 
     pub(super) fn subscribe_status_btop(
-        index: usize,
+        feed: FeedId,
         panel: &Entity<FeedPanelView>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -135,24 +151,24 @@ impl StatusView {
             window,
             move |view, _, _: &FeedBtopRequested, window, cx| {
                 if !view.swipe_consumed && !view.swipe_in_motion() {
-                    view.open_btop_window(index, window, cx);
+                    view.open_btop_window(feed, window, cx);
                 }
             },
         )
     }
 
     /// Opens the btop window of a host, or brings an open one to that host.
-    fn open_btop_window(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_btop_window(&mut self, feed: FeedId, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .btop
             .as_ref()
-            .is_some_and(|btop| btop.view.read(cx).btop_feed_index() == index)
+            .is_some_and(|btop| btop.view.read(cx).btop_feed() == feed)
         {
             return;
         }
         let board = self.board.clone();
         let style = self.wallpaper.style;
-        let view = cx.new(|cx| BtopWindowView::new(board, index, style, window, cx));
+        let view = cx.new(|cx| BtopWindowView::new(board, feed, style, window, cx));
         let close = cx.subscribe(&view, |view, _, _: &BtopWindowClosed, cx| {
             view.btop = None;
             cx.notify();

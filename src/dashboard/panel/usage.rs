@@ -175,7 +175,7 @@ pub(super) fn usage_panel(
                     let _ = panel.update(cx, |panel, cx| {
                         panel.usage_day = None;
                         panel.board.update(cx, |board, cx| {
-                            board.choose_usage_range(panel.index, choice, cx)
+                            board.choose_usage_range(panel.feed, choice, cx)
                         });
                     });
                 })

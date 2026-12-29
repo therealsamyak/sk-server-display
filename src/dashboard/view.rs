@@ -139,8 +139,6 @@ pub struct StatusView {
     update_dialog: Option<StatusUpdateDialog>,
     update_focus: UpdateDialogFocus,
     redraw: StatusRedrawTimer,
-    /// Shows or hides the usage card when its feed changes.
-    usage_updates: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     window_subscriptions: [Subscription; 2],
 }
@@ -174,6 +172,7 @@ impl StatusView {
         let subscriptions = vec![
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
+            cx.subscribe(&board, Self::usage_feed_updated),
         ];
         let mut view = Self {
             board,
@@ -208,11 +207,10 @@ impl StatusView {
             update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             update_focus: UpdateDialogFocus::new(cx),
             redraw: StatusRedrawTimer::default(),
-            usage_updates: None,
             _subscriptions: subscriptions,
             window_subscriptions: Self::observe_status_window(window, cx),
         };
-        view.rebuild_feed_panels(cx);
+        view.update_feed_panels(cx);
         view
     }
 
@@ -273,8 +271,8 @@ impl StatusView {
         self.toolbar_hovered = false;
         self.toolbar_bounds = None;
         self.refresh_controls_hovered = false;
-        for (index, details) in self.details.indexed_sessions_mut() {
-            details._btop = Self::subscribe_status_btop(index, &details.panel, window, cx);
+        for (feed, details) in self.details.feed_sessions_mut() {
+            details._btop = Self::subscribe_status_btop(feed, &details.panel, window, cx);
         }
         self.reattach_picker_events(window, cx);
         focus
@@ -323,21 +321,14 @@ impl StatusView {
         }
     }
 
-    /// Apply a validated profile to the running dashboard.
+    /// Apply a validated profile after the board took its feeds.
     pub fn apply_status_profile(
         &mut self,
-        board: Option<Entity<StatusBoard>>,
         presets_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(board) = board {
-            self.board = board;
-            self.details.collapse_all_feed_cards();
-            self.btop = None;
-            self.incoming_panels = None;
-            self.rebuild_feed_panels(cx);
-        }
+        self.update_feed_panels(cx);
         if presets_changed {
             self.swipe = None;
             self.incoming_panels = None;

@@ -23,6 +23,7 @@ The UI checks run in a virtual KWin display. They need Python 3.12, Qt 6, KWayla
 ```sh
 cargo build --locked
 python3 tests/qa/dashboard.py --app target/debug/server-status-display
+python3 tests/qa/config_edits.py --app target/debug/server-status-display --out /tmp/config-edits
 python3 tests/qa/camera_sleep.py --app target/debug/server-status-display
 python3 tests/qa/screen_sizes.py --app target/debug/server-status-display --out /tmp/screen-sizes
 ```

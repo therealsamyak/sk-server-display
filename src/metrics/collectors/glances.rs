@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 
 use crate::{
-    metrics::collector::is_virtual_network_interface,
+    metrics::collector::{has_same_http_settings, is_virtual_network_interface},
     metrics::collectors::tailscale::TailnetHostCollector,
     metrics::model::{FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess},
 };
@@ -152,6 +152,16 @@ impl Api<'_> {
 }
 
 impl GlancesCollector {
+    /// Whether both read the same server and fallback device. See `reads_same_source`.
+    pub fn reads_same_glances(&self, other: &Self) -> bool {
+        self.base_url == other.base_url
+            && has_same_http_settings(&self.agent, &other.agent)
+            && match (&self.presence, &other.presence) {
+                (Some(a), Some(b)) => a.reads_same_device(b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+
     /// Reads host metrics. When Glances does not answer and Tailscale knows
     /// the host, reads its presence instead: a laptop that sleeps, or a host
     /// without Glances yet, is a normal state and not a failed feed. This

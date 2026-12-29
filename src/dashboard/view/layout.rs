@@ -19,7 +19,7 @@ use crate::{
         redraw::StatusRedrawTimer,
         theme::{HOST_CARD_HEIGHT, PANEL_GAP, Scale, StatusLayout, StatusTheme},
     },
-    metrics::{ClockFormat, FeedData, FeedFreshness, StatusCollector, StatusFeed},
+    metrics::{ClockFormat, FeedData, FeedFreshness, FeedId, StatusCollector, StatusFeed},
     wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, WallpaperId},
 };
 
@@ -33,8 +33,8 @@ pub(super) struct PagePanels<'a> {
 }
 
 impl PagePanels<'_> {
-    fn expanded_panel(&self, index: usize) -> Option<&Entity<FeedPanelView>> {
-        let details = self.details.expanded_session(index)?;
+    fn expanded_panel(&self, feed: FeedId) -> Option<&Entity<FeedPanelView>> {
+        let details = self.details.expanded_session(feed)?;
         match self.incoming {
             None => Some(&details.panel),
             Some(id) => details
@@ -196,18 +196,18 @@ impl StatusControls<'_> {
 impl StatusView {
     /// A computer without agent sessions or a usage proxy shows no usage card
     /// until the user opens it.
-    fn hides_empty_usage(&self, index: usize, feed: &StatusFeed) -> bool {
+    fn hides_empty_usage(&self, feed: &StatusFeed) -> bool {
         matches!(feed.spec.collector, StatusCollector::Usage(_))
-            && self.details.expanded_session(index).is_none()
+            && self.details.expanded_session(feed.id).is_none()
             && !matches!(feed.latest_reading(), Some(FeedData::Usage(usage)) if !usage.is_empty())
     }
 
     /// Whether the collapsed card of a feed shows its failing services.
-    fn lists_failures(&self, index: usize, feed: &StatusFeed) -> bool {
+    fn lists_failures(&self, feed: &StatusFeed) -> bool {
         feed.spec
             .collector
             .feed_expansion_group()
-            .is_some_and(|group| self.details.leaves_room_for_failures(index, group))
+            .is_some_and(|group| self.details.leaves_room_for_failures(feed.id, group))
     }
 
     /// Give each panel the same answer that sets the height of its card.
@@ -217,8 +217,7 @@ impl StatusView {
             .read(cx)
             .status_feeds()
             .iter()
-            .enumerate()
-            .map(|(index, feed)| self.lists_failures(index, feed))
+            .map(|feed| self.lists_failures(feed))
             .collect();
         let incoming = self.incoming_panels.iter().map(|page| &page.panels);
         for panels in std::iter::once(&self.panels).chain(incoming) {
@@ -230,23 +229,18 @@ impl StatusView {
 
     fn feed_card(
         &self,
-        index: usize,
         feed: &StatusFeed,
+        panel: &Entity<FeedPanelView>,
         panels: PagePanels<'_>,
         band: bool,
         layout: StatusLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
         let expandable = feed.spec.collector.feed_expansion_group().is_some();
-        let panel = &panels.regular[index];
+        let id = feed.id;
         let collapsed_height = || {
             let (freshness, _) = self.board.read(cx).feed_freshness(feed);
-            side_panel_height(
-                feed,
-                freshness,
-                self.lists_failures(index, feed),
-                &self.carded,
-            )
+            side_panel_height(feed, freshness, self.lists_failures(feed), &self.carded)
         };
         if band && !expandable {
             let style = StyleRefinement::default().min_w_0();
@@ -257,7 +251,7 @@ impl StatusView {
             };
             return panel.clone().cached(style).into_any_element();
         }
-        let detail = panels.expanded_panel(index).filter(|_| expandable);
+        let detail = panels.expanded_panel(id).filter(|_| expandable);
         let height = if detail.is_some() {
             expanded_panel_height(feed, layout)
         } else {
@@ -286,14 +280,14 @@ impl StatusView {
         if !expandable {
             return card.child(panel).into_any_element();
         }
-        card.id(("feed-card", index))
+        card.id(("feed-card", id.0))
             .when(detail.is_none(), |card| {
                 card.role(Role::Button)
                     .aria_label(format!("Expand {}", feed.spec.title))
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if !view.swipe_consumed && !view.swipe_in_motion() {
-                            view.open_feed_details(index, window, cx)
+                            view.open_feed_details(id, window, cx)
                         }
                     }))
             })
@@ -458,16 +452,14 @@ impl StatusView {
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
-        for (index, feed) in board
-            .status_feeds()
-            .iter()
-            .take(panels.regular.len())
-            .enumerate()
-        {
-            if self.hides_empty_usage(index, feed) {
+        for (feed, panel) in board.status_feeds().iter().zip(panels.regular) {
+            if self.hides_empty_usage(feed) {
                 continue;
             }
-            let panel = (index, self.feed_card(index, feed, panels, true, layout, cx));
+            let panel = (
+                feed.id,
+                self.feed_card(feed, panel, panels, true, layout, cx),
+            );
             match &feed.spec.collector {
                 StatusCollector::Glances(_)
                 | StatusCollector::Local(_)
@@ -478,26 +470,26 @@ impl StatusView {
                 }
             }
         }
-        let mut stack_index = 0..;
-        let mut column = |panels: Vec<StackCard>, grow: f32| {
-            let index = stack_index.next()?;
+        // Each stack keeps its scroll handle when the number of host columns changes.
+        let column = |index: usize, panels: Vec<StackCard>, grow: f32| {
             (!panels.is_empty()).then(|| stacks.card_stack(panel_column(grow), index, panels))
         };
         let host_columns = if host_panels.len() == 2 {
             host_panels
                 .into_iter()
-                .filter_map(|panel| column(vec![panel], 1.))
+                .enumerate()
+                .filter_map(|(index, panel)| column(index, vec![panel], 1.))
                 .collect()
         } else {
-            column(host_panels, 1.3).into_iter().collect::<Vec<_>>()
+            column(0, host_panels, 1.3).into_iter().collect::<Vec<_>>()
         };
         let panels = div()
             .h(s(layout.panel_area))
             .flex()
             .gap(s(PANEL_GAP))
             .children(host_columns)
-            .children(column(service_panels, 1.))
-            .children(column(side_panels, 1.));
+            .children(column(2, service_panels, 1.))
+            .children(column(3, side_panels, 1.));
         status_column()
             .relative()
             .size_full()
@@ -522,18 +514,13 @@ impl StatusView {
         let board = self.board.read(cx);
         let mut hosts = Vec::new();
         let mut others = Vec::new();
-        for (index, feed) in board
-            .status_feeds()
-            .iter()
-            .take(panels.regular.len())
-            .enumerate()
-        {
-            if self.hides_empty_usage(index, feed) {
+        for (feed, panel) in board.status_feeds().iter().zip(panels.regular) {
+            if self.hides_empty_usage(feed) {
                 continue;
             }
             let panel = (
-                index,
-                self.feed_card(index, feed, panels, false, layout, cx),
+                feed.id,
+                self.feed_card(feed, panel, panels, false, layout, cx),
             );
             if feed.spec.collector.is_host_collector() {
                 hosts.push(panel);
@@ -634,14 +621,14 @@ fn qa_corner_arrangement() -> Option<StyleArrangement> {
     })
 }
 
-/// A feed index and its card.
-type StackCard = (usize, AnyElement);
+/// A feed and its card.
+type StackCard = (FeedId, AnyElement);
 
 /// What the card stacks of one page share.
 struct PageStacks<'a> {
     s: Scale<'a>,
     scrolls: StackScrolls,
-    reveal: Option<usize>,
+    reveal: Option<FeedId>,
     /// Color of the mark beside a stack with hidden cards.
     mark: Hsla,
 }

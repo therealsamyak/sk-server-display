@@ -153,6 +153,16 @@ impl UsageCollector {
         })
     }
 
+    /// Whether both read the same source, in any range.
+    pub fn reads_same_usage(&self, other: &Self) -> bool {
+        match (&self.source, &other.source) {
+            (Source::Local(_), Source::Local(_)) => true,
+            (Source::Proxy(a), Source::Proxy(b)) => a.reads_same_endpoint(b),
+            (Source::T3(a), Source::T3(b)) => a.reads_same_servers(b),
+            _ => false,
+        }
+    }
+
     pub fn read_usage(&self) -> UsageReading {
         match &self.source {
             Source::Local(reader) => UsageReading::Local(

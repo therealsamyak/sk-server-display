@@ -41,6 +41,10 @@ impl UsageProxy {
         })
     }
 
+    pub fn reads_same_endpoint(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.token_env == other.token_env
+    }
+
     pub fn read(&self, range: UsageRange) -> Result<UsageSummary, &'static str> {
         let mut request = self
             .agent

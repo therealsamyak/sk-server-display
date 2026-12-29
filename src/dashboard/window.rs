@@ -191,14 +191,10 @@ impl StatusDisplayApp {
                 app.refresh_task = None;
                 match result {
                     Ok((config_file, config, feeds, presets)) => {
-                        let board = if app.config.has_same_status_feeds(&config) {
-                            app.board
-                                .update(cx, |board, cx| board.refresh_all_feeds(cx));
-                            None
-                        } else {
-                            app.board = StatusBoard::start(feeds, app.carousel.clone(), cx);
-                            Some(app.board.clone())
-                        };
+                        app.board.update(cx, |board, cx| {
+                            board.apply_status_feeds(feeds, cx);
+                            board.refresh_all_feeds(cx);
+                        });
                         app.settings.config_file = config_file;
                         cx.set_global(DisplayFormats::from(&config));
                         app.config = config;
@@ -206,8 +202,8 @@ impl StatusDisplayApp {
                             carousel.replace_wallpaper_presets(presets)
                         });
                         app.update_status_view(cx, |view, window, cx| {
-                            view.apply_status_profile(board, presets_changed, window, cx);
-                            // Cached panels show the new display formats too.
+                            view.apply_status_profile(presets_changed, window, cx);
+                            // Cached panels show new titles and display formats too.
                             window.refresh();
                         });
                     }

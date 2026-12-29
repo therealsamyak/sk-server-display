@@ -9,13 +9,13 @@ use crate::dashboard::format::DisplayFormats;
 use crate::dashboard::redraw::StatusRedrawTimer;
 use crate::dashboard::theme::{Scale, StatusLayout};
 use crate::metrics::{
-    FeedData, FeedFreshness, StatusBoard, StatusCollector, StatusFeed, StatusFeedUpdated,
+    FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed, StatusFeedUpdated,
 };
 use crate::platform::{BatteryLabelChanged, LocalBatteryStatus};
 use crate::wallpaper::StatusStyle;
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, Render, ScrollHandle, Subscription, WeakEntity,
-    Window,
+    Window, div,
 };
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -45,11 +45,9 @@ pub const PANEL_LINE_HEIGHT: f32 = 1.25;
 
 pub struct FeedPanelView {
     board: Entity<StatusBoard>,
-    index: usize,
+    pub(super) feed: FeedId,
     detail_scroll: Option<ScrollHandle>,
     style: StatusStyle,
-    /// Devices with their own host card. The tailnet panel leaves them out.
-    carded: CardedTailnetDevices,
     last_live_summary: Option<HostSummary>,
     /// Whether the collapsed card lists its failing services.
     lists_failures: bool,
@@ -65,19 +63,18 @@ impl FeedPanelView {
     /// Create a collapsed panel for a feed in the board.
     pub fn new(
         board: Entity<StatusBoard>,
-        index: usize,
+        feed: FeedId,
         style: StatusStyle,
-        carded: CardedTailnetDevices,
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe(&board, |this, board, event: &StatusFeedUpdated, cx| {
-            if event.index != this.index {
+            if event.feed != this.feed {
                 return;
             }
             let board = board.read(cx);
-            let feed = &board.status_feeds()[this.index];
             if let Some(shown) = &this.last_live_summary
+                && let Some(feed) = board.status_feed(this.feed)
                 && board.feed_freshness(feed).0 == FeedFreshness::Live
                 && let Some(FeedData::Host(host)) = feed.latest_reading()
                 && *shown == HostSummary::from_metrics(host)
@@ -91,10 +88,9 @@ impl FeedPanelView {
             .map(|battery| cx.subscribe(battery, |_, _, _: &BatteryLabelChanged, cx| cx.notify()));
         Self {
             board,
-            index,
+            feed,
             detail_scroll: None,
             style,
-            carded,
             last_live_summary: None,
             lists_failures: true,
             battery,
@@ -122,19 +118,12 @@ impl FeedPanelView {
     /// Create an expanded view of a host or service feed.
     pub fn new_expanded_panel(
         board: Entity<StatusBoard>,
-        index: usize,
+        feed: FeedId,
         style: StatusStyle,
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut panel = Self::new(
-            board,
-            index,
-            style,
-            CardedTailnetDevices::default(),
-            None,
-            cx,
-        );
+        let mut panel = Self::new(board, feed, style, None, cx);
         panel.detail_scroll = Some(ScrollHandle::new());
         panel._battery_subscription = battery
             .as_ref()
@@ -153,7 +142,7 @@ impl FeedPanelView {
         let offset = source.detail_scroll.as_ref().map(ScrollHandle::offset);
         let panel = Self::new_expanded_panel(
             source.board.clone(),
-            source.index,
+            source.feed,
             style,
             source.battery.clone(),
             cx,
@@ -185,7 +174,10 @@ impl Render for FeedPanelView {
         let close_details = expanded.then(|| cx.weak_entity());
         let panel = {
             let board = self.board.read(cx);
-            let feed = &board.status_feeds()[self.index];
+            // The view drops this panel right after its feed goes away.
+            let Some(feed) = board.status_feed(self.feed) else {
+                return div();
+            };
             let (freshness, next_change) = board.feed_freshness(feed);
             if let Some(change) = next_change {
                 self.redraw.redraw_after(change);
@@ -221,7 +213,10 @@ impl Render for FeedPanelView {
                 StatusCollector::TailnetHost(_) => presence_panel(s, &view, true),
                 StatusCollector::Kuma(_) => services_panel(s, &view, self.lists_failures),
                 StatusCollector::Scrutiny(_) => disks_panel(s, &view),
-                StatusCollector::Tailscale(_) => tailnet_panel(s, &view, &self.carded),
+                StatusCollector::Tailscale(_) => {
+                    let carded = CardedTailnetDevices::from_status_feeds(board.status_feeds());
+                    tailnet_panel(s, &view, &carded)
+                }
                 StatusCollector::Usage(usage) => usage_panel(s, &view, usage.range, self.usage_day),
             }
         };

@@ -84,6 +84,15 @@ impl T3Usage {
         })
     }
 
+    pub fn reads_same_servers(&self, other: &Self) -> bool {
+        let same_servers = self
+            .peers
+            .iter()
+            .map(|peer| &peer.base)
+            .eq(other.peers.iter().map(|peer| &peer.base));
+        same_servers && self.time_zone == other.time_zone
+    }
+
     pub fn pair(&self, server: usize, code: &str) -> anyhow::Result<()> {
         let peer = server
             .checked_sub(1)

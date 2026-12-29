@@ -20,6 +20,7 @@ use crate::{
         panel::FeedPanelView,
         theme::{StatusLayout, StatusTheme},
     },
+    metrics::FeedId,
     wallpaper::WallpaperId,
 };
 
@@ -54,7 +55,7 @@ pub(super) enum SlideshowSwipe {
 
 /// Live feed views for the preset coming into view, kept separate from the shown widgets.
 pub(super) struct IncomingPanels {
-    id: WallpaperId,
+    pub(super) id: WallpaperId,
     pub(super) panels: Vec<Entity<FeedPanelView>>,
 }
 
@@ -68,7 +69,7 @@ pub(super) struct CardStacks {
     pages: Vec<(WallpaperId, StackScrolls)>,
     drag: Option<StackDrag>,
     /// Feed whose expanded card comes into view with the next frame.
-    pub(super) reveal: Cell<Option<usize>>,
+    pub(super) reveal: Cell<Option<FeedId>>,
 }
 
 /// A press on a stack that can scroll.
@@ -390,13 +391,13 @@ impl StatusView {
         self.card_stacks
             .keep_pages([Some(self.wallpaper.shown), incoming]);
         let Some(id) = incoming else {
-            for (_, details) in self.details.indexed_sessions_mut() {
+            for (_, details) in self.details.feed_sessions_mut() {
                 details.incoming = None;
             }
             return;
         };
         let style = self.carousel.read(cx).wallpaper_style(id);
-        for (_, details) in self.details.indexed_sessions_mut() {
+        for (_, details) in self.details.feed_sessions_mut() {
             if details
                 .incoming
                 .as_ref()
@@ -417,9 +418,7 @@ impl StatusView {
         } else {
             self.incoming_panels = Some(IncomingPanels {
                 id,
-                panels: (0..self.panels.len())
-                    .map(|index| self.create_feed_panel(index, style, cx))
-                    .collect(),
+                panels: self.panels_for_feeds(Vec::new(), style, cx),
             });
         }
     }

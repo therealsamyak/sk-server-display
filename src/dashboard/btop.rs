@@ -20,7 +20,7 @@ use crate::{
         redraw::StatusRedrawTimer,
         theme::{Scale, StatusLayout},
     },
-    metrics::{FeedData, FeedFreshness, StatusBoard, StatusCollector, StatusFeedUpdated},
+    metrics::{FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeedUpdated},
     wallpaper::StatusStyle,
 };
 
@@ -30,10 +30,10 @@ const BTOP_MIN_SIZE: Size<Pixels> = size(px(520.), px(360.));
 /// Part of the window that a new btop window covers.
 const BTOP_START_FRACTION: f32 = 0.64;
 
-/// Btop window view of the host feed at `index`.
+/// Btop window view of one host feed.
 pub struct BtopWindowView {
     board: Entity<StatusBoard>,
-    index: usize,
+    feed: FeedId,
     palette: BtopPalette,
     frame: FloatingFrame,
     redraw: StatusRedrawTimer,
@@ -51,26 +51,27 @@ struct BtopMoveDrag;
 struct BtopResizeDrag;
 
 impl BtopWindowView {
-    /// Opens a centered btop window for the host feed at `index`.
+    /// Opens a centered btop window for a host feed.
     pub fn new(
         board: Entity<StatusBoard>,
-        index: usize,
+        feed: FeedId,
         style: StatusStyle,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let local_processes = match &board.read(cx).status_feeds()[index].spec.collector {
-            StatusCollector::Local(local) => Some(local.watch_processes()),
+        let source = board.read(cx).status_feed(feed);
+        let local_processes = match source.map(|feed| &feed.spec.collector) {
+            Some(StatusCollector::Local(local)) => Some(local.watch_processes()),
             _ => None,
         };
         let subscription = cx.subscribe(&board, |this, _, event: &StatusFeedUpdated, cx| {
-            if event.index == this.index {
+            if event.feed == this.feed {
                 cx.notify();
             }
         });
         Self {
             board,
-            index,
+            feed,
             palette: BtopPalette::from_wallpaper(style),
             frame: FloatingFrame::centered(
                 BTOP_START_FRACTION,
@@ -83,9 +84,9 @@ impl BtopWindowView {
         }
     }
 
-    /// Feed index of the host in this window.
-    pub fn btop_feed_index(&self) -> usize {
-        self.index
+    /// Feed of the host in this window.
+    pub fn btop_feed(&self) -> FeedId {
+        self.feed
     }
 
     /// Set the style of the wallpaper on screen.
@@ -102,7 +103,10 @@ impl Render for BtopWindowView {
         let palette = self.palette;
         let theme = palette.theme;
         let board = self.board.read(cx);
-        let feed = &board.status_feeds()[self.index];
+        // The status view closes this window right after its feed goes away.
+        let Some(feed) = board.status_feed(self.feed) else {
+            return div().into_any_element();
+        };
         let (freshness, next_change) = board.feed_freshness(feed);
         if let Some(change) = next_change {
             self.redraw.redraw_after(change);
@@ -275,5 +279,6 @@ impl Render for BtopWindowView {
                             .border_color(theme.muted()),
                     ),
             )
+            .into_any_element()
     }
 }

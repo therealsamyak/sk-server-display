@@ -58,19 +58,6 @@ pub struct StatusConfig {
     pub tailscale: TailscaleConfig,
 }
 
-impl StatusConfig {
-    /// Checks whether the host and service feeds can keep their current readings.
-    pub(crate) fn has_same_status_feeds(&self, other: &Self) -> bool {
-        self.hosts == other.hosts
-            && self.uptime_kuma == other.uptime_kuma
-            && self.scrutiny == other.scrutiny
-            && self.tailscale == other.tailscale
-            && self.usage_proxy == other.usage_proxy
-            && self.usage_t3 == other.usage_t3
-            && self.direct_metrics_http == other.direct_metrics_http
-    }
-}
-
 /// How the app writes the time of day.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub enum ClockFormat {

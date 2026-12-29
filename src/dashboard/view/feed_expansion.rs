@@ -1,7 +1,7 @@
 //! Feed expansions: the expanded feed cards, at most one in each expansion
 //! group. A Services card and a Devices card can be open at the same time.
 
-use crate::metrics::FeedExpansionGroup;
+use crate::metrics::{FeedExpansionGroup, FeedId};
 
 /// Expanded feed cards. Opening a card closes the other card of its group.
 pub(super) struct FeedExpansions<T> {
@@ -9,7 +9,7 @@ pub(super) struct FeedExpansions<T> {
 }
 
 struct ExpandedFeedCard<T> {
-    index: usize,
+    feed: FeedId,
     group: FeedExpansionGroup,
     session: T,
 }
@@ -22,18 +22,23 @@ impl<T> Default for FeedExpansions<T> {
 
 impl<T> FeedExpansions<T> {
     /// Expand a feed card and collapse the open card of the same group.
-    pub(super) fn expand_feed_card(&mut self, index: usize, group: FeedExpansionGroup, session: T) {
+    pub(super) fn expand_feed_card(&mut self, feed: FeedId, group: FeedExpansionGroup, session: T) {
         self.cards
-            .retain(|card| card.group != group && card.index != index);
+            .retain(|card| card.group != group && card.feed != feed);
         self.cards.push(ExpandedFeedCard {
-            index,
+            feed,
             group,
             session,
         });
     }
 
-    pub(super) fn collapse_feed_card(&mut self, index: usize) {
-        self.cards.retain(|card| card.index != index);
+    pub(super) fn collapse_feed_card(&mut self, feed: FeedId) {
+        self.cards.retain(|card| card.feed != feed);
+    }
+
+    /// Collapse the cards of feeds that `keep` rejects.
+    pub(super) fn retain_feed_cards(&mut self, keep: impl Fn(FeedId) -> bool) {
+        self.cards.retain(|card| keep(card.feed));
     }
 
     pub(super) fn collapse_all_feed_cards(&mut self) {
@@ -45,31 +50,31 @@ impl<T> FeedExpansions<T> {
     }
 
     /// Session of the expanded card for a feed, if it is open.
-    pub(super) fn expanded_session(&self, index: usize) -> Option<&T> {
+    pub(super) fn expanded_session(&self, feed: FeedId) -> Option<&T> {
         self.cards
             .iter()
-            .find(|card| card.index == index)
+            .find(|card| card.feed == feed)
             .map(|card| &card.session)
     }
 
     /// Whether a collapsed card has room for its failing rows. It gives the
     /// room to another expanded card of its group.
-    pub(super) fn leaves_room_for_failures(&self, index: usize, group: FeedExpansionGroup) -> bool {
+    pub(super) fn leaves_room_for_failures(&self, feed: FeedId, group: FeedExpansionGroup) -> bool {
         !self
             .cards
             .iter()
-            .any(|card| card.group == group && card.index != index)
+            .any(|card| card.group == group && card.feed != feed)
     }
 
     pub(super) fn sessions(&self) -> impl Iterator<Item = &T> {
         self.cards.iter().map(|card| &card.session)
     }
 
-    /// Expanded sessions and their feed indices.
-    pub(super) fn indexed_sessions_mut(&mut self) -> impl Iterator<Item = (usize, &mut T)> {
+    /// Expanded sessions and their feeds.
+    pub(super) fn feed_sessions_mut(&mut self) -> impl Iterator<Item = (FeedId, &mut T)> {
         self.cards
             .iter_mut()
-            .map(|card| (card.index, &mut card.session))
+            .map(|card| (card.feed, &mut card.session))
     }
 }
 
@@ -84,36 +89,36 @@ mod tests {
     #[test]
     fn services_and_devices_expand_together() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
+        expansions.expand_feed_card(FeedId(4), FeedExpansionGroup::Services, "service");
+        expansions.expand_feed_card(FeedId(0), FeedExpansionGroup::Devices, "server");
         assert_eq!(expanded(&expansions), ["service", "server"]);
-        assert_eq!(expansions.expanded_session(4), Some(&"service"));
-        assert_eq!(expansions.expanded_session(0), Some(&"server"));
+        assert_eq!(expansions.expanded_session(FeedId(4)), Some(&"service"));
+        assert_eq!(expansions.expanded_session(FeedId(0)), Some(&"server"));
     }
 
     #[test]
     fn expanding_a_device_collapses_the_other_device() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
-        expansions.expand_feed_card(1, FeedExpansionGroup::Devices, "laptop");
+        expansions.expand_feed_card(FeedId(4), FeedExpansionGroup::Services, "service");
+        expansions.expand_feed_card(FeedId(0), FeedExpansionGroup::Devices, "server");
+        expansions.expand_feed_card(FeedId(1), FeedExpansionGroup::Devices, "laptop");
         assert_eq!(expanded(&expansions), ["service", "laptop"]);
-        assert_eq!(expansions.expanded_session(0), None);
+        assert_eq!(expansions.expanded_session(FeedId(0)), None);
     }
 
     #[test]
     fn expanding_a_service_collapses_the_other_service() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
-        expansions.expand_feed_card(4, FeedExpansionGroup::Services, "first");
-        expansions.expand_feed_card(5, FeedExpansionGroup::Services, "second");
+        expansions.expand_feed_card(FeedId(0), FeedExpansionGroup::Devices, "server");
+        expansions.expand_feed_card(FeedId(4), FeedExpansionGroup::Services, "first");
+        expansions.expand_feed_card(FeedId(5), FeedExpansionGroup::Services, "second");
         assert_eq!(expanded(&expansions), ["server", "second"]);
     }
 
     #[test]
     fn only_another_card_of_the_group_takes_the_room_for_failures() {
         use FeedExpansionGroup::{Devices, Services};
-        let (services, usage, host) = (4, 5, 0);
+        let (services, usage, host) = (FeedId(4), FeedId(5), FeedId(0));
         let mut expansions = FeedExpansions::default();
         let has_room = |expansions: &FeedExpansions<_>| {
             expansions.leaves_room_for_failures(services, Services)
@@ -135,11 +140,20 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_feed_collapses_only_its_card() {
+        let mut expansions = FeedExpansions::default();
+        expansions.expand_feed_card(FeedId(0), FeedExpansionGroup::Devices, "server");
+        expansions.expand_feed_card(FeedId(4), FeedExpansionGroup::Services, "service");
+        expansions.retain_feed_cards(|feed| feed == FeedId(4));
+        assert_eq!(expanded(&expansions), ["service"]);
+    }
+
+    #[test]
     fn collapsing_one_card_keeps_the_other_group() {
         let mut expansions = FeedExpansions::default();
-        expansions.expand_feed_card(0, FeedExpansionGroup::Devices, "server");
-        expansions.expand_feed_card(4, FeedExpansionGroup::Services, "service");
-        expansions.collapse_feed_card(0);
+        expansions.expand_feed_card(FeedId(0), FeedExpansionGroup::Devices, "server");
+        expansions.expand_feed_card(FeedId(4), FeedExpansionGroup::Services, "service");
+        expansions.collapse_feed_card(FeedId(0));
         assert_eq!(expanded(&expansions), ["service"]);
         expansions.collapse_all_feed_cards();
         assert!(expansions.is_empty());

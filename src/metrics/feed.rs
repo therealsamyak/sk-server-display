@@ -2,6 +2,7 @@
 
 use std::{
     collections::VecDeque,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -45,9 +46,23 @@ impl HostHistory {
     }
 }
 
+/// Identity of a feed. It stays the same when the feed moves in the list, and no
+/// other feed gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeedId(pub u64);
+
+impl FeedId {
+    fn next_feed_id() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Status feed: one collector, its latest reading, and its last poll error.
 #[derive(Debug)]
 pub struct StatusFeed {
+    pub id: FeedId,
+    pub created_at: Instant,
     pub spec: StatusFeedSpec,
     pub policy: FreshnessPolicy,
     data: Option<FeedData>,
@@ -60,6 +75,8 @@ impl StatusFeed {
     /// Creates a status feed with no reading yet.
     pub fn new(spec: StatusFeedSpec) -> Self {
         Self {
+            id: FeedId::next_feed_id(),
+            created_at: Instant::now(),
             policy: FreshnessPolicy::from_poll_interval(spec.poll_interval),
             spec,
             data: None,
@@ -132,7 +149,7 @@ impl StatusFeed {
     }
 
     /// Current freshness and the time until it changes without a poll.
-    /// `running_for` is the time since the display started, so a feed that
+    /// `running_for` is the time since the feed was created, so a feed that
     /// never answers becomes offline.
     pub fn feed_freshness(&self, running_for: Duration) -> (FeedFreshness, Option<Duration>) {
         feed_freshness(&self.policy, self.last_success_age(), running_for)

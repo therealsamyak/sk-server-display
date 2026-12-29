@@ -123,19 +123,7 @@ fn reload_still_requires_an_explicit_config() {
 }
 
 #[test]
-fn artwork_only_changes_keep_the_same_status_feeds() {
-    let original = StatusConfig::default();
-    let mut edited = StatusConfig {
-        preset_wallpapers: Some(PathBuf::from("wallpapers")),
-        ..StatusConfig::default()
-    };
-    assert!(original.has_same_status_feeds(&edited));
-    edited.direct_metrics_http = true;
-    assert!(!original.has_same_status_feeds(&edited));
-}
-
-#[test]
-fn display_formats_keep_the_feeds_and_survive_a_profile_copy() {
+fn display_formats_survive_a_profile_copy() {
     let default = StatusConfig::default();
     assert_eq!(default.clock_format, ClockFormat::Hours24);
     assert_eq!(default.temperature_unit, TemperatureUnit::Celsius);
@@ -144,7 +132,6 @@ fn display_formats_keep_the_feeds_and_survive_a_profile_copy() {
     let config: StatusConfig = toml::from_str(text).unwrap();
     assert_eq!(config.clock_format, ClockFormat::Hours12);
     assert_eq!(config.temperature_unit, TemperatureUnit::Fahrenheit);
-    assert!(default.has_same_status_feeds(&config));
     let saved = toml::to_string_pretty(&config).unwrap();
     assert_eq!(toml::from_str::<StatusConfig>(&saved).unwrap(), config);
 
