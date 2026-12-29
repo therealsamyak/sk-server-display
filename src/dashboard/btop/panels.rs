@@ -3,13 +3,14 @@ use super::{
     meters::{core_meters, memory_rows, process_table},
 };
 use crate::{
+    config::TemperatureUnit,
     dashboard::{
         elements::status_column,
         format::{format_temperature, status_percent_text, status_rate_text},
         graph::{cpu_graph, network_graph},
         theme::Scale,
     },
-    metrics::{HostHistory, HostMetrics, TemperatureUnit},
+    metrics::{HostHistory, HostMetrics},
 };
 use gpui::{
     BorderStyle, Bounds, ContentMask, FontWeight, Hsla, Pixels, Window, canvas, div, point,

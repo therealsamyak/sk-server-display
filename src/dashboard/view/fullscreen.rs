@@ -15,7 +15,7 @@ impl StatusView {
             .unwrap_or(false)
     }
 
-    pub(super) fn toggle_fullscreen(
+    pub(in crate::dashboard) fn toggle_fullscreen(
         &mut self,
         _: &ToggleFullscreen,
         window: &mut Window,

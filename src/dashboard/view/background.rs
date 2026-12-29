@@ -12,12 +12,12 @@ use super::{
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
+use crate::config::ImportedWallpaper;
 use crate::dashboard::theme::{StatusLayout, StatusTheme};
 use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
-    ImportedWallpaper, PLAIN_STATUS_STYLE, PlaylistChoice, StatusPicker, StatusPickerEvent,
-    StatusPlaybackMode, StatusStyle, StyleArrangement, WallpaperId, load_status_wallpaper,
-    wallpaper_decode_target,
+    PLAIN_STATUS_STYLE, StatusPicker, StatusPickerEvent, StatusStyle, StyleArrangement,
+    WallpaperId, load_status_wallpaper, wallpaper_decode_target,
 };
 
 pub(super) struct StatusWallpaper {
@@ -85,8 +85,8 @@ impl StatusWallpaper {
 }
 
 impl StatusView {
-    /// Request fresh wallpaper images after the profile's presets change.
-    pub(super) fn reload_preset_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Request fresh wallpaper images after the presets or wallpaper settings change.
+    pub(super) fn reload_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some() {
             self.close_picker(window, cx);
         }
@@ -145,18 +145,14 @@ impl StatusView {
                 carousel.adjacent_slide(false),
             )
         };
-        let all_neighbors = matches!(
-            carousel.state.playback,
-            StatusPlaybackMode::Slideshow(PlaylistChoice::All)
-        )
-        .then(adjacent);
+        let all_neighbors = carousel.playing_all().then(adjacent);
         let transition =
             all_neighbors.map(|(next, previous)| [Some(carousel.current), next, previous]);
         // All can span the full preset gallery. Keep only the images used by the current transition.
         let entries = carousel
             .playing_playlist()
             .into_iter()
-            .flat_map(|playlist| &playlist.styles)
+            .flat_map(|playlist| playlist.items)
             .filter(|&&id| transition.is_none_or(|neighbors| neighbors.contains(&Some(id))))
             .filter_map(|&id| Some((id, carousel.wallpaper_path(id)?)));
         if self.wallpaper.slideshow.as_ref().is_some_and(|cache| {
@@ -392,9 +388,9 @@ impl StatusView {
         let carousel = self.carousel.read(cx);
         let active = self.wallpaper.shown;
         let presets = carousel.presets.clone();
-        let state = carousel.state.clone();
+        let config = carousel.config.clone();
         let presence = self.settings.presence.clone();
-        let picker = cx.new(|cx| StatusPicker::new(active, presets, state, presence, window, cx));
+        let picker = cx.new(|cx| StatusPicker::new(active, presets, &config, presence, window, cx));
         let subscription = cx.subscribe_in(&picker, window, Self::handle_picker_event);
         self.picker = Some(PickerSession {
             view: picker,
@@ -438,8 +434,8 @@ impl StatusView {
             }
             StatusPickerEvent::Preview { wallpaper, draft } => {
                 let title = draft.as_ref().map_or_else(
-                    || wallpaper.wallpaper_title(&self.carousel.read(cx).state.imports),
-                    |entry| entry.name.clone(),
+                    || wallpaper.wallpaper_title(&self.carousel.read(cx).config.wallpapers.images),
+                    |entry| entry.wallpaper_name().to_owned(),
                 );
                 self.preview = Some(WallpaperPreview {
                     id: *wallpaper,
@@ -454,59 +450,42 @@ impl StatusView {
                 return;
             }
             StatusPickerEvent::ToggleFullscreen => {
+                if self.wallpaper_browse_pending(cx) {
+                    return;
+                }
+                let fullscreen = !self.status_is_fullscreen(window);
+                let result = self.change_config(cx, |config| config.window.fullscreen = fullscreen);
+                // The window changes for this run even if the save fails.
                 self.toggle_fullscreen(&ToggleFullscreen, window, cx);
-                return;
+                result
             }
             StatusPickerEvent::Cancel => {
                 self.close_picker(window, cx);
                 return;
             }
-            StatusPickerEvent::Save { settings, rename } => {
-                self.carousel.update(cx, |carousel, _| {
-                    let mut next = carousel.state.clone();
-                    next.settings = settings.clone();
-                    if let StatusPlaybackMode::Slideshow(PlaylistChoice::Custom(active)) =
-                        &mut next.playback
-                    {
-                        if let Some((old, new)) = rename
-                            && active == old
-                        {
-                            *active = new.clone();
-                        }
-                        if next.playing_saved_playlist().is_none() {
-                            next.playback =
-                                StatusPlaybackMode::Slideshow(PlaylistChoice::Favorites);
-                        }
-                    }
-                    carousel.update_slideshow_settings(next)
-                })
-            }
-            StatusPickerEvent::SavePresence { settings } => {
-                // Disable detection even if persistence fails, and keep that choice
-                // in memory so the next successful save writes it.
-                let result = self.carousel.update(cx, |carousel, _| {
-                    let mut next = carousel.state.clone();
-                    next.presence = settings.clone();
-                    let result = carousel.update_status_playback(next);
-                    if result.is_err() && !settings.enabled {
-                        carousel.state.presence = settings.clone();
-                    }
-                    result
-                });
-                if result.is_ok() || !settings.enabled {
-                    self.settings.presence.update(cx, |presence, cx| {
-                        presence.apply_presence_settings(settings.clone(), cx)
-                    });
+            StatusPickerEvent::ChangeWallpapers(change) => {
+                let result = self
+                    .carousel
+                    .update(cx, |carousel, _| carousel.change_wallpapers(change));
+                if result.is_err() {
+                    let saved = self.carousel.read(cx).config.wallpapers.clone();
+                    picker.update(cx, |picker, cx| picker.show_saved_wallpapers(saved, cx));
                 }
+                result
+            }
+            StatusPickerEvent::ChangeCameraSleep(change) => {
+                let (result, settings) = self.carousel.update(cx, |carousel, _| {
+                    let result = carousel.change_camera_sleep(change);
+                    (result, carousel.config.camera_sleep.clone())
+                });
+                self.settings.presence.update(cx, |presence, cx| {
+                    presence.apply_presence_settings(settings, cx)
+                });
                 result
             }
             StatusPickerEvent::SaveAppIcon { hidden } => {
                 let hidden = *hidden;
-                let result = self.carousel.update(cx, |carousel, _| {
-                    let mut next = carousel.state.clone();
-                    next.hide_app_icon = hidden;
-                    carousel.update_status_playback(next)
-                });
+                let result = self.change_config(cx, |config| config.window.hide_app_icon = hidden);
                 if result.is_ok() {
                     set_app_icon_hidden(hidden, window, cx);
                 } else {
@@ -516,14 +495,12 @@ impl StatusView {
             }
             StatusPickerEvent::SaveReleaseCandidates { enabled } => {
                 let enabled = *enabled;
-                let result = self.carousel.update(cx, |carousel, _| {
-                    let mut next = carousel.state.clone();
-                    next.release_candidates = enabled;
-                    carousel.update_status_playback(next)
-                });
+                let result =
+                    self.change_config(cx, |config| config.updates.release_candidates = enabled);
                 if result.is_ok() {
+                    let updates = self.carousel.read(cx).config.updates.clone();
                     self.settings.release_check.update(cx, |check, cx| {
-                        check.set_release_candidates(enabled, cx);
+                        check.apply_updates_config(updates, cx);
                     });
                 } else {
                     picker.update(cx, |picker, cx| {
@@ -532,9 +509,9 @@ impl StatusView {
                 }
                 result
             }
-            StatusPickerEvent::Play { choice, settings } => {
+            StatusPickerEvent::Play { choice, interval } => {
                 let result = self.carousel.update(cx, |carousel, _| {
-                    carousel.play_status_playlist(choice.clone(), settings.clone())
+                    carousel.play_status_playlist(choice, *interval)
                 });
                 if result.is_ok() {
                     self.close_picker(window, cx);
@@ -544,14 +521,6 @@ impl StatusView {
             }
         };
         picker.update(cx, |picker, cx| {
-            if result.is_err()
-                && let StatusPickerEvent::Save {
-                    rename: Some((old, new)),
-                    ..
-                } = event
-            {
-                picker.undo_rename(old, new);
-            }
             picker.set_save_error(result.err().map(|error| format!("{error:#}")), cx)
         });
         cx.notify();

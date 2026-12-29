@@ -1,6 +1,55 @@
 # Configuration
 
-[config.example.toml](../config.example.toml) lists every key. This page has the facts that it does not show. To start, follow the [setup steps](setup.md).
+All settings are in one file, `config.toml`. [config.example.toml](../config.example.toml) lists every key. This page has the facts that it does not show. To start, follow the [setup steps](setup.md). To change from 0.2 or an early 0.3 version, follow the [migration guide](migration.md).
+
+```toml
+clock_format = "24h"
+
+[window]
+display = "primary"
+
+[[host]]
+name = "This machine"
+source = "local"
+
+[[host]]
+name = "Office server"
+source = "glances"
+url = "http://office.example.com:61208"
+
+[camera_sleep]
+enabled = true
+active_hours = { start = "08:00", end = "22:00" }
+
+[wallpapers]
+play = "Night"
+
+[[wallpapers.images]]
+id = "lake"
+path = "images/lake.jpg"
+
+[[wallpapers.slideshows]]
+name = "Night"
+items = ["lake", "yolanda-kokomi"]
+```
+
+- Every key and table is optional. What you leave out keeps its default, and a card without a table stays hidden.
+- An unknown key or a wrong value is an error. Run `server-status-display --check-config` after each edit. It prints the line, column and key of each problem, and exits with 0 or 2.
+- Relative paths start at the folder of the file.
+- Put no tokens or passwords in the file.
+
+## Changes from the app
+
+**Settings**, **Stay awake** and the AI Usage range save each choice in the same file. The app writes only that key, in the newest version of the file, and keeps your comments and order. If the file has an error, the app changes nothing and shows the error.
+
+Press **R** to load your own edits into the running app. **F11** and the display button change only the current run.
+
+## Cards
+
+- `host = []` shows no computer. Without `host`, the app shows this one.
+- `[ai_usage]` with `enabled = false` hides the AI Usage card and stops all its reads.
+- The **T3 Code** button needs a running T3 Code server, or the desktop app and the `t3` command. `[t3_code]` with `enabled = false` hides it.
+- `[updates]` with `check = false` stops the update checks and hides the version button.
 
 ## Scrutiny
 
@@ -11,11 +60,11 @@
 
 ## AI Usage
 
-Without a table, the app reads `~/.codex` and `~/.claude/projects`, or `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Antigravity usage needs one of the tables. Use one table at most. Ranges are calendar days that end today. The card stays hidden until there is usage to show.
+Without `[ai_usage.t3]` or `[ai_usage.proxy]`, the app reads `~/.codex` and `~/.claude/projects`, or `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. Antigravity usage needs one of the tables. Use one table at most. Ranges are calendar days that end today. The card stays hidden until there is usage to show.
 
 Both tables need HTTPS, or HTTP over loopback or Tailscale. `allow_http = true` permits other HTTP, which sends tokens unencrypted.
 
-### `usage_t3`
+### `ai_usage.t3`
 
 This table adds up the usage of 1 to 8 T3 Code servers. `time_zone` is an IANA name. Pair each server once:
 
@@ -23,7 +72,7 @@ This table adds up the usage of 1 to 8 T3 Code servers. `time_zone` is an IANA n
 2. On the display, run `server-status-display --pair-t3-usage 1`. The number is the position in `servers`. Send the code on standard input, not as an argument.
 3. Run `server-status-display --check-t3-usage` to test all ranges.
 
-### `usage_proxy`
+### `ai_usage.proxy`
 
 The app sends GET to `url` each minute, with the token from the variable that `token_env` names. It adds `?range=24h`, `?range=30d` or `?range=90d`. No query means 7 days.
 
@@ -44,45 +93,19 @@ The app sends GET to `url` each minute, with the token from the variable that `t
 - For `24h`, replace `start_date` with `start_time`: midnight today in RFC 3339 with an offset. `days` then has one total for each hour so far.
 - `providers`, each array in it and `tokens` are optional. The card shows `antigravity` as **Gemini**, and tokens without a provider as **Other**. `input` leaves out cached tokens. The response limit is 16 KB.
 
-## State file
+## Wallpapers
 
-The app saves in-app choices in `status-display-state.toml`, next to `config.toml`. Quit the app before you edit it. Write only the keys you need.
-
-```toml
-usage_range = "7d" # "24h", "7d", "30d" or "90d"
-keep_awake = false
-hide_app_icon = false # macOS and Windows
-release_candidates = false # Also offer release candidates as updates
-
-[presence] # Camera sleep
-enabled = false
-absence_timeout_seconds = 300 # 10 to 86400
-# active_hours = { enabled = true, start = "08:00", end = "22:00" } # Local time
-
-[[imports]]
-id = 1
-name = "Lake"
-path = "images/lake.jpg" # Absolute, or relative to this file
-placement = "split" # "bottom", "left", "right" or "split"
-appearance = "glass" # "glass" or "opaque"
-
-[[settings.slideshows]]
-name = "Night"
-styles = [1, "yolanda-kokomi"] # Import IDs and preset IDs
-interval_minutes = 30
-
-[playback]
-mode = "slideshow"
-selection = { custom = "Night" } # Or "all" or "favorites"
-```
-
-For one wallpaper, use `mode = "fixed"` and an ID as the `selection`.
+- An image `id` has 1 to 64 characters. It cannot be a [preset id](../WALLPAPERS.md), `plain`, `all` or `favorites`.
+- `show`, `favorites` and `items` take image ids, preset ids and `plain`, the solid background.
+- `play` takes `all` (the presets in random order), `favorites` or the name of a slideshow. A slideshow cannot be named "all" or "favorites", also not in capitals.
+- Use `show` or `play`, not both. Without them, the background is plain.
 
 ## Sleep
 
 With camera detection on, the screen turns off when the camera sees no person for the set time, and on when a person returns. The computer stays awake. `keep_awake` then has no effect. Frames stay on the device.
 
-- **Active hours** keep the screen on for part of each day, with the camera off. The camera starts at the end time and turns the screen on and off until the next start. An end before the start is on the next day. Opening **Settings** > **Advanced** starts the camera for the camera check.
+- **Active hours** keep the screen on for part of each day, with the camera off. The camera starts at the end time and turns the screen on and off until the next start. An end before the start is on the next day. Without `active_hours`, the camera decides all day. Opening **Settings** > **Advanced** starts the camera for the camera check.
+- `camera` is the ID of one camera, which **Settings** > **Advanced** saves. Without it, the app uses the first camera.
 - Only one display can be connected.
 - Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
 - Windows and macOS need camera permission in the system settings.
@@ -94,6 +117,7 @@ With camera detection on, the screen turns off when the camera sees no person fo
 
 Run `--help` for all options. Release files have longer names, such as `server-status-display-linux-x86_64`. In PowerShell, add `| Out-Host` to wait for the output.
 
-- `--config <file>` uses another configuration.
-- `--display <last|auto|primary|number>` selects the display. `--windowed` starts in a window.
-- `--export-profile <folder>` and `--import-profile <folder>` move a setup to another device, without credentials or `[usage_t3]`.
+- `--config <file>` uses another configuration. This file must exist.
+- `--check-config` checks the configuration without opening the app.
+- `--display <last|auto|primary|number>` and `--windowed` win over `[window]` for one run.
+- `--export-profile <folder>` and `--import-profile <folder>` move a setup to another device, without credentials, comments or `[ai_usage.t3]`.

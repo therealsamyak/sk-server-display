@@ -4,8 +4,9 @@ This is one Rust app that uses GPUI. On Linux, first install the [Zed build depe
 
 | Path | Content |
 | --- | --- |
+| `src/config.rs`, `src/config/` | The tables of `config.toml`, their checks, loading and saving |
 | `src/dashboard/` | Views, cards and windows |
-| `src/metrics/` | Data sources, polling and configuration |
+| `src/metrics/` | Data sources and polling |
 | `src/platform/` | Displays, power, cameras and updates |
 | `src/profile/` | Profile import and export |
 | `src/wallpaper/` | Presets, slideshows and the picker |

@@ -43,7 +43,7 @@ impl StatusCollector {
 
     /// Reports whether the feed offers a btop process view.
     pub fn shows_host_btop(&self) -> bool {
-        matches!(self, Self::Local(_))
+        matches!(self, Self::Local(collector) if collector.show_btop)
             || matches!(self, Self::Glances(collector) if collector.show_btop)
     }
 
@@ -97,8 +97,10 @@ impl StatusCollector {
 
     /// Takes the `show_btop` setting of a collector with the same source.
     pub fn copy_show_btop(&mut self, other: &Self) {
-        if let (Self::Glances(glances), Self::Glances(other)) = (self, other) {
-            glances.show_btop = other.show_btop;
+        match (self, other) {
+            (Self::Local(local), Self::Local(other)) => local.show_btop = other.show_btop,
+            (Self::Glances(glances), Self::Glances(other)) => glances.show_btop = other.show_btop,
+            _ => {}
         }
     }
 

@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-/// Display selector from the command line.
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+/// Display selector from the configuration or the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplaySelector {
     /// The highest-numbered display.
@@ -30,6 +32,50 @@ impl FromStr for DisplaySelector {
                     "invalid display selector `{value}`: use last, auto, primary, or a number from 1"
                 )),
             },
+        }
+    }
+}
+
+/// In the configuration, a display number is a number and not text.
+impl<'de> Deserialize<'de> for DisplaySelector {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SelectorVisitor;
+
+        impl de::Visitor<'_> for SelectorVisitor {
+            type Value = DisplaySelector;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(r#""last", "auto", "primary" or a number from 1"#)
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                match text.parse() {
+                    Ok(DisplaySelector::Number(_)) | Err(_) => {
+                        Err(E::invalid_value(de::Unexpected::Str(text), &self))
+                    }
+                    Ok(selector) => Ok(selector),
+                }
+            }
+
+            fn visit_i64<E: de::Error>(self, number: i64) -> Result<Self::Value, E> {
+                match usize::try_from(number) {
+                    Ok(number) if number >= 1 => Ok(DisplaySelector::Number(number)),
+                    _ => Err(E::invalid_value(de::Unexpected::Signed(number), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(SelectorVisitor)
+    }
+}
+
+impl Serialize for DisplaySelector {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Last => serializer.serialize_str("last"),
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Primary => serializer.serialize_str("primary"),
+            Self::Number(number) => serializer.serialize_u64(*number as u64),
         }
     }
 }

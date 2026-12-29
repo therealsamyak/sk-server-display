@@ -15,7 +15,7 @@ impl StatusPicker {
     pub(in crate::wallpaper::picker) fn wallpaper_artwork(&self, style: WallpaperId) -> Div {
         let thumbnail = self.thumbnails.get(&style);
         let swatch = style
-            .resolve_wallpaper_style(&self.imports)
+            .resolve_wallpaper_style(&self.wallpapers.images)
             .palette
             .background
             .status_color();
@@ -44,7 +44,7 @@ impl StatusPicker {
         adding: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title = style.wallpaper_title(&self.imports);
+        let title = style.wallpaper_title(&self.wallpapers.images);
         let available = self.preview_available(style);
         let artwork = self
             .wallpaper_artwork(style)
@@ -80,7 +80,7 @@ impl StatusPicker {
             ButtonTone::Disabled
         };
         wallpaper_card()
-            .id(SharedString::from(style.wallpaper_key().into_owned()))
+            .id(SharedString::from(style.wallpaper_key()))
             .flex()
             .flex_col()
             .when(style == self.active, |card| {
@@ -128,7 +128,10 @@ impl StatusPicker {
                             }),
                     )
                     .when(
-                        !adding && style.find_imported_wallpaper(&self.imports).is_some(),
+                        !adding
+                            && style
+                                .find_imported_wallpaper(&self.wallpapers.images)
+                                .is_some(),
                         |row| {
                             row.child(
                                 button("edit-wallpaper", "Edit", ButtonTone::Normal)

@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    metrics::config::StatusFeedSpec,
+    metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::{FeedFreshness, FreshnessPolicy, feed_freshness},
     metrics::model::{FeedData, HostMetrics},
 };
@@ -165,7 +165,7 @@ mod tests {
         StatusFeed::new(StatusFeedSpec {
             title: "server".into(),
             source: "local",
-            collector: StatusCollector::Local(LocalCollector::default()),
+            collector: StatusCollector::Local(LocalCollector::new(true)),
             poll_interval: Duration::from_secs(2),
         })
     }

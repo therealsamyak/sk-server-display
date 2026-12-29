@@ -8,13 +8,11 @@ use std::{
 #[cfg(not(target_os = "linux"))]
 use crate::platform::reload::{await_reload_commit, reject_reload_profile, status_startup_args};
 use crate::{
-    metrics::{
-        StatusBoard, StatusConfig, StatusConfigFile, StatusFeedSpec, default_status_config_path,
-        status_state_path,
-    },
+    config::{StatusConfigFile, T3UsageConfig, default_status_config_path},
+    metrics::{StatusBoard, StatusFeedSpec, build_status_feeds},
     platform::DisplaySelector,
     profile::{export_profile, import_profile},
-    wallpaper::{StatusCarousel, StatusPlayback, find_style_wallpapers},
+    wallpaper::{StatusCarousel, find_style_wallpapers},
 };
 use clap::Parser;
 use gpui::{App, AppContext as _, Application, Entity, Global, QuitMode};
@@ -33,14 +31,19 @@ struct StatusDisplayArgs {
     config: Option<PathBuf>,
 
     /// Display for the status window: `last`, `auto`, `primary`, or a number from 1.
-    #[arg(long, default_value = "last")]
-    display: DisplaySelector,
+    /// Default: `display` in the configuration.
+    #[arg(long)]
+    display: Option<DisplaySelector>,
 
     /// Open as a normal window instead of fullscreen.
     #[arg(long)]
     windowed: bool,
 
-    /// Copy hosts, artwork, and slideshow settings to a new profile directory.
+    /// Check the configuration file, print its problems, and exit with 0 or 2.
+    #[arg(long, conflicts_with_all = ["export_profile", "import_profile", "pair_t3_usage", "check_t3_usage"])]
+    check_config: bool,
+
+    /// Copy the configuration and its images to a new profile directory.
     #[arg(long, value_name = "DIRECTORY", conflicts_with = "import_profile")]
     export_profile: Option<PathBuf>,
 
@@ -65,7 +68,6 @@ impl Global for StatusDisplayRoot {}
 /// Validated configuration and artwork for a new dashboard.
 pub(crate) struct StatusDashboardProfile {
     settings: StatusWindowSettings,
-    config: StatusConfig,
     feeds: Vec<StatusFeedSpec>,
     carousel: StatusCarousel,
 }
@@ -73,20 +75,20 @@ pub(crate) struct StatusDashboardProfile {
 impl StatusDashboardProfile {
     /// Load the profile once, before replacing a running dashboard.
     pub(crate) fn load_dashboard_profile(
-        mut settings: StatusWindowSettings,
-        state_path: Option<PathBuf>,
+        settings: StatusWindowSettings,
+        mut config_file: StatusConfigFile,
     ) -> anyhow::Result<Self> {
-        let (config, feeds) = settings.config_file.load_status_feed_config()?;
-        let playback = StatusPlayback::load_status_playback(state_path.as_deref())?;
-        let wallpapers = config
-            .preset_wallpapers
+        let config = config_file.load_status_config()?;
+        let feeds = build_status_feeds(&config)?;
+        let presets = config
+            .wallpapers
+            .presets
             .as_deref()
             .map(find_style_wallpapers);
         Ok(Self {
             settings,
-            config,
             feeds,
-            carousel: StatusCarousel::new(playback, state_path, wallpapers),
+            carousel: StatusCarousel::new(config, config_file, presets),
         })
     }
 
@@ -97,14 +99,7 @@ impl StatusDashboardProfile {
     ) -> Entity<StatusDisplayApp> {
         let carousel = cx.new(|_| self.carousel);
         let board = StatusBoard::start(self.feeds, carousel.clone(), cx);
-        StatusDisplayApp::start_status_display(
-            board,
-            carousel,
-            self.config,
-            self.settings,
-            controls,
-            cx,
-        )
+        StatusDisplayApp::start_status_display(board, carousel, self.settings, controls, cx)
     }
 }
 
@@ -116,9 +111,9 @@ pub(crate) fn replace_status_dashboard(
 ) -> anyhow::Result<()> {
     let previous = cx.global::<StatusDisplayRoot>().0.clone();
     let dashboard = previous.read(cx);
-    // Keep the camera choice from memory. A failed save can leave an older
-    // choice on disk, such as detection still on after the user turned it off.
-    profile.carousel.state.presence = dashboard.status_presence_settings(cx);
+    if dashboard.camera_off_unsaved(cx) {
+        profile.carousel.keep_camera_off();
+    }
     // Keep camera sleep running with its display power queue and any wake
     // that a sleeping display is owed.
     let controls = dashboard.status_power_controls();
@@ -171,6 +166,10 @@ pub(super) fn run() {
         return;
     }
 
+    if args.check_config {
+        std::process::exit(check_config(args.config));
+    }
+
     if args.export_profile.is_some() || args.import_profile.is_some() {
         if let Err(error) = transfer_profile(&args) {
             log::error!("{error:#}");
@@ -179,18 +178,17 @@ pub(super) fn run() {
         return;
     }
 
-    let state_path = status_state_path(args.config.as_deref());
     let settings = StatusWindowSettings {
-        selector: args.display,
-        start_fullscreen: !args.windowed,
+        display: args.display,
+        windowed: args.windowed,
         inherited_wayland_socket: cfg!(target_os = "linux")
             && std::env::var("WAYLAND_SOCKET")
                 .ok()
                 .and_then(|fd| fd.parse::<u32>().ok())
                 .is_some_and(|fd| PathBuf::from(format!("/proc/self/fd/{fd}")).exists()),
-        config_file: StatusConfigFile::new(args.config),
     };
-    let profile = match StatusDashboardProfile::load_dashboard_profile(settings, state_path) {
+    let config_file = StatusConfigFile::new(args.config);
+    let profile = match StatusDashboardProfile::load_dashboard_profile(settings, config_file) {
         Ok(profile) => profile,
         Err(error) => abort_status_profile(reloading, &error),
     };
@@ -234,17 +232,32 @@ fn abort_status_profile(_reloading: bool, error: &anyhow::Error) -> ! {
     std::process::exit(2);
 }
 
-fn t3_usage_config(
-    config: Option<&std::path::Path>,
-) -> anyhow::Result<crate::metrics::agent_usage::T3UsageConfig> {
-    let config = crate::metrics::load_status_config(config)?;
-    anyhow::ensure!(
-        config.usage_proxy.is_none(),
-        "Configure either usage_proxy or usage_t3."
-    );
-    config
-        .usage_t3
-        .ok_or_else(|| anyhow::anyhow!("Configure usage_t3 first."))
+/// Checks the configuration as a start does, and returns the exit code.
+fn check_config(path: Option<PathBuf>) -> i32 {
+    let mut file = StatusConfigFile::new(path);
+    let checked = file
+        .load_status_config()
+        .and_then(|config| build_status_feeds(&config));
+    let name = file
+        .path()
+        .map_or("config.toml".into(), |path| path.display().to_string());
+    match checked {
+        Ok(_) if file.path().is_some_and(|path| path.exists()) => println!("{name}: OK"),
+        Ok(_) => println!("{name}: no file, so the app uses its defaults"),
+        Err(error) => {
+            println!("{error:#}");
+            return 2;
+        }
+    }
+    0
+}
+
+fn t3_usage_config(config: Option<&std::path::Path>) -> anyhow::Result<T3UsageConfig> {
+    StatusConfigFile::new(config.map(Into::into))
+        .load_status_config()?
+        .ai_usage
+        .t3
+        .ok_or_else(|| anyhow::anyhow!("Configure [ai_usage.t3] first."))
 }
 
 fn pair_t3_usage(config: Option<&std::path::Path>, server: usize) -> anyhow::Result<()> {

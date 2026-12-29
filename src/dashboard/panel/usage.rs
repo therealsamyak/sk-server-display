@@ -5,10 +5,11 @@ use gpui::{AnyElement, Div, FontWeight, Hsla, WeakEntity, div, prelude::*, relat
 
 use super::frame::{feed_panel, summary_panel};
 use super::{FeedPanelView, FeedView, PANEL_LINE_HEIGHT};
+use crate::config::ClockFormat;
 use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
+use crate::metrics::FeedData;
 use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
-use crate::metrics::{ClockFormat, FeedData};
 use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -174,9 +175,9 @@ pub(super) fn usage_panel(
                 .on_click(move |_, _, cx| {
                     let _ = panel.update(cx, |panel, cx| {
                         panel.usage_day = None;
-                        panel.board.update(cx, |board, cx| {
-                            board.choose_usage_range(panel.feed, choice, cx)
-                        });
+                        panel
+                            .board
+                            .update(cx, |board, cx| board.choose_usage_range(choice, cx));
                     });
                 })
                 .child(choice.label())

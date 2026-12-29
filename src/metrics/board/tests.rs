@@ -89,7 +89,7 @@ fn changed_source_starts_fresh() {
 
 #[test]
 fn changed_usage_source_starts_fresh() {
-    let proxy = "[usage_proxy]\nurl = 'http://127.0.0.1:6/usage'\n";
+    let proxy = "[ai_usage.proxy]\nurl = 'http://127.0.0.1:6/usage'\n";
     let feeds = edit_feeds(polled_feeds(LOCAL), &format!("{LOCAL}{proxy}"));
     assert_eq!(fresh_titles(&feeds), ["AI Usage"]);
 }
@@ -117,6 +117,10 @@ fn title_and_show_btop_change_in_place() {
     assert_eq!(feeds[0].spec.title, "Renamed");
     assert!(feeds[0].spec.collector.shows_host_btop());
     assert_eq!(feed_ids(&feeds), before);
+    assert_kept_state(&feeds[0]);
+
+    let feeds = edit_feeds(polled_feeds(LOCAL), &format!("{LOCAL}show_btop = false\n"));
+    assert!(!feeds[0].spec.collector.shows_host_btop());
     assert_kept_state(&feeds[0]);
 }
 

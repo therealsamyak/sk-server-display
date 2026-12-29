@@ -161,8 +161,9 @@ fn outage_timer(s: Scale, theme: StatusTheme, view: &FeedView, time: Option<Outa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::StatusConfig;
     use crate::dashboard::panel::{CardedTailnetDevices, side_panel_height};
-    use crate::metrics::{ServiceHeartbeat, StatusConfig, build_status_feeds};
+    use crate::metrics::{ServiceHeartbeat, build_status_feeds};
     use ServiceState::{Down, Maintenance, Pending, Unknown, Up};
     use time::macros::datetime;
 

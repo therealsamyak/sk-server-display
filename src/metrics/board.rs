@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::{
-    metrics::config::StatusFeedSpec,
     metrics::feed::{FeedId, StatusFeed},
+    metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::FeedFreshness,
     metrics::model::FeedData,
     metrics::{StatusCollector, agent_usage::UsageRange},
@@ -72,7 +72,7 @@ impl StatusBoard {
     pub fn apply_status_feeds(&mut self, mut specs: Vec<StatusFeedSpec>, cx: &mut Context<Self>) {
         for spec in &mut specs {
             if let StatusCollector::Usage(usage) = &mut spec.collector {
-                usage.range = self.carousel.read(cx).state.usage_range;
+                usage.range = self.carousel.read(cx).config.ai_usage.range;
             }
         }
         self.feeds = update_status_feeds(std::mem::take(&mut self.feeds), specs);
@@ -88,24 +88,34 @@ impl StatusBoard {
         self.poll_feeds(false, cx);
     }
 
-    pub fn choose_usage_range(&mut self, id: FeedId, range: UsageRange, cx: &mut Context<Self>) {
-        let Some(feed) = self.feeds.iter_mut().find(|feed| feed.id == id) else {
-            return;
-        };
-        let StatusCollector::Usage(collector) = &mut feed.spec.collector else {
-            return;
-        };
-        if collector.range == range {
+    /// Show and save the usage range that the user selected.
+    pub fn choose_usage_range(&mut self, range: UsageRange, cx: &mut Context<Self>) {
+        if !self.show_usage_range(range, cx) {
             return;
         }
         self.carousel.update(cx, |carousel, _| {
-            let mut next = carousel.state.clone();
-            next.usage_range = range;
-            if let Err(error) = carousel.update_status_playback(next) {
-                log::warn!("could not save usage range: {error}");
-                carousel.state.usage_range = range;
+            if let Err(error) = carousel.change_config(&|config| {
+                config.ai_usage.range = range;
+                Ok(())
+            }) {
+                log::warn!("could not save usage range: {error:#}");
+                carousel.config.ai_usage.range = range;
             }
         });
+    }
+
+    /// Poll another usage range. Returns `false` if the board shows it already.
+    pub fn show_usage_range(&mut self, range: UsageRange, cx: &mut Context<Self>) -> bool {
+        let usage = self
+            .feeds
+            .iter_mut()
+            .find_map(|feed| match &mut feed.spec.collector {
+                StatusCollector::Usage(collector) => Some((feed.id, collector)),
+                _ => None,
+            });
+        let Some((id, collector)) = usage.filter(|(_, collector)| collector.range != range) else {
+            return false;
+        };
         collector.range = range;
         // Keep the last reading and its freshness until the new range arrives.
         // Cancel the old completion so a slow response cannot replace the selected range.
@@ -115,6 +125,7 @@ impl StatusBoard {
         self.start_feed_poll(id, Instant::now(), cx);
         self.schedule_next_poll(cx);
         cx.emit(StatusFeedUpdated { feed: id });
+        true
     }
 
     /// Starts a poll of every feed now, unless one is already running.

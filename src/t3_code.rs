@@ -137,9 +137,7 @@ impl T3Screen {
         let Some(origin) = origin else { return };
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let server = t3_home_folder()
-                .ok()
-                .and_then(|home| running_t3_server(&home));
+            let server = t3_home_folder().and_then(|home| running_t3_server(&home));
             if server != Some(origin) {
                 events.try_send(T3ScreenEvent::ServerGone).ok();
             }
@@ -283,11 +281,16 @@ fn next_command_id() -> u64 {
     LAST_ID.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-fn t3_home_folder() -> Result<PathBuf> {
+fn t3_home_folder() -> Option<PathBuf> {
     std::env::var_os("T3CODE_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(dirs::home_dir()?.join(".t3")))
-        .context("no home folder")
+}
+
+/// Whether this computer can open T3 Code. This call blocks; run it on a
+/// background thread.
+pub(crate) fn t3_code_usable() -> bool {
+    t3_home_folder().is_some_and(|home| desktop_app::t3_code_usable(&home))
 }
 
 fn run_t3_screen(
@@ -296,7 +299,7 @@ fn run_t3_screen(
     events: &async_channel::Sender<T3ScreenEvent>,
 ) -> Result<()> {
     let started = Instant::now();
-    let t3_home = t3_home_folder()?;
+    let t3_home = t3_home_folder().context("no home folder")?;
     let chrome = find_headless_chrome(&t3_home).context(
         "No browser engine found. Open a browser tab in T3 Code once, or install Google Chrome, then try again.",
     )?;

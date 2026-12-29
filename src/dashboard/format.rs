@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
 
-use crate::metrics::{ClockFormat, StatusConfig, TemperatureUnit};
+use crate::config::{ClockFormat, StatusConfig, TemperatureUnit};
 
 /// Clock format and temperature unit from the active configuration.
 #[derive(Clone, Copy)]

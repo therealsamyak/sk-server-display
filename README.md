@@ -28,11 +28,11 @@ Download the file for your device from [GitHub Releases](https://github.com/ther
 
 ## Set it up
 
-The app starts with the clock and a card for your computer. To add the rest, give your coding agent this repository and ask:
+The app starts with the clock and a card for your computer. All settings are in one file, `config.toml`. To add the rest, give your coding agent this repository and ask:
 
 > Set up Server Status Display for me. Follow docs/setup.md, and ask me which computers and services to show.
 
-You can also follow the [setup steps](docs/setup.md) yourself.
+You can also follow the [setup steps](docs/setup.md) yourself. If you used version 0.2 or 0.3.0-rc5, follow the [migration guide](docs/migration.md) first.
 
 ## Use it
 

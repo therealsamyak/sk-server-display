@@ -3,21 +3,12 @@
 use std::{env, net::IpAddr, time::Duration};
 
 use anyhow::{Context as _, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use time::{Date, macros::format_description};
 use ureq::http::Uri;
 
 use super::{TokenBuckets, Tokens, UsageRange, UsageSummary};
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct UsageProxyConfig {
-    url: String,
-    token_env: Option<String>,
-    /// Permit unencrypted HTTP outside loopback and Tailscale.
-    #[serde(default)]
-    allow_http: bool,
-}
+use crate::config::UsageProxyConfig;
 
 pub(super) struct UsageProxy {
     endpoint: Uri,
@@ -98,11 +89,7 @@ impl UsageProxy {
 }
 
 impl UsageProxyConfig {
-    pub(crate) fn clear_credential(&mut self) {
-        self.token_env = None;
-    }
-
-    fn endpoint(&self) -> anyhow::Result<Uri> {
+    pub(crate) fn endpoint(&self) -> anyhow::Result<Uri> {
         let uri = self.url.parse::<Uri>()?;
         let host = uri.host().context("the endpoint needs a host")?;
         ensure!(

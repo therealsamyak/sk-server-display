@@ -20,8 +20,5 @@ pub(crate) use power::{
     BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
     stay_signed_in_supported,
 };
-pub(crate) use presence::{
-    ActiveHours, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceCameraChoice,
-    PresenceSettings, StatusPresence, TimeOfDay,
-};
+pub(crate) use presence::{PresenceCameraChoice, StatusPresence, TimeOfDay};
 pub(crate) use window_front::keep_window_in_front;

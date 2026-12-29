@@ -2,13 +2,12 @@ use super::failing_services::{failing_service_rows, service_row};
 use super::frame::{empty_body, feed_panel, list_row, status_dot};
 use super::layout::SERVICE_SUMMARY_PADDING;
 use super::{CardedTailnetDevices, FeedView};
+use crate::config::TemperatureUnit;
 use crate::dashboard::elements::{centered_row, end_cell, status_column};
 use crate::dashboard::format::{format_status_bytes, format_status_usage, format_temperature};
 use crate::dashboard::service_history::HISTORY_SLOTS;
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::{
-    DiskHealth, DiskState, DiskVolume, FeedData, ServiceHealth, ServiceState, TemperatureUnit,
-};
+use crate::metrics::{DiskHealth, DiskState, DiskVolume, FeedData, ServiceHealth, ServiceState};
 use gpui::{AnyElement, Div, Hsla, PathBuilder, canvas, div, point, prelude::*, relative};
 
 fn list_body(s: Scale, rows: impl IntoIterator<Item = impl IntoElement>) -> AnyElement {

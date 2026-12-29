@@ -10,6 +10,7 @@ mod slideshows;
 
 use std::{
     collections::HashMap,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,9 +21,10 @@ use gpui::{
 };
 
 use crate::{
-    platform::{PresenceSettings, StatusPresence},
-    wallpaper::import::{ImportedWallpaper, WallpaperId},
-    wallpaper::playlist::{PlaylistChoice, PlaylistSettings, StatusPlayback},
+    config::{CameraSleepConfig, ImportedWallpaper, StatusConfig, UpdatesConfig, WallpapersConfig},
+    platform::StatusPresence,
+    wallpaper::import::WallpaperId,
+    wallpaper::playlist::PlaylistChoice,
     wallpaper::style::StatusStyleName,
 };
 
@@ -45,6 +47,11 @@ const PICKER_TEXT: u32 = 0xe8edf2;
 const PICKER_MUTED: u32 = 0xa3b3c4;
 const PICKER_FOCUS: u32 = 0x8dd6ff;
 const PICKER_ERROR: u32 = 0xffb3ab;
+/// One edit by the user. It runs on the newest settings in the file, so it must
+/// change nothing else.
+type WallpapersChange = Box<dyn Fn(&mut WallpapersConfig) -> anyhow::Result<()>>;
+type CameraSleepChange = Box<dyn Fn(&mut CameraSleepConfig)>;
+
 /// User actions that affect the status display or saved slideshow settings.
 pub enum StatusPickerEvent {
     /// Open the wallpaper file chooser.
@@ -54,22 +61,17 @@ pub enum StatusPickerEvent {
         wallpaper: WallpaperId,
         draft: Option<ImportedWallpaper>,
     },
-    /// Persist edits to Favorites and custom slideshows.
-    Save {
-        /// The full slideshow collection after the edit.
-        settings: PlaylistSettings,
-        /// The old and new names when the edit renames a custom slideshow.
-        rename: Option<(String, String)>,
-    },
+    /// Save one edit of Favorites or a custom slideshow.
+    ChangeWallpapers(WallpapersChange),
     /// Start playing the selected slideshow.
     Play {
         /// Slideshow to start.
         choice: PlaylistChoice,
-        /// Settings to persist with the playback selection.
-        settings: PlaylistSettings,
+        /// Time per slide to save with the selection.
+        interval: Option<NonZeroU32>,
     },
-    /// Persist and apply the camera sleep settings.
-    SavePresence { settings: PresenceSettings },
+    /// Save and apply one camera sleep change.
+    ChangeCameraSleep(CameraSleepChange),
     /// Persist and apply the hide app icon choice.
     SaveAppIcon { hidden: bool },
     /// Persist and apply the release candidate choice.
@@ -99,10 +101,9 @@ enum WallpaperThumbnail {
 pub struct StatusPicker {
     active: WallpaperId,
     presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-    imports: Vec<ImportedWallpaper>,
     thumbnails: HashMap<WallpaperId, WallpaperThumbnail>,
     import: Option<import::WallpaperImportForm>,
-    settings: PlaylistSettings,
+    wallpapers: WallpapersConfig,
     page: PickerPage,
     playlist: PlaylistChoice,
     name_form: Option<NameForm>,
@@ -118,8 +119,7 @@ pub struct StatusPicker {
     pub(crate) status_fullscreen: bool,
     /// Hide the Dock icon or taskbar button.
     app_icon_hidden: bool,
-    /// Offer release candidates in the update check.
-    release_candidates: bool,
+    updates: UpdatesConfig,
     list_scroll: ScrollHandle,
     search: Entity<PickerInput>,
     search_query: String,
@@ -139,18 +139,11 @@ impl StatusPicker {
     pub fn new(
         active: WallpaperId,
         presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-        state: StatusPlayback,
+        config: &StatusConfig,
         presence: Entity<StatusPresence>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let StatusPlayback {
-            hide_app_icon: app_icon_hidden,
-            release_candidates,
-            settings,
-            imports,
-            ..
-        } = state;
         let focus = cx.focus_handle();
         let presence_changes = cx.observe(&presence, |_, _, cx| cx.notify());
         focus.focus(window, cx);
@@ -175,10 +168,9 @@ impl StatusPicker {
             _search_changes: search_changes,
             active,
             presets,
-            imports,
             import: None,
             thumbnails: HashMap::new(),
-            settings,
+            wallpapers: config.wallpapers.clone(),
             page,
             playlist: PlaylistChoice::Favorites,
             name_form: None,
@@ -191,8 +183,8 @@ impl StatusPicker {
             active_hours: numeric_inputs(advanced::ACTIVE_HOURS_FIELDS, cx),
             active_hours_validation: None,
             status_fullscreen: false,
-            app_icon_hidden,
-            release_candidates,
+            app_icon_hidden: config.window.hide_app_icon,
+            updates: config.updates.clone(),
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             gallery_press: None,
@@ -222,16 +214,23 @@ impl StatusPicker {
         self.focus.focus(window, cx);
     }
 
-    pub(crate) fn undo_rename(&mut self, old: &str, new: &str) {
-        if let Some(list) = self
-            .settings
-            .slideshows
-            .iter_mut()
-            .find(|list| list.name == new)
-        {
-            list.name = old.to_owned();
-            self.playlist = PlaylistChoice::Custom(old.to_owned());
+    /// Shows the wallpaper settings in use again after a failed save.
+    pub(crate) fn show_saved_wallpapers(
+        &mut self,
+        wallpapers: WallpapersConfig,
+        cx: &mut Context<Self>,
+    ) {
+        // A failed rename keeps the slideshow in its place.
+        let index = self.selected_custom_slideshow();
+        self.wallpapers = wallpapers;
+        if self.wallpapers.slideshow_interval(&self.playlist).is_none() {
+            self.playlist = index
+                .and_then(|index| self.wallpapers.slideshows.get(index))
+                .map_or(PlaylistChoice::Favorites, |list| {
+                    PlaylistChoice::Custom(list.name.clone())
+                });
         }
+        cx.notify();
     }
 
     /// Shows a slideshow persistence error above the current picker page.
@@ -241,7 +240,7 @@ impl StatusPicker {
     }
 
     fn wallpaper_path(&self, style: WallpaperId) -> Option<&Path> {
-        style.wallpaper_path(self.presets.as_deref(), &self.imports)
+        style.wallpaper_path(self.presets.as_deref(), &self.wallpapers.images)
     }
 
     fn preview_available(&self, style: WallpaperId) -> bool {
@@ -253,11 +252,16 @@ impl StatusPicker {
                 ))
     }
 
-    fn save(&self, rename: Option<(String, String)>, cx: &mut Context<Self>) {
-        cx.emit(StatusPickerEvent::Save {
-            settings: self.settings.clone(),
-            rename,
-        });
+    /// Shows an edit in the picker and asks the dashboard to save it.
+    fn change_wallpapers(
+        &mut self,
+        change: impl Fn(&mut WallpapersConfig) -> anyhow::Result<()> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        match change(&mut self.wallpapers) {
+            Ok(()) => cx.emit(StatusPickerEvent::ChangeWallpapers(Box::new(change))),
+            Err(error) => self.save_error = Some(format!("{error:#}")),
+        }
         cx.notify();
     }
 

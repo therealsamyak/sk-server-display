@@ -36,8 +36,8 @@ impl StatusPicker {
         };
         let visible = match self.page {
             PickerPage::Slideshows => self
-                .selected_playlist()
-                .and_then(|playlist| playlist.styles.iter().copied().find_map(pending)),
+                .selected_items()
+                .and_then(|items| items.iter().copied().find_map(pending)),
             PickerPage::Presets | PickerPage::Styles | PickerPage::AddStyles => {
                 self.gallery_entries().find_map(pending)
             }
@@ -46,7 +46,8 @@ impl StatusPicker {
         visible
             .or_else(|| preset_slideshow_styles(self.presets.as_deref()).find_map(pending))
             .or_else(|| {
-                self.imports
+                self.wallpapers
+                    .images
                     .iter()
                     .find_map(|entry| pending(WallpaperId::Imported(entry.id)))
             })
@@ -111,7 +112,8 @@ impl StatusPicker {
         let adding = self.page == PickerPage::AddStyles;
         let show_presets = self.page == PickerPage::Presets;
         let imported = self
-            .imports
+            .wallpapers
+            .images
             .iter()
             .map(|entry| WallpaperId::Imported(entry.id));
         let presets = ALL_STATUS_STYLES
@@ -129,7 +131,7 @@ impl StatusPicker {
             .filter(move |&id| {
                 query.is_empty()
                     || id
-                        .wallpaper_title(&self.imports)
+                        .wallpaper_title(&self.wallpapers.images)
                         .to_lowercase()
                         .contains(query)
             })
@@ -137,7 +139,7 @@ impl StatusPicker {
 
     pub(super) fn has_gallery_search(&self) -> bool {
         matches!(self.page, PickerPage::Presets | PickerPage::AddStyles)
-            || (self.page == PickerPage::Styles && !self.imports.is_empty())
+            || (self.page == PickerPage::Styles && !self.wallpapers.images.is_empty())
     }
 
     fn gallery_search(&self, count: usize, cx: &mut Context<Self>) -> Div {
@@ -180,10 +182,9 @@ impl StatusPicker {
         let entries = self.gallery_entries().collect::<Vec<_>>();
 
         let styles = if adding {
-            self.selected_playlist()
-                .map_or(&[][..], |playlist| playlist.styles.as_slice())
+            self.selected_items().unwrap_or_default()
         } else {
-            &self.settings.favorites.styles
+            &self.wallpapers.favorites
         };
         picker_column()
             .flex_1()
@@ -198,9 +199,7 @@ impl StatusPicker {
                     .child("Import a local PNG or JPEG, or choose the solid background.")
             })
             .when(adding, |body| {
-                let name = self
-                    .selected_playlist()
-                    .map_or("", |playlist| playlist.name.as_str());
+                let name = self.playlist.slideshow_name();
                 body.child(
                     div()
                         .flex()

@@ -27,8 +27,10 @@ struct LocalSampler {
     components: Option<Components>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LocalCollector {
+    /// Show the in-app btop window for this host.
+    pub show_btop: bool,
     sampler: Arc<Mutex<Option<LocalSampler>>>,
     process_watch: Arc<()>,
 }
@@ -56,6 +58,14 @@ impl LocalSampler {
 }
 
 impl LocalCollector {
+    pub fn new(show_btop: bool) -> Self {
+        Self {
+            show_btop,
+            sampler: Arc::default(),
+            process_watch: Arc::default(),
+        }
+    }
+
     /// The btop view holds a weak reference while it needs process samples.
     pub(crate) fn watch_processes(&self) -> std::sync::Weak<()> {
         Arc::downgrade(&self.process_watch)
@@ -170,7 +180,7 @@ mod tests {
 
     #[test]
     fn process_sampling_follows_the_btop_view_across_poll_clones() {
-        let local = LocalCollector::default();
+        let local = LocalCollector::new(true);
         let worker = local.clone();
         assert!(worker.fetch_local_metrics().unwrap().processes.is_empty());
         let watch = local.watch_processes();

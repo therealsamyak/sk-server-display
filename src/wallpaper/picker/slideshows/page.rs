@@ -8,8 +8,9 @@ use super::super::{
     wrapping_picker_row,
 };
 use super::{INTERVAL_FIELDS, NameForm};
-use crate::wallpaper::playlist::{
-    ALL_SLIDESHOW_NAME, PlaylistChoice, StatusPlaylist, preset_slideshow_styles,
+use crate::wallpaper::{
+    import::WallpaperId,
+    playlist::{PlaylistChoice, preset_slideshow_styles},
 };
 
 impl StatusPicker {
@@ -18,7 +19,6 @@ impl StatusPicker {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let favorites = self.settings.favorites.name.as_str();
         let navigation = div()
             .id("slideshow-list")
             .flex()
@@ -28,18 +28,8 @@ impl StatusPicker {
             .gap_2()
             .p_3()
             .overflow_y_scroll()
-            .child(self.slideshow_choice(
-                "all-slideshow",
-                ALL_SLIDESHOW_NAME,
-                PlaylistChoice::All,
-                cx,
-            ))
-            .child(self.slideshow_choice(
-                "slideshow-Favorites",
-                favorites,
-                PlaylistChoice::Favorites,
-                cx,
-            ))
+            .child(self.slideshow_choice("all-slideshow", PlaylistChoice::All, cx))
+            .child(self.slideshow_choice("slideshow-Favorites", PlaylistChoice::Favorites, cx))
             .child(
                 button(
                     "new-slideshow",
@@ -52,10 +42,9 @@ impl StatusPicker {
                     picker.show_name_form(NameForm::Create, window, cx);
                 })),
             )
-            .children(self.settings.slideshows.iter().map(|playlist| {
+            .children(self.wallpapers.slideshows.iter().map(|playlist| {
                 self.slideshow_choice(
                     format!("slideshow-{}", playlist.name),
-                    &playlist.name,
                     PlaylistChoice::Custom(playlist.name.clone()),
                     cx,
                 )
@@ -74,8 +63,8 @@ impl StatusPicker {
             } else if self.playlist == PlaylistChoice::All {
                 Some(self.all_slideshow(columns, cx))
             } else {
-                self.selected_playlist()
-                    .map(|playlist| self.playlist_editor(playlist, columns, cx))
+                self.selected_items()
+                    .map(|items| self.playlist_editor(items, columns, cx))
             });
 
         div()
@@ -98,17 +87,20 @@ impl StatusPicker {
     fn slideshow_choice(
         &self,
         id: impl Into<ElementId>,
-        name: &str,
         choice: PlaylistChoice,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let selected = choice == self.playlist && !matches!(self.name_form, Some(NameForm::Create));
-        button(id, name.to_owned(), selected_tone(selected))
-            .aria_selected(selected)
-            .justify_start()
-            .on_click(cx.listener(move |picker, _, window, cx| {
-                picker.select_playlist(choice.clone(), window, cx);
-            }))
+        button(
+            id,
+            choice.slideshow_name().to_owned(),
+            selected_tone(selected),
+        )
+        .aria_selected(selected)
+        .justify_start()
+        .on_click(cx.listener(move |picker, _, window, cx| {
+            picker.select_playlist(choice.clone(), window, cx);
+        }))
     }
 
     fn all_slideshow(&self, columns: u16, cx: &mut Context<Self>) -> Div {
@@ -119,7 +111,7 @@ impl StatusPicker {
             .gap_4()
             .child(
                 picker_heading_row()
-                    .child(picker_heading(ALL_SLIDESHOW_NAME))
+                    .child(picker_heading(self.playlist.slideshow_name().to_owned()))
                     .child(self.play_slideshow_button(can_play, cx)),
             )
             .when(!can_play, |editor| {
@@ -136,7 +128,7 @@ impl StatusPicker {
                         .px_2()
                         .py_1()
                         .text_sm()
-                        .child(style.wallpaper_title(&self.imports)),
+                        .child(style.wallpaper_title(&self.wallpapers.images)),
                 )
             })))
     }
@@ -196,16 +188,8 @@ impl StatusPicker {
             )
     }
 
-    fn playlist_editor(
-        &self,
-        playlist: &StatusPlaylist,
-        columns: u16,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let can_play = playlist
-            .styles
-            .iter()
-            .any(|style| self.preview_available(*style));
+    fn playlist_editor(&self, items: &[WallpaperId], columns: u16, cx: &mut Context<Self>) -> Div {
+        let can_play = items.iter().any(|style| self.preview_available(*style));
         let actions = wrapping_picker_row()
             .when(self.playlist != PlaylistChoice::Favorites, |row| {
                 row.child(
@@ -228,7 +212,7 @@ impl StatusPicker {
             .child(
                 picker_heading_row()
                     .flex_wrap()
-                    .child(picker_heading(playlist.name.clone()))
+                    .child(picker_heading(self.playlist.slideshow_name().to_owned()))
                     .child(actions),
             )
             .child(Self::duration_editor(
@@ -237,6 +221,6 @@ impl StatusPicker {
                 (save, self.validation),
                 cx,
             ))
-            .child(self.play_order_editor(&playlist.styles, columns, cx))
+            .child(self.play_order_editor(items, columns, cx))
     }
 }

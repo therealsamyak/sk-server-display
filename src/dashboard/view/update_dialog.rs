@@ -3,7 +3,7 @@
 mod dialog;
 
 #[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use crate::config::StatusConfigFile;
 #[cfg(not(target_os = "linux"))]
 use std::process::ChildStdin;
 use std::time::Instant;
@@ -26,7 +26,7 @@ use super::{StatusReleaseCheck, StatusView};
 
 enum StatusProcessLaunch {
     #[cfg(target_os = "linux")]
-    Reload(super::super::StatusWindowSettings, Option<PathBuf>),
+    Reload(super::super::StatusWindowSettings, StatusConfigFile),
     #[cfg(not(target_os = "linux"))]
     Reload,
     Install(ReleaseUpdate),
@@ -170,7 +170,7 @@ impl StatusView {
             .controller
             .read_with(cx, |app, cx| app.status_reload_inputs(cx))
         {
-            Ok((settings, state_path)) => StatusProcessLaunch::Reload(settings, state_path),
+            Ok((settings, config_file)) => StatusProcessLaunch::Reload(settings, config_file),
             Err(error) => {
                 log::debug!("dashboard closed before reload: {error:#}");
                 return;
@@ -236,8 +236,8 @@ impl StatusView {
         let process = cx.background_spawn(async move {
             match launch {
                 #[cfg(target_os = "linux")]
-                StatusProcessLaunch::Reload(settings, state_path) => {
-                    StatusDashboardProfile::load_dashboard_profile(settings, state_path)
+                StatusProcessLaunch::Reload(settings, config_file) => {
+                    StatusDashboardProfile::load_dashboard_profile(settings, config_file)
                         .map(Box::new)
                         .map(PreparedStatusProcess::Reload)
                 }

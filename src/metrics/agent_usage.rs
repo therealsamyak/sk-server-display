@@ -10,13 +10,14 @@ use std::time::SystemTime;
 
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
+use crate::config::{AiUsageConfig, T3UsageConfig};
+
 mod proxy;
 use proxy::UsageProxy;
-pub(crate) use proxy::UsageProxyConfig;
 
 mod t3;
 use t3::T3Usage;
-pub(crate) use t3::T3UsageConfig;
+pub(crate) use t3::{check_t3_servers, check_t3_time_zone};
 
 mod records;
 #[cfg(test)]
@@ -141,14 +142,16 @@ impl fmt::Debug for UsageCollector {
 }
 
 impl UsageCollector {
-    pub fn new(proxy: Option<UsageProxyConfig>, t3: Option<T3UsageConfig>) -> anyhow::Result<Self> {
+    pub fn new(config: &AiUsageConfig) -> anyhow::Result<Self> {
         Ok(Self {
-            range: UsageRange::default(),
-            source: match (proxy, t3) {
+            range: config.range,
+            source: match (config.proxy.clone(), config.t3.clone()) {
                 (Some(config), None) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
                 (None, Some(config)) => Source::T3(Arc::new(T3Usage::new(config)?)),
                 (None, None) => Source::Local(Arc::default()),
-                (Some(_), Some(_)) => anyhow::bail!("configure either usage_proxy or usage_t3"),
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("use only one of [ai_usage.t3] and [ai_usage.proxy]")
+                }
             },
         })
     }

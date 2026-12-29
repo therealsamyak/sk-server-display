@@ -145,7 +145,8 @@ impl StatusDisplayApp {
         let release_check = self.release_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        let hide_app_icon = HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).state.hide_app_icon;
+        let hide_app_icon =
+            HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).config.window.hide_app_icon;
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.

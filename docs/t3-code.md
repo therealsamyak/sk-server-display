@@ -1,6 +1,6 @@
 # Use T3 Code in the dashboard
 
-The **T3 Code** button below **Settings** opens the full T3 Code interface in a window inside the dashboard, with your own projects and threads. It works on Windows, macOS and Linux.
+The **T3 Code** button below **Settings** shows when T3 Code is on this computer. It opens the full T3 Code interface in a window inside the dashboard, with your own projects and threads. It works on Windows, macOS and Linux.
 
 You need [T3 Code](https://t3.codes/) on the same computer:
 

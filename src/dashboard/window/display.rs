@@ -99,7 +99,7 @@ impl StatusDisplayApp {
         self.schedule_display_reconcile(Duration::ZERO, cx);
     }
 
-    fn schedule_display_reconcile(&mut self, delay: Duration, cx: &mut Context<Self>) {
+    pub(super) fn schedule_display_reconcile(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.reconcile_task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;

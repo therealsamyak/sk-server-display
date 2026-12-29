@@ -13,13 +13,14 @@ use super::{
 };
 use crate::dashboard::elements::{centered_row, status_column, status_text};
 use crate::{
+    config::ClockFormat,
     dashboard::{
         format::{DisplayFormats, format_status_age, format_status_clock, format_status_date},
         panel::{FeedPanelView, MIN_EXPANDED_HEIGHT, expanded_panel_height, side_panel_height},
         redraw::StatusRedrawTimer,
         theme::{HOST_CARD_HEIGHT, PANEL_GAP, Scale, StatusLayout, StatusTheme},
     },
-    metrics::{ClockFormat, FeedData, FeedFreshness, FeedId, StatusCollector, StatusFeed},
+    metrics::{FeedData, FeedFreshness, FeedId, StatusCollector, StatusFeed},
     wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, WallpaperId},
 };
 
@@ -122,9 +123,9 @@ pub(super) fn control_button_height(s: Scale) -> Pixels {
     px(44.).max(s(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.))
 }
 
-/// Space for Settings and T3 Code above the content at the top right.
-fn permanent_controls_space(s: Scale) -> Pixels {
-    (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * 2.
+/// Space above the content at the top right for Settings, and T3 Code below it.
+fn permanent_controls_space(s: Scale, t3_code: bool) -> Pixels {
+    (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * if t3_code { 2. } else { 1. }
 }
 
 /// Scale and theme used by the top controls and modal actions.
@@ -448,7 +449,11 @@ impl StatusView {
             .items_start()
             .gap(s(32.))
             .child(clock)
-            .child(notices.items_end().pt(permanent_controls_space(s)));
+            .child(
+                notices
+                    .items_end()
+                    .pt(permanent_controls_space(s, self.shows_t3_code_button())),
+            );
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
@@ -579,7 +584,10 @@ impl StatusView {
             .p(s(SCREEN_PADDING))
             .children(left_area)
             .child(div().flex_1())
-            .children(right_area.map(|area| area.pt(permanent_controls_space(s))))
+            .children(
+                right_area
+                    .map(|area| area.pt(permanent_controls_space(s, self.shows_t3_code_button()))),
+            )
     }
 }
 

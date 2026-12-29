@@ -10,9 +10,9 @@ use gpui::{App, Context, Window};
 use super::{
     PickerPage, StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs,
 };
-use crate::wallpaper::{
-    import::WallpaperId,
-    playlist::{ALL_SLIDESHOW_NAME, PlaylistChoice, StatusPlaylist},
+use crate::{
+    config::{StatusPlaylist, slideshow_name_problem},
+    wallpaper::{import::WallpaperId, playlist::PlaylistChoice},
 };
 
 const MINUTES_PER_HOUR: u32 = 60;
@@ -30,42 +30,60 @@ pub(super) enum NameForm {
 }
 
 impl StatusPicker {
-    pub(super) fn selected_playlist(&self) -> Option<&StatusPlaylist> {
-        self.settings.selected_playlist(&self.playlist)
+    /// Play order of the selected slideshow. All has none.
+    pub(super) fn selected_items(&self) -> Option<&[WallpaperId]> {
+        self.wallpapers.slideshow_items(&self.playlist)
     }
 
-    pub(super) fn selected_playlist_mut(&mut self) -> Option<&mut StatusPlaylist> {
-        match &self.playlist {
-            PlaylistChoice::All => None,
-            PlaylistChoice::Favorites => Some(&mut self.settings.favorites),
-            PlaylistChoice::Custom(name) => self
-                .settings
-                .slideshows
-                .iter_mut()
-                .find(|playlist| &playlist.name == name),
-        }
+    /// Position of the selected slideshow in the user's list.
+    pub(super) fn selected_custom_slideshow(&self) -> Option<usize> {
+        let PlaylistChoice::Custom(name) = &self.playlist else {
+            return None;
+        };
+        let slideshows = &self.wallpapers.slideshows;
+        slideshows.iter().position(|list| &list.name == name)
     }
 
     pub(super) fn toggle_style(&mut self, style: WallpaperId, cx: &mut Context<Self>) {
-        let can_add = self.preview_available(style);
-        let styles = match self.page {
-            PickerPage::Styles | PickerPage::Presets => &mut self.settings.favorites.styles,
-            PickerPage::AddStyles => {
-                let Some(playlist) = self.selected_playlist_mut() else {
-                    return;
-                };
-                &mut playlist.styles
-            }
+        let choice = match self.page {
+            PickerPage::Styles | PickerPage::Presets => PlaylistChoice::Favorites,
+            PickerPage::AddStyles => self.playlist.clone(),
             PickerPage::Slideshows | PickerPage::Import | PickerPage::Advanced => return,
         };
-        if let Some(index) = styles.iter().position(|entry| *entry == style) {
-            styles.remove(index);
-        } else if can_add {
-            styles.push(style);
-        } else {
+        let Some(items) = self.wallpapers.slideshow_items(&choice) else {
             return;
+        };
+        if items.contains(&style) {
+            self.remove_from_slideshow(choice, style, cx);
+        } else if self.preview_available(style) {
+            self.change_wallpapers(
+                move |wallpapers| {
+                    let items = wallpapers.slideshow_items_mut(&choice)?;
+                    if !items.contains(&style) {
+                        items.push(style);
+                    }
+                    Ok(())
+                },
+                cx,
+            );
         }
-        self.save(None, cx);
+    }
+
+    fn remove_from_slideshow(
+        &mut self,
+        choice: PlaylistChoice,
+        style: WallpaperId,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_wallpapers(
+            move |wallpapers| {
+                wallpapers
+                    .slideshow_items_mut(&choice)?
+                    .retain(|id| *id != style);
+                Ok(())
+            },
+            cx,
+        );
     }
 
     fn select_playlist(&mut self, choice: PlaylistChoice, window: &Window, cx: &mut Context<Self>) {
@@ -77,8 +95,10 @@ impl StatusPicker {
     }
 
     pub(super) fn reset_interval(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(playlist) = self.selected_playlist() {
-            let minutes = playlist.interval_minutes.get();
+        if self.playlist != PlaylistChoice::All
+            && let Some(minutes) = self.wallpapers.slideshow_interval(&self.playlist)
+        {
+            let minutes = minutes.get();
             let parts = [
                 minutes / MINUTES_PER_DAY,
                 minutes % MINUTES_PER_DAY / MINUTES_PER_HOUR,
@@ -103,33 +123,39 @@ impl StatusPicker {
         NonZeroU32::new(minutes)
     }
 
-    fn apply_interval(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(interval) = self.read_interval(cx) else {
-            self.validation = Some("Enter at least one minute. Use 0–23 hours and 0–59 minutes.");
-            cx.notify();
-            return false;
-        };
-        self.validation = None;
-        let Some(playlist) = self.selected_playlist_mut() else {
-            return false;
-        };
-        playlist.interval_minutes = interval;
-        true
+    /// The entered interval. Shows a hint if it is not valid.
+    fn checked_interval(&mut self, cx: &mut Context<Self>) -> Option<NonZeroU32> {
+        let interval = self.read_interval(cx);
+        self.validation = interval
+            .is_none()
+            .then_some("Enter at least one minute. Use 0–23 hours and 0–59 minutes.");
+        cx.notify();
+        interval
     }
 
     fn save_interval(&mut self, cx: &mut Context<Self>) {
-        if self.apply_interval(cx) {
-            self.save(None, cx);
+        if let Some(interval) = self.checked_interval(cx) {
+            let choice = self.playlist.clone();
+            self.change_wallpapers(
+                move |wallpapers| wallpapers.set_slideshow_interval(&choice, interval),
+                cx,
+            );
         }
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
-        if self.playlist == PlaylistChoice::All || self.apply_interval(cx) {
-            cx.emit(StatusPickerEvent::Play {
-                choice: self.playlist.clone(),
-                settings: self.settings.clone(),
-            });
-        }
+        let interval = if self.playlist == PlaylistChoice::All {
+            None
+        } else {
+            let Some(interval) = self.checked_interval(cx) else {
+                return;
+            };
+            Some(interval)
+        };
+        cx.emit(StatusPickerEvent::Play {
+            choice: self.playlist.clone(),
+            interval,
+        });
     }
 
     pub(super) fn clear_name_form(&mut self) {
@@ -142,10 +168,10 @@ impl StatusPicker {
         let name = match form {
             NameForm::Create => String::new(),
             NameForm::Rename => {
-                let Some(playlist) = self.selected_playlist() else {
+                let PlaylistChoice::Custom(name) = &self.playlist else {
                     return;
                 };
-                playlist.name.clone()
+                name.clone()
             }
         };
         self.name_form = Some(form);
@@ -158,56 +184,42 @@ impl StatusPicker {
     }
 
     fn save_name(&mut self, form: NameForm, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).picker_input_text().trim();
-        if name.is_empty() {
-            self.validation = Some("Enter a slideshow name.");
-            cx.notify();
-            return;
-        }
-        let normalized = name.to_lowercase();
-        let taken = name.eq_ignore_ascii_case(ALL_SLIDESHOW_NAME)
-            || normalized == self.settings.favorites.name.to_lowercase()
-            || self.settings.slideshows.iter().any(|playlist| {
-                let same_list = matches!(form, NameForm::Rename)
-                    && matches!(&self.playlist, PlaylistChoice::Custom(name) if name == &playlist.name);
-                !same_list && playlist.name.to_lowercase() == normalized
-            });
-        if taken {
-            self.validation = Some("A slideshow already uses this name.");
-            cx.notify();
-            return;
-        }
-        let name = name.to_owned();
-        let rename = match form {
-            NameForm::Create => {
-                self.settings
-                    .slideshows
-                    .push(StatusPlaylist::empty_playlist(name.clone()));
-                None
-            }
-            NameForm::Rename => {
-                let Some(playlist) = self.selected_playlist_mut() else {
-                    return;
-                };
-                if playlist.name == name {
-                    None
-                } else {
-                    let old_name = std::mem::replace(&mut playlist.name, name.clone());
-                    Some((old_name, name.clone()))
-                }
-            }
+        let name = self.name.read(cx).picker_input_text().trim().to_owned();
+        let renamed = match form {
+            NameForm::Create => None,
+            NameForm::Rename => self.selected_custom_slideshow(),
         };
+        let slideshows = self.wallpapers.slideshows.iter().enumerate();
+        let others = slideshows
+            .filter(|(index, _)| Some(*index) != renamed)
+            .map(|(_, list)| list.name.as_str());
+        if let Some(problem) = slideshow_name_problem(&name, others) {
+            self.validation = Some(problem);
+            cx.notify();
+            return;
+        }
+        let old_name = renamed.map(|index| self.wallpapers.slideshows[index].name.clone());
+        let new_name = name.clone();
+        self.change_wallpapers(
+            move |wallpapers| {
+                let Some(old_name) = &old_name else {
+                    let playlist = StatusPlaylist::empty_playlist(new_name.clone());
+                    wallpapers.slideshows.push(playlist);
+                    return Ok(());
+                };
+                wallpapers.custom_slideshow_mut(old_name)?.name = new_name.clone();
+                if wallpapers.play.as_ref() == Some(&PlaylistChoice::Custom(old_name.clone())) {
+                    wallpapers.play = Some(PlaylistChoice::Custom(new_name.clone()));
+                }
+                Ok(())
+            },
+            cx,
+        );
         self.select_playlist(PlaylistChoice::Custom(name), window, cx);
         self.focus_status_picker(window, cx);
-        self.save(rename, cx);
     }
 
-    fn remove_style(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(playlist) = self.selected_playlist_mut()
-            && index < playlist.styles.len()
-        {
-            playlist.styles.remove(index);
-            self.save(None, cx);
-        }
+    fn remove_style(&mut self, style: WallpaperId, cx: &mut Context<Self>) {
+        self.remove_from_slideshow(self.playlist.clone(), style, cx);
     }
 }

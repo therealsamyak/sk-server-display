@@ -10,6 +10,7 @@ mod feeds;
 mod fullscreen;
 mod layout;
 mod slideshow_swipe;
+mod t3_code_button;
 mod toolbar;
 mod update_dialog;
 
@@ -21,6 +22,7 @@ use gpui::{
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
+    config::StatusConfig,
     fonts::STATUS_MONO_FONT_FAMILY,
     metrics::StatusBoard,
     platform::{
@@ -120,6 +122,9 @@ pub struct StatusView {
     btop: Option<BtopSession>,
     t3_code: Option<T3CodeSession>,
     t3_code_files: T3CodeFiles,
+    /// T3 Code can open on this computer, and the configuration has it on.
+    t3_code_usable: bool,
+    t3_code_check: Option<Task<()>>,
     pointer_pressed: bool,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
@@ -190,6 +195,8 @@ impl StatusView {
             btop: None,
             t3_code: None,
             t3_code_files: T3CodeFiles::default(),
+            t3_code_usable: false,
+            t3_code_check: None,
             pointer_pressed: false,
             card_stacks: CardStacks::default(),
             swipe: None,
@@ -211,6 +218,7 @@ impl StatusView {
             window_subscriptions: Self::observe_status_window(window, cx),
         };
         view.update_feed_panels(cx);
+        view.update_t3_code_button(cx);
         view
     }
 
@@ -282,18 +290,27 @@ impl StatusView {
         cx.notify();
     }
 
+    /// Save one choice of the user in the configuration.
+    fn change_config(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut StatusConfig),
+    ) -> anyhow::Result<()> {
+        self.carousel.update(cx, |carousel, _| {
+            carousel.change_config(&|config| {
+                change(config);
+                Ok(())
+            })
+        })
+    }
+
     /// Save the stay awake choice, then apply it. Retry keeps the choice on.
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         let keep_awake = matches!(
             self.settings.power.read(cx).idle_power_state(),
             IdlePowerState::Off | IdlePowerState::Failed
         );
-        let saved = self.carousel.update(cx, |carousel, _| {
-            let mut next = carousel.state.clone();
-            next.keep_awake = keep_awake;
-            carousel.update_status_playback(next)
-        });
-        match saved {
+        match self.change_config(cx, |config| config.power.keep_awake = keep_awake) {
             Ok(()) => self
                 .settings
                 .power
@@ -324,16 +341,17 @@ impl StatusView {
     /// Apply a validated profile after the board took its feeds.
     pub fn apply_status_profile(
         &mut self,
-        presets_changed: bool,
+        wallpapers_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.update_feed_panels(cx);
-        if presets_changed {
+        if wallpapers_changed {
             self.swipe = None;
             self.incoming_panels = None;
-            self.reload_preset_wallpapers(window, cx);
+            self.reload_wallpapers(window, cx);
         }
+        self.update_t3_code_button(cx);
         self.refresh_failed = false;
         cx.notify();
     }

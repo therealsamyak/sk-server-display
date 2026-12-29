@@ -12,9 +12,10 @@ use super::controls::{
     settings_switch_row,
 };
 use super::{
-    ACTIVE_HOURS_FIELDS, ActiveHours, PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker,
-    StatusPickerEvent, presence_camera_labels, presence_camera_selected,
+    ACTIVE_HOURS_FIELDS, PRESENCE_TIMEOUT_FIELDS, StatusPicker, StatusPickerEvent,
+    presence_camera_labels, presence_camera_selected,
 };
+use crate::config::{ActiveHours, CameraSleepConfig};
 use crate::platform::{
     AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported,
 };
@@ -40,7 +41,9 @@ impl StatusPicker {
                     .max_w(px(SETTINGS_CARD_WIDTH))
                     .mx_auto()
                     .child(self.sleep_section(cx))
-                    .child(self.updates_section(cx))
+                    .when(self.updates.check, |page| {
+                        page.child(self.updates_section(cx))
+                    })
                     .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
@@ -116,9 +119,9 @@ impl StatusPicker {
     }
 
     /// Active hours switch, and the start and end while it is on.
-    fn active_hours_section(&self, hours: ActiveHours, cx: &mut Context<Self>) -> Div {
+    fn active_hours_section(&self, hours: Option<ActiveHours>, cx: &mut Context<Self>) -> Div {
         let label = "Active hours";
-        let help = if hours.enabled {
+        let help = if let Some(hours) = hours {
             format!(
                 "The screen is always on from {} to {}{}, and the camera is off. At other times, the camera turns the screen on and off.",
                 hours.start,
@@ -136,14 +139,14 @@ impl StatusPicker {
             .gap_2()
             .child(settings_switch_row(
                 label,
-                settings_switch("active-hours-switch", label, hours.enabled).on_click(cx.listener(
-                    |picker, _, window, cx| {
+                settings_switch("active-hours-switch", label, hours.is_some()).on_click(
+                    cx.listener(|picker, _, window, cx| {
                         picker.toggle_active_hours(window, cx);
-                    },
-                )),
+                    }),
+                ),
             ))
             .child(settings_help(help))
-            .when(hours.enabled, |section| {
+            .when(hours.is_some(), |section| {
                 section.child(Self::duration_editor(
                     "Always on",
                     self.active_hours.iter().zip(ACTIVE_HOURS_FIELDS),
@@ -177,13 +180,13 @@ impl StatusPicker {
     /// Release candidate switch.
     fn updates_section(&self, cx: &mut Context<Self>) -> Div {
         let label = "Get release candidates";
-        let enabled = self.release_candidates;
+        let enabled = self.updates.release_candidates;
         settings_card("Updates")
             .child(settings_switch_row(
                 label,
                 settings_switch("release-candidates-switch", label, enabled).on_click(cx.listener(
                     move |picker, _, _, cx| {
-                        picker.release_candidates = !enabled;
+                        picker.updates.release_candidates = !enabled;
                         cx.emit(StatusPickerEvent::SaveReleaseCandidates { enabled: !enabled });
                         cx.notify();
                     },
@@ -212,7 +215,7 @@ impl StatusPicker {
 
     fn camera_choices(
         &self,
-        settings: &PresenceSettings,
+        settings: &CameraSleepConfig,
         cameras: &[PresenceCameraChoice],
         cx: &mut Context<Self>,
     ) -> Div {
@@ -224,10 +227,7 @@ impl StatusPicker {
             .map(|(index, (camera, label))| {
                 let selected =
                     presence_camera_selected(settings.camera.as_deref(), index, &camera.id);
-                let choice = PresenceSettings {
-                    camera: Some(camera.id.clone()),
-                    ..settings.clone()
-                };
+                let id = camera.id.clone();
                 button(
                     SharedString::from(format!("sleep-camera-{index}")),
                     label,
@@ -236,7 +236,11 @@ impl StatusPicker {
                 .max_w_full()
                 .aria_selected(selected)
                 .on_click(cx.listener(move |picker, _, _, cx| {
-                    picker.save_presence(choice.clone(), cx);
+                    let id = id.clone();
+                    picker.change_camera_sleep(
+                        move |settings| settings.camera = Some(id.clone()),
+                        cx,
+                    );
                 }))
             });
         picker_column()

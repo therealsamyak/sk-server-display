@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext as _, Context, Task};
 use semver::Version;
 
+use crate::config::UpdatesConfig;
 use crate::platform::release::{ReleaseCheck, ReleaseUpdate, check_display_release};
 
 const RELEASE_CACHE_LIFETIME: Duration = Duration::from_secs(300);
@@ -12,8 +13,7 @@ const RELEASE_CACHE_LIFETIME: Duration = Duration::from_secs(300);
 /// Confirmed release availability and the metadata for the latest request.
 #[derive(Default)]
 pub(super) struct StatusReleaseCheck {
-    /// Also offer release candidates.
-    release_candidates: bool,
+    updates: UpdatesConfig,
     known_version: Option<Version>,
     state: ReleaseCheckState,
 }
@@ -32,33 +32,34 @@ enum ReleaseCheckState {
 }
 
 impl StatusReleaseCheck {
-    pub(super) fn new(release_candidates: bool) -> Self {
+    pub(super) fn new(updates: UpdatesConfig) -> Self {
         Self {
-            release_candidates,
+            updates,
             ..Self::default()
         }
     }
 
     /// Apply the saved choice. A change drops the old result and checks again.
-    pub(super) fn set_release_candidates(
-        &mut self,
-        release_candidates: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.release_candidates == release_candidates {
+    pub(super) fn apply_updates_config(&mut self, updates: UpdatesConfig, cx: &mut Context<Self>) {
+        if self.updates == updates {
             return;
         }
-        *self = Self::new(release_candidates);
+        *self = Self::new(updates);
         self.start_release_check(cx);
         cx.notify();
     }
 
+    /// Whether the user wants update checks and the version button.
+    pub(super) fn checks_for_updates(&self) -> bool {
+        self.updates.check
+    }
+
     /// Start a check, or reuse the check that is already running.
     pub(super) fn start_release_check(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.state, ReleaseCheckState::Checking { .. }) {
+        if !self.updates.check || matches!(self.state, ReleaseCheckState::Checking { .. }) {
             return;
         }
-        let release_candidates = self.release_candidates;
+        let release_candidates = self.updates.release_candidates;
         let check = cx.background_spawn(async move {
             check_display_release(release_candidates).map_err(|error| format!("{error:#}"))
         });

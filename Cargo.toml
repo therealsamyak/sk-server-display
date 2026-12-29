@@ -37,7 +37,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.144"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde"] }
 ureq = { version = "3", features = ["json"] }
-toml = "1.2.2"
+toml = { version = "1.2.2", features = ["preserve_order"] }
+# Settings writes into `config.toml` and keeps the comments of the user.
+toml_edit = { version = "0.25", features = ["serde"] }
 dirs = "7.0.0"
 # GPUI already builds `image` with these decoders. The status display uses it
 # to scale the wallpaper to the display size before upload.

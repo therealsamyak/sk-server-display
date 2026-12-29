@@ -15,7 +15,7 @@ use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::metrics::{config::TAILNET_POLL_INTERVAL, model::TailnetDevice};
+use crate::metrics::{feed_spec::TAILNET_POLL_INTERVAL, model::TailnetDevice};
 
 /// Time that one `tailscale status --json` result stays valid for other
 /// feeds. The tailnet feed and the host cards poll at the same time, so they

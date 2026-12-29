@@ -280,20 +280,23 @@ impl StatusView {
                 cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
             ))
             // A wallpaper preview hides the T3 Code window.
-            .when(self.preview.is_none(), |column| {
-                column.child(
-                    controls
-                        .control_button(
-                            "open-t3-code",
-                            T3_CODE_LABEL,
-                            cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
-                        )
-                        .absolute()
-                        .top(relative(1.))
-                        .mt((controls.s)(TOOLBAR_CONTROL_GAP))
-                        .left_0(),
-                )
-            })
+            .when(
+                self.shows_t3_code_button() && self.preview.is_none(),
+                |column| {
+                    column.child(
+                        controls
+                            .control_button(
+                                "open-t3-code",
+                                T3_CODE_LABEL,
+                                cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+                            )
+                            .absolute()
+                            .top(relative(1.))
+                            .mt((controls.s)(TOOLBAR_CONTROL_GAP))
+                            .left_0(),
+                    )
+                },
+            )
     }
 
     fn window_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
@@ -314,7 +317,10 @@ impl StatusView {
                     .aria_label(awake_description),
             )
             .child(self.refresh_controls(controls, cx))
-            .child(self.version_control(controls, cx))
+            .when(
+                self.settings.release_check.read(cx).checks_for_updates(),
+                |row| row.child(self.version_control(controls, cx)),
+            )
             .child(controls.control_button(
                 "control-quit",
                 QUIT_LABEL,

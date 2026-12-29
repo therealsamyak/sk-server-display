@@ -11,8 +11,9 @@ use anyhow::{Context as _, ensure};
 use image::{ImageFormat, ImageReader};
 
 use crate::{
-    metrics::{StatusConfig, build_status_feeds, load_status_config, status_state_path},
-    wallpaper::{StatusPlayback, read_style_wallpapers},
+    config::{StatusConfig, StatusConfigFile, status_config_text},
+    metrics::build_status_feeds,
+    wallpaper::read_style_wallpapers,
 };
 
 /// Filename of the configuration in a portable profile.
@@ -30,16 +31,13 @@ pub fn import_profile(source: &Path, destination: &Path) -> anyhow::Result<()> {
         .context("cannot find portable profile")?;
     ensure!(source.is_dir(), "select a portable profile directory");
     let config = source.join(PROFILE_CONFIG_NAME);
-    let state = status_state_path(Some(&config)).context("profile has no state path")?;
-    for file in [&config, &state] {
-        portable_asset(file, Some(&source))
-            .with_context(|| format!("cannot read portable profile file {}", file.display()))?;
-        ensure!(
-            file.is_file(),
-            "portable profile is missing {}",
-            file.display()
-        );
-    }
+    portable_asset(&config, Some(&source))
+        .with_context(|| format!("cannot read portable profile file {}", config.display()))?;
+    ensure!(
+        config.is_file(),
+        "portable profile is missing {}",
+        config.display()
+    );
     copy_profile(Some(&config), destination, Some(&source))
 }
 
@@ -56,28 +54,22 @@ fn copy_profile(
         "choose a new profile directory: {}",
         destination.display()
     );
-    ensure!(
-        status_state_path(Some(&config_path)).as_deref() != Some(config_path.as_path()),
-        "the configuration filename cannot be the same as the state file"
-    );
 
     let source = source
         .map(std::path::absolute)
         .transpose()
         .context("cannot resolve source profile")?;
-    let mut config = load_status_config(source.as_deref())?;
+    let mut config = StatusConfigFile::new(source).load_status_config()?;
     if portable_root.is_some() {
         // Imported settings must not choose an executable or a credential on this machine.
         config.tailscale.command = StatusConfig::default().tailscale.command;
-        if let Some(proxy) = &mut config.usage_proxy {
-            proxy.clear_credential();
+        if let Some(proxy) = &mut config.ai_usage.proxy {
+            proxy.token_env = None;
         }
     }
     build_status_feeds(&config).context("portable profile has invalid data sources")?;
     // T3 sessions and the environments they authorize are local to the display.
-    config.usage_t3 = None;
-    let mut state =
-        StatusPlayback::load_status_playback(status_state_path(source.as_deref()).as_deref())?;
+    config.ai_usage.t3 = None;
     let parent = destination
         .parent()
         .context("profile cannot replace the filesystem root")?;
@@ -90,46 +82,40 @@ fn copy_profile(
 
     // Camera access needs consent on each device, and camera IDs belong to
     // this device. A copied profile starts with sleep off and no chosen camera.
-    state.presence.enabled = false;
-    state.presence.camera = None;
-    state.presence.stay_signed_in = false;
-    copy_imports(&mut state, staging_path, portable_root)?;
+    config.camera_sleep.enabled = false;
+    config.camera_sleep.camera = None;
+    config.camera_sleep.stay_signed_in = false;
+    copy_images(&mut config, staging_path, portable_root)?;
     copy_presets(&mut config, staging_path, portable_root)?;
 
     let filename = config_path
         .file_name()
         .context("profile needs a configuration filename")?;
     let staged_config = staging_path.join(filename);
-    let state_path =
-        status_state_path(Some(&staged_config)).context("profile needs a state path")?;
-    state.save_status_playback(&state_path)?;
     let mut config_file =
         fs::File::create(&staged_config).context("cannot write profile configuration")?;
-    config_file.write_all(toml::to_string_pretty(&config)?.as_bytes())?;
+    config_file.write_all(status_config_text(&config)?.as_bytes())?;
     config_file.sync_all()?;
     drop(config_file);
 
     publish_profile(staging_path, destination, filename)
 }
 
-fn copy_imports(
-    state: &mut StatusPlayback,
+fn copy_images(
+    config: &mut StatusConfig,
     staging: &Path,
     portable_root: Option<&Path>,
 ) -> anyhow::Result<()> {
-    if state.imports.is_empty() {
+    let images = &mut config.wallpapers.images;
+    if images.is_empty() {
         return Ok(());
     }
-    let assets = staging.join("images");
-    fs::create_dir(&assets).context("cannot create profile images directory")?;
-    for image in &mut state.imports {
-        let context = || format!("cannot copy imported wallpaper {}", image.name);
+    fs::create_dir(staging.join("images")).context("cannot create profile images directory")?;
+    for (index, image) in images.iter_mut().enumerate() {
+        let name = image.wallpaper_name().to_owned();
+        let context = || format!("cannot copy wallpaper {name}");
         let source = portable_asset(&image.path, portable_root).with_context(context)?;
-        ensure!(
-            source.is_file(),
-            "wallpaper is not a regular file: {}",
-            image.name
-        );
+        ensure!(source.is_file(), "wallpaper is not a regular file: {name}");
         let format = ImageReader::open(&source)
             .and_then(ImageReader::with_guessed_format)
             .with_context(context)?
@@ -137,11 +123,13 @@ fn copy_imports(
         let extension = match format {
             Some(ImageFormat::Png) => "png",
             Some(ImageFormat::Jpeg) => "jpg",
-            _ => anyhow::bail!("wallpaper is not PNG or JPEG: {}", image.name),
+            _ => anyhow::bail!("wallpaper is not PNG or JPEG: {name}"),
         };
-        let destination = assets.join(format!("wallpaper-{}.{}", image.id, extension));
-        fs::copy(source, &destination).with_context(context)?;
-        image.path = destination;
+        // The ID is free text, so it cannot name a file.
+        // A slash also works on Windows, and the profile can move to another system.
+        let copy = format!("images/wallpaper-{}.{extension}", index + 1);
+        fs::copy(source, staging.join(&copy)).with_context(context)?;
+        image.path = copy.into();
     }
     Ok(())
 }
@@ -151,7 +139,7 @@ fn copy_presets(
     staging: &Path,
     portable_root: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let Some(folder) = &config.preset_wallpapers else {
+    let Some(folder) = &config.wallpapers.presets else {
         return Ok(());
     };
     let source = portable_asset(folder, portable_root)?;
@@ -168,7 +156,7 @@ fn copy_presets(
         let asset = portable_asset(&image, portable_root)?;
         fs::copy(asset, destination.join(name)).context("cannot copy preset wallpaper")?;
     }
-    config.preset_wallpapers = Some(preset_folder);
+    config.wallpapers.presets = Some(preset_folder);
     Ok(())
 }
 

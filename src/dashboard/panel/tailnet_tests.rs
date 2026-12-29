@@ -1,6 +1,5 @@
-use crate::metrics::{
-    FeedData, FeedFreshness, StatusConfig, StatusFeed, TailnetDevice, build_status_feeds,
-};
+use crate::config::StatusConfig;
+use crate::metrics::{FeedData, FeedFreshness, StatusFeed, TailnetDevice, build_status_feeds};
 
 use super::{CardedTailnetDevices, list_panel_height, side_panel_height};
 

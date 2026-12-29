@@ -65,6 +65,40 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
     origin
 }
 
+/// Whether a T3 Code server runs, or the desktop app and the `t3` command are installed.
+pub(super) fn t3_code_usable(t3_home: &Path) -> bool {
+    running_t3_server(t3_home).is_some() || find_t3_command().is_ok() && t3_desktop_app_installed()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn t3_desktop_app_installed() -> bool {
+    t3_desktop_app_command().is_ok()
+}
+
+/// `open` finds the app only when it runs, so this looks in the folders for apps.
+#[cfg(target_os = "macos")]
+fn t3_desktop_app_installed() -> bool {
+    let user_apps = dirs::home_dir().map(|home| home.join("Applications"));
+    std::iter::once(PathBuf::from("/Applications"))
+        .chain(user_apps)
+        .any(|folder| has_macos_app(&folder, MACOS_APP_ID))
+}
+
+/// Whether a folder has an app with this bundle identifier.
+#[cfg(any(target_os = "macos", test))]
+fn has_macos_app(folder: &Path, app_id: &str) -> bool {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|app| std::fs::read(app.path().join("Contents/Info.plist")).ok())
+        // Text and binary property lists both hold the identifier as plain bytes.
+        .any(|info| {
+            info.windows(app_id.len())
+                .any(|part| part == app_id.as_bytes())
+        })
+}
+
 /// Origin from the state file that the server keeps, if the server replies.
 pub(super) fn running_t3_server(t3_home: &Path) -> Option<String> {
     let state = std::fs::read(t3_home.join("userdata/server-runtime.json")).ok()?;
@@ -290,6 +324,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(running_t3_server(home.path()), None);
+    }
+
+    #[test]
+    fn macos_app_is_found_by_its_identifier() {
+        let folder = tempfile::tempdir().unwrap();
+        let id = "com.example.app";
+        assert!(!has_macos_app(folder.path(), id));
+        assert!(!has_macos_app(&folder.path().join("missing"), id));
+        let contents = folder.path().join("Example (Alpha).app/Contents");
+        std::fs::create_dir_all(&contents).unwrap();
+        std::fs::write(
+            contents.join("Info.plist"),
+            b"bplist00\x5fcom.example.app\x08",
+        )
+        .unwrap();
+        assert!(has_macos_app(folder.path(), id));
+        assert!(!has_macos_app(folder.path(), "com.example.other"));
     }
 
     #[cfg(unix)]
