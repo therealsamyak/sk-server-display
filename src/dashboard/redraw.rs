@@ -12,7 +12,9 @@ use std::{
 
 use gpui::{Context, Task};
 
-use crate::dashboard::format::{format_status_age, status_age_text_valid_for};
+use time::OffsetDateTime;
+
+use crate::dashboard::format::{format_status_age, status_age_text_valid_for, timer_colon_phase};
 
 /// Extra wait after a text change, so the redraw sees the new text and not
 /// the last moment of the old text.
@@ -37,6 +39,14 @@ impl StatusRedrawTimer {
     pub fn status_age_text(&self, age: Duration) -> String {
         self.redraw_after(status_age_text_valid_for(age));
         format_status_age(age)
+    }
+
+    /// Whether the colon of a running timer shows now. Asks for a redraw when
+    /// it blinks, which also keeps the time of the timer current.
+    pub fn timer_colon_visible(&self, now: OffsetDateTime) -> bool {
+        let (visible, change) = timer_colon_phase(now);
+        self.redraw_after(change);
+        visible
     }
 
     /// Schedules the earliest visible change. Keep an existing timer for the

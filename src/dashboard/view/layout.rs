@@ -196,6 +196,32 @@ impl StatusView {
             && !matches!(feed.latest_reading(), Some(FeedData::Usage(usage)) if !usage.is_empty())
     }
 
+    /// Whether the collapsed card of a feed shows its failing services.
+    fn lists_failures(&self, index: usize, feed: &StatusFeed) -> bool {
+        feed.spec
+            .collector
+            .feed_expansion_group()
+            .is_some_and(|group| self.details.leaves_room_for_failures(index, group))
+    }
+
+    /// Give each panel the same answer that sets the height of its card.
+    pub(super) fn update_listed_failures(&self, cx: &mut Context<Self>) {
+        let lists_failures: Vec<_> = self
+            .board
+            .read(cx)
+            .status_feeds()
+            .iter()
+            .enumerate()
+            .map(|(index, feed)| self.lists_failures(index, feed))
+            .collect();
+        let incoming = self.incoming_panels.iter().map(|page| &page.panels);
+        for panels in std::iter::once(&self.panels).chain(incoming) {
+            for (panel, &lists_failures) in panels.iter().zip(&lists_failures) {
+                panel.update(cx, |panel, cx| panel.set_lists_failures(lists_failures, cx));
+            }
+        }
+    }
+
     fn feed_card(
         &self,
         index: usize,
@@ -207,14 +233,21 @@ impl StatusView {
     ) -> AnyElement {
         let expandable = feed.spec.collector.feed_expansion_group().is_some();
         let panel = &panels.regular[index];
+        let collapsed_height = || {
+            let (freshness, _) = self.board.read(cx).feed_freshness(feed);
+            side_panel_height(
+                feed,
+                freshness,
+                self.lists_failures(index, feed),
+                &self.carded,
+            )
+        };
         if band && !expandable {
             let style = StyleRefinement::default().min_w_0();
             let style = if matches!(feed.spec.collector, StatusCollector::TailnetHost(_)) {
                 style.flex_none().h(layout.scale(HOST_CARD_HEIGHT))
             } else {
-                style
-                    .flex_1()
-                    .min_h(layout.scale(side_panel_height(feed, &self.carded)))
+                style.flex_1().min_h(layout.scale(collapsed_height()))
             };
             return panel.clone().cached(style).into_any_element();
         }
@@ -222,7 +255,7 @@ impl StatusView {
         let height = if detail.is_some() {
             expanded_panel_height(feed, layout)
         } else {
-            side_panel_height(feed, &self.carded)
+            collapsed_height()
         };
         let card = div()
             .block_mouse_except_scroll()

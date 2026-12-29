@@ -386,6 +386,7 @@ impl Render for StatusView {
         self.warm_slideshow(window, cx);
         self.update_slideshow(window, cx);
         self.prepare_incoming_panels(window, cx);
+        self.update_listed_failures(cx);
         let layout = StatusLayout::from_status_window(window);
         let s: Scale = &|value| layout.scale(value);
         let now = OffsetDateTime::now_utc();

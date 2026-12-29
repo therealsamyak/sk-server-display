@@ -123,6 +123,60 @@ pub fn status_age_text_valid_for(age: Duration) -> Duration {
     step - Duration::from_nanos((age.as_nanos() % step.as_nanos()) as u64)
 }
 
+/// Longest time that an outage timer shows: `99:59`.
+const OUTAGE_TIMER_LIMIT_MINUTES: u64 = 99 * 60 + 59;
+
+/// Length of a service outage, as its timer shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutageTime {
+    pub hours: u64,
+    pub minutes: u64,
+    /// The outage can be longer than the time shown.
+    pub at_least: bool,
+}
+
+impl OutageTime {
+    /// The timer stays at its limit for a longer outage.
+    pub fn new(length: Duration, may_be_longer: bool) -> Self {
+        let minutes = length.as_secs() / 60;
+        let shown = minutes.min(OUTAGE_TIMER_LIMIT_MINUTES);
+        Self {
+            hours: shown / 60,
+            minutes: shown % 60,
+            at_least: may_be_longer || minutes > shown,
+        }
+    }
+
+    /// Accessible text, such as `offline for 1 hour 40 minutes`.
+    pub fn offline_words(self) -> String {
+        let count = |count, unit| match count {
+            0 => None,
+            1 => Some(format!("1 {unit}")),
+            _ => Some(format!("{count} {unit}s")),
+        };
+        let words: Vec<_> = [count(self.hours, "hour"), count(self.minutes, "minute")]
+            .into_iter()
+            .flatten()
+            .collect();
+        match (words.is_empty(), self.at_least) {
+            (true, false) => "offline for less than 1 minute".into(),
+            (true, true) => "offline".into(),
+            (false, false) => format!("offline for {}", words.join(" ")),
+            (false, true) => format!("offline for at least {}", words.join(" ")),
+        }
+    }
+}
+
+/// Whether the colon of a running timer shows at `at`, and the time until it
+/// changes: half a second on, then half a second off. The wall clock sets the
+/// phase, so all timers blink together.
+pub fn timer_colon_phase(at: OffsetDateTime) -> (bool, Duration) {
+    const HALF: u32 = 500_000_000;
+    let into_second = at.nanosecond();
+    let left = HALF - into_second % HALF;
+    (into_second < HALF, Duration::from_nanos(left.into()))
+}
+
 /// Time until the text of [`format_status_clock`] changes: the time to the
 /// next minute.
 pub fn status_clock_text_valid_for(at: OffsetDateTime) -> Duration {
@@ -198,6 +252,49 @@ mod tests {
         assert_eq!(status_clock_text_valid_for(at), ms(48_500));
         let second_offset = at.to_offset(offset!(+0:00:30));
         assert_eq!(status_clock_text_valid_for(second_offset), ms(18_500));
+    }
+
+    #[test]
+    fn outage_time_counts_hours_up_to_its_limit() {
+        let limit = "offline for at least 99 hours 59 minutes";
+        for (seconds, may_be_longer, timer, words) in [
+            (59, false, "0:00", "offline for less than 1 minute"),
+            (59, true, "0:00+", "offline"),
+            (60, false, "0:01", "offline for 1 minute"),
+            (759, false, "0:12", "offline for 12 minutes"),
+            (3_600, false, "1:00", "offline for 1 hour"),
+            (6_000, false, "1:40", "offline for 1 hour 40 minutes"),
+            (
+                6_000,
+                true,
+                "1:40+",
+                "offline for at least 1 hour 40 minutes",
+            ),
+            (47_100, false, "13:05", "offline for 13 hours 5 minutes"),
+            (101_100, false, "28:05", "offline for 28 hours 5 minutes"),
+            (359_999, false, "99:59", "offline for 99 hours 59 minutes"),
+            (360_000, false, "99:59+", limit),
+            (90 * 86_400, false, "99:59+", limit),
+            (90 * 86_400, true, "99:59+", limit),
+        ] {
+            let time = OutageTime::new(Duration::from_secs(seconds), may_be_longer);
+            let more = if time.at_least { "+" } else { "" };
+            assert_eq!(format!("{}:{:02}{more}", time.hours, time.minutes), timer);
+            assert_eq!(time.offline_words(), words);
+        }
+    }
+
+    #[test]
+    fn timer_colon_shows_for_the_first_half_of_each_second() {
+        let ms = Duration::from_millis;
+        for (at, phase) in [
+            (datetime!(2026-11-23 22:02:11 UTC), (true, ms(500))),
+            (datetime!(2026-11-23 22:02:11.4 UTC), (true, ms(100))),
+            (datetime!(2026-11-23 22:02:11.5 UTC), (false, ms(500))),
+            (datetime!(2026-11-23 22:02:11.75 UTC), (false, ms(250))),
+        ] {
+            assert_eq!(timer_colon_phase(at), phase);
+        }
     }
 
     #[test]

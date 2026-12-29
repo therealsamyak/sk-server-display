@@ -55,7 +55,7 @@ pub(super) enum SlideshowSwipe {
 /// Live feed views for the preset coming into view, kept separate from the shown widgets.
 pub(super) struct IncomingPanels {
     id: WallpaperId,
-    panels: Vec<Entity<FeedPanelView>>,
+    pub(super) panels: Vec<Entity<FeedPanelView>>,
 }
 
 /// Scroll handles of one page, one for each card stack. The band has up to four.

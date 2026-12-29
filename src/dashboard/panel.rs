@@ -20,6 +20,7 @@ use gpui::{
 use std::time::Duration;
 use time::OffsetDateTime;
 
+mod failing_services;
 mod frame;
 mod host;
 mod layout;
@@ -50,6 +51,8 @@ pub struct FeedPanelView {
     /// Devices with their own host card. The tailnet panel leaves them out.
     carded: CardedTailnetDevices,
     last_live_summary: Option<HostSummary>,
+    /// Whether the collapsed card lists its failing services.
+    lists_failures: bool,
     battery: Option<Entity<LocalBatteryStatus>>,
     /// Day under the pointer in the expanded usage chart.
     usage_day: Option<usize>,
@@ -93,6 +96,7 @@ impl FeedPanelView {
             style,
             carded,
             last_live_summary: None,
+            lists_failures: true,
             battery,
             usage_day: None,
             redraw: StatusRedrawTimer::default(),
@@ -105,6 +109,14 @@ impl FeedPanelView {
     pub fn set_panel_style(&mut self, style: StatusStyle, cx: &mut Context<Self>) {
         self.style = style;
         cx.notify();
+    }
+
+    /// Show the failing services below the header, or only the header.
+    pub fn set_lists_failures(&mut self, lists_failures: bool, cx: &mut Context<Self>) {
+        if self.lists_failures != lists_failures {
+            self.lists_failures = lists_failures;
+            cx.notify();
+        }
     }
 
     /// Create an expanded view of a host or service feed.
@@ -207,7 +219,7 @@ impl Render for FeedPanelView {
                 // The card of a Tailscale host is always one collapsed
                 // host card high, in each arrangement.
                 StatusCollector::TailnetHost(_) => presence_panel(s, &view, true),
-                StatusCollector::Kuma(_) => services_panel(s, &view),
+                StatusCollector::Kuma(_) => services_panel(s, &view, self.lists_failures),
                 StatusCollector::Scrutiny(_) => disks_panel(s, &view),
                 StatusCollector::Tailscale(_) => tailnet_panel(s, &view, &self.carded),
                 StatusCollector::Usage(usage) => usage_panel(s, &view, usage.range, self.usage_day),

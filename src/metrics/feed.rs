@@ -77,7 +77,16 @@ impl StatusFeed {
     /// Stores a poll result and reports whether its data, history, or error changed.
     pub fn record_feed_poll(&mut self, result: anyhow::Result<FeedData>) -> bool {
         match result {
-            Ok(data) => {
+            Ok(mut data) => {
+                if let (FeedData::Services(services), Some(FeedData::Services(previous))) =
+                    (&mut data, &self.data)
+                {
+                    for service in services {
+                        if let Some(previous) = previous.iter().find(|old| old.id == service.id) {
+                            service.keep_outage_start(previous);
+                        }
+                    }
+                }
                 let changed = if let FeedData::Host(host) = &data {
                     self.history.record_host_sample(host);
                     true

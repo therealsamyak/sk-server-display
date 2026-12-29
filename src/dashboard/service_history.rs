@@ -7,7 +7,10 @@ use crate::metrics::{ServiceHealth, ServiceState};
 
 use super::theme::{Scale, StatusTheme};
 
-const HISTORY_SLOTS: usize = 24;
+pub(super) const HISTORY_SLOTS: usize = 24;
+
+/// Width of one bar and its gap, in design pixels.
+const SLOT_WIDTH: f32 = 7.;
 
 pub(super) fn service_state_color(theme: StatusTheme, state: ServiceState) -> Hsla {
     match state {
@@ -19,22 +22,18 @@ pub(super) fn service_state_color(theme: StatusTheme, state: ServiceState) -> Hs
     }
 }
 
-/// A compact strip of recent check results for one monitor.
+/// A compact strip of recent check results for one monitor, with `slots` bars.
 pub(super) fn service_history_strip(
     s: Scale,
     theme: StatusTheme,
     service: &ServiceHealth,
+    slots: usize,
     dim: bool,
 ) -> Div {
-    let recent = &service.heartbeats[service.heartbeats.len().saturating_sub(HISTORY_SLOTS)..];
-    let mut states = [ServiceState::Unknown; HISTORY_SLOTS];
-    for (slot, beat) in states[HISTORY_SLOTS - recent.len()..]
-        .iter_mut()
-        .zip(recent)
-    {
-        *slot = beat.state;
-    }
-    heartbeat_strip(s, theme, states, dim)
+    let recent = &service.heartbeats[service.heartbeats.len().saturating_sub(slots)..];
+    let mut states = vec![ServiceState::Unknown; slots - recent.len()];
+    states.extend(recent.iter().map(|beat| beat.state));
+    heartbeat_strip(s, theme, &states, dim)
 }
 
 /// A compact strip that shows the worst known monitor result of each minute.
@@ -44,23 +43,20 @@ pub(super) fn service_summary_strip(
     services: &[ServiceHealth],
     dim: bool,
 ) -> Div {
-    heartbeat_strip(s, theme, summary_history(services), dim)
+    heartbeat_strip(s, theme, &summary_history(services), dim)
 }
 
-fn heartbeat_strip(
-    s: Scale,
-    theme: StatusTheme,
-    states: [ServiceState; HISTORY_SLOTS],
-    dim: bool,
-) -> Div {
+/// Fewer bars make a shorter strip. Each bar keeps its width.
+fn heartbeat_strip(s: Scale, theme: StatusTheme, states: &[ServiceState], dim: bool) -> Div {
+    let slots = states.len() as f32;
     div()
         .flex_none()
-        .w(relative(0.42))
-        .max_w(s(168.))
+        .w(relative(0.42 * slots / HISTORY_SLOTS as f32))
+        .max_w(s(slots * SLOT_WIDTH))
         .h(s(10.))
         .flex()
         .gap(s(1.5))
-        .children(states.map(|state| {
+        .children(states.iter().map(|&state| {
             let color = if dim && state != ServiceState::Unknown {
                 theme.faint()
             } else {
@@ -149,15 +145,15 @@ mod tests {
         use ServiceState::{Down, Maintenance, Unknown, Up};
 
         let newest = datetime!(2026-11-25 10:00:00 UTC);
-        let service = |checks: &[(i64, ServiceState)]| ServiceHealth {
-            name: String::new(),
-            heartbeats: checks
+        let service = |checks: &[(i64, ServiceState)]| {
+            let heartbeats = checks
                 .iter()
                 .map(|&(milliseconds_ago, state)| ServiceHeartbeat {
                     state,
                     time: Some(newest - Duration::milliseconds(milliseconds_ago)),
                 })
-                .collect(),
+                .collect();
+            ServiceHealth::new(1, String::new(), heartbeats)
         };
         let history = summary_history(&[
             service(&[(195_000, Up), (135_000, Up), (75_000, Down), (0, Up)]),

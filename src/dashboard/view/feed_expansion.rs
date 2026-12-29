@@ -52,6 +52,15 @@ impl<T> FeedExpansions<T> {
             .map(|card| &card.session)
     }
 
+    /// Whether a collapsed card has room for its failing rows. It gives the
+    /// room to another expanded card of its group.
+    pub(super) fn leaves_room_for_failures(&self, index: usize, group: FeedExpansionGroup) -> bool {
+        !self
+            .cards
+            .iter()
+            .any(|card| card.group == group && card.index != index)
+    }
+
     pub(super) fn sessions(&self) -> impl Iterator<Item = &T> {
         self.cards.iter().map(|card| &card.session)
     }
@@ -99,6 +108,30 @@ mod tests {
         expansions.expand_feed_card(4, FeedExpansionGroup::Services, "first");
         expansions.expand_feed_card(5, FeedExpansionGroup::Services, "second");
         assert_eq!(expanded(&expansions), ["server", "second"]);
+    }
+
+    #[test]
+    fn only_another_card_of_the_group_takes_the_room_for_failures() {
+        use FeedExpansionGroup::{Devices, Services};
+        let (services, usage, host) = (4, 5, 0);
+        let mut expansions = FeedExpansions::default();
+        let has_room = |expansions: &FeedExpansions<_>| {
+            expansions.leaves_room_for_failures(services, Services)
+        };
+        assert!(has_room(&expansions));
+        expansions.expand_feed_card(host, Devices, "server");
+        assert!(has_room(&expansions));
+        expansions.expand_feed_card(usage, Services, "usage");
+        assert!(!has_room(&expansions));
+        // The full Services card replaces the other card, then collapses.
+        expansions.expand_feed_card(services, Services, "service");
+        assert_eq!(expanded(&expansions), ["server", "service"]);
+        assert!(has_room(&expansions));
+        expansions.collapse_feed_card(services);
+        assert!(has_room(&expansions));
+        expansions.expand_feed_card(usage, Services, "usage");
+        expansions.collapse_feed_card(usage);
+        assert!(has_room(&expansions));
     }
 
     #[test]
