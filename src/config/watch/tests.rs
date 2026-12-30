@@ -27,6 +27,9 @@ impl Dashboard {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("config.toml");
         fs::write(&path, text).unwrap();
+        // Two writes at the same moment can get the same time. The app reads a
+        // file only after it is quiet, so the first file is older.
+        set_modified(&path, SystemTime::now() - Duration::from_secs(60));
         let mut file = StatusConfigFile::at_default_path(path.clone());
         let config = file.load_status_config().unwrap();
         let mut dashboard = Self {
@@ -89,6 +92,11 @@ impl Dashboard {
     }
 }
 
+fn set_modified(path: &Path, time: SystemTime) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(time).unwrap();
+}
+
 fn edit(path: &Path, old: &str, new: &str) {
     let text = fs::read_to_string(path).unwrap();
     assert!(text.contains(old));
@@ -133,8 +141,7 @@ fn a_replaced_file_applies_even_with_the_same_time_and_length() {
     let new = dashboard.path.with_extension("new");
     fs::write(&new, HOST.replace("Office", "Studio")).unwrap();
     if cfg!(unix) {
-        let file = fs::File::options().write(true).open(&new).unwrap();
-        file.set_modified(time).unwrap();
+        set_modified(&new, time);
     }
     fs::rename(&new, &dashboard.path).unwrap();
     dashboard.look_for(2);

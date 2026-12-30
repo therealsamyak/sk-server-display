@@ -105,8 +105,9 @@ fn uncommented_example(text: &str) -> String {
 fn example_and_empty_config_enable_only_local_metrics() {
     assert_eq!(parse(""), StatusConfig::default());
     // Git can check the example out with Windows line endings.
-    let windows = EXAMPLE.replace('\n', "\r\n");
-    for text in [EXAMPLE, &windows, ""] {
+    let unix = EXAMPLE.replace("\r\n", "\n");
+    let windows = unix.replace('\n', "\r\n");
+    for text in [&unix, &windows, ""] {
         let feeds = build_status_feeds(&parse(text)).unwrap();
         let titles: Vec<_> = feeds.iter().map(|feed| feed.title.as_str()).collect();
         assert_eq!(titles, ["This machine", "AI Usage"]);
