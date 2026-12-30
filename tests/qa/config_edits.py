@@ -27,7 +27,8 @@ from session import NestedSession, start_app, start_nested_session, stop_process
 WIDTH = 1920
 HEIGHT = 1080
 TOOLBAR_REGION = (WIDTH // 3, 20, WIDTH - WIDTH // 3, 105)
-CLOCK_REGION = (380, 100, 160, 60)
+# AM or PM after an hour with one digit, and with two.
+CLOCK_REGIONS = ((320, 120, 160, 45), (380, 100, 160, 60))
 TABS_REGION = (345, 20, 700, 60)
 SLIDESHOWS_REGION = (350, 110, 216, 220)
 # Parts of Settings > Wallpapers: a notice, the search field and the name of the first image.
@@ -234,7 +235,8 @@ def check_every_table(
                 # A digit beside the crop can add a mark to the word.
                 lambda: any(
                     "".join(filter(str.isalpha, word["text"].lower())) in ("am", "pm")
-                    for word in read_qa_frame(session, frame, CLOCK_REGION)
+                    for region in CLOCK_REGIONS
+                    for word in read_qa_frame(session, frame, region)
                 ),
                 "The clock does not show 12 hours", 15,
             )
