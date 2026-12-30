@@ -27,6 +27,10 @@ const TAILSCALE_STATUS_REUSE: Duration = Duration::from_secs(2);
 /// the tailnet feed's runs. It still runs the command when no result is fresh.
 const TAILSCALE_PRESENCE_MAX_AGE: Duration = TAILNET_POLL_INTERVAL;
 
+/// Tag that Tailscale gives to each Mullvad VPN server. With the Mullvad add-on,
+/// the status lists hundreds of these servers as peers.
+const MULLVAD_EXIT_NODE_TAG: &str = "tag:mullvad-exit-node";
+
 /// Last `tailscale status --json` result: the time of the run and the devices
 /// or the error text.
 type TailscaleStatusResult = (Instant, Result<Arc<Vec<TailnetDevice>>, String>);
@@ -123,6 +127,17 @@ pub(crate) struct TailscalePeer {
     pub online: bool,
     #[serde(rename = "LastSeen", default, with = "time::serde::rfc3339::option")]
     pub last_seen: Option<OffsetDateTime>,
+    #[serde(rename = "Tags", default)]
+    pub tags: Option<Vec<String>>,
+}
+
+impl TailscalePeer {
+    fn is_mullvad_exit_node(&self) -> bool {
+        self.tags
+            .iter()
+            .flatten()
+            .any(|tag| tag == MULLVAD_EXIT_NODE_TAG)
+    }
 }
 
 /// Tailnet host collector: one device from `tailscale status --json`, for a
@@ -209,7 +224,8 @@ fn run_status_command(command: &mut Command, timeout: Duration) -> anyhow::Resul
 }
 
 /// Converts Tailscale status to devices: this machine first, then online
-/// devices, then offline devices, each group by name.
+/// devices, then offline devices, each group by name. Mullvad VPN servers are
+/// not devices of the user, so they are left out.
 pub(crate) fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
     let device = |peer: TailscalePeer, is_self: bool| {
         let name = peer
@@ -241,6 +257,7 @@ pub(crate) fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
         .peers
         .unwrap_or_default()
         .into_values()
+        .filter(|peer| !peer.is_mullvad_exit_node())
         .map(|peer| device(peer, false))
         .collect();
     devices.sort_by(|a, b| b.online.cmp(&a.online).then(a.name.cmp(&b.name)));
@@ -300,6 +317,27 @@ mod tests {
     fn accepts_empty_tailnet() {
         let status = serde_json::from_str(r#"{"Self":{"HostName":"only"},"Peer":null}"#).unwrap();
         assert_eq!(tailnet_devices(status).len(), 1);
+    }
+
+    #[test]
+    fn leaves_out_mullvad_servers_and_keeps_own_exit_nodes() {
+        let status = serde_json::from_str(
+            r#"{
+              "Self": {"HostName": "laptop"},
+              "Peer": {
+                "a": {"HostName": "us-lax-wg-402", "DNSName": "us-lax-wg-402.mullvad.ts.net.",
+                      "OS": "", "Online": true, "ExitNodeOption": true,
+                      "Tags": ["tag:mullvad-exit-node"]},
+                "b": {"HostName": "own-exit", "Online": true, "ExitNodeOption": true,
+                      "Tags": ["tag:server"]},
+                "c": {"HostName": "phone", "Online": true, "Tags": null}
+              }
+            }"#,
+        )
+        .unwrap();
+        let devices = tailnet_devices(status);
+        let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["laptop", "own-exit", "phone"]);
     }
 
     #[test]
