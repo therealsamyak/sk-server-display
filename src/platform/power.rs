@@ -232,13 +232,14 @@ impl std::fmt::Display for DisplaySleepRefused {
 
 impl std::error::Error for DisplaySleepRefused {}
 
-/// Whether the app can stop the lock that follows display off. Only Windows
-/// with Modern Standby has that lock and lets an app change it.
+/// Whether the app can stop the lock that follows display off. Windows needs
+/// Modern Standby for that lock. Linux desktops lock after their idle time.
+/// macOS lets only the user change its lock.
 #[cfg(target_os = "windows")]
 pub(crate) use platform::{sign_in_delay_suspended, stay_signed_in_supported};
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn stay_signed_in_supported() -> bool {
-    false
+    cfg!(target_os = "linux")
 }
 
 /// Turns the physical display off or on for camera presence detection.

@@ -13,7 +13,7 @@ pub(crate) mod update;
 pub(crate) mod wayland;
 mod window_front;
 
-pub(crate) use app_icon::{AppIconText, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
+pub(crate) use app_icon::{CAN_HIDE_APP_ICON, set_app_icon_hidden};
 pub(crate) use display::DisplaySelector;
 pub(crate) use display_select::{DisplayChoice, StatusDisplays};
 pub(crate) use power::{

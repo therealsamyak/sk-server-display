@@ -147,6 +147,19 @@ def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_aw
             )
 
 
+def check_stay_signed_in(binary: Path, session: NestedSession, home: Path) -> None:
+    """The desktop never becomes idle, so it does not lock while the display is off."""
+    settings = f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\nstay_signed_in = true\n"
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings, {}) as (log, frame, _):
+        wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display off"}, 15 + TIMEOUT_SECONDS, "absence")
+        time.sleep(3)
+        if f"hold {SYSTEM_ONLY}" in events(log) or "display on" in events(log):
+            raise CameraSleepFailed(f"the desktop can lock, or the display woke: {events(log)}")
+        start = len(events(log))
+        show_camera_image(frame, "person-silhouette.jpg")
+        wait_for_events(log, start, {"display on"}, 6, "return")
+
+
 def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None:
     """No one is in view. The camera decides only from 12:01 to 12:02."""
     settings = (
@@ -179,8 +192,8 @@ def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="Debug build of the app.")
-    checks = ("off", "on", "active-hours")
-    parser.add_argument("--only", choices=checks, help="Check only active hours, or one Stay awake choice.")
+    checks = ("off", "on", "stay-signed-in", "active-hours")
+    parser.add_argument("--only", choices=checks, help="Run one check. Off and on are the Stay awake choices.")
     args = parser.parse_args()
     binary = args.app.resolve(strict=True)
     for choice in [args.only] if args.only else checks:
@@ -189,12 +202,16 @@ def main() -> None:
             try:
                 if choice == "active-hours":
                     check_active_hours(binary, session, Path(directory) / "home")
+                elif choice == "stay-signed-in":
+                    check_stay_signed_in(binary, session, Path(directory) / "home")
                 else:
                     check_camera_sleep(binary, session, Path(directory) / "home", choice == "on")
             finally:
                 session.stop()
         if choice == "active-hours":
             print("PASS: Keep the display on in active hours, and let the camera decide after them.")
+        elif choice == "stay-signed-in":
+            print("PASS: Keep the desktop from its idle lock while the display is off.")
         else:
             print(f"PASS: Sleep without a person and wake for a person, with Stay awake {choice}.")
 

@@ -16,7 +16,7 @@ use super::{
     presence_camera_labels, presence_camera_selected,
 };
 use crate::config::{ActiveHours, CameraSleepConfig};
-use crate::platform::{AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported};
+use crate::platform::{CAN_HIDE_APP_ICON, PresenceCameraChoice, stay_signed_in_supported};
 
 /// Fits both timeout inputs and Save side by side before the columns stack.
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
@@ -42,7 +42,9 @@ impl StatusPicker {
                     .when(self.updates.check, |page| {
                         page.child(self.updates_section(cx))
                     })
-                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx)))
+                    .when(CAN_HIDE_APP_ICON, |page| {
+                        page.child(self.app_icon_section(cx))
+                    })
                     .child(Self::refresh_section(cx)),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
@@ -172,7 +174,7 @@ impl StatusPicker {
                     .on_click(cx.listener(|picker, _, _, cx| picker.toggle_stay_signed_in(cx))),
             ))
             .child(settings_help(
-                "Windows does not lock while the camera has the screen off. Anyone the camera sees can then use this computer.",
+                "The computer does not lock while the camera has the screen off. Anyone the camera sees can then use it.",
             ))
     }
 
@@ -226,20 +228,23 @@ impl StatusPicker {
             ))
     }
 
-    /// Hide Dock icon on macOS, or hide taskbar button on Windows.
-    fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
-        let AppIconText { title, label } = text;
+    fn app_icon_section(&self, cx: &mut Context<Self>) -> Div {
+        let label = "Hide app icon";
         let hidden = self.app_icon_hidden;
-        settings_card(title).child(settings_switch_row(
-            label,
-            settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
-                move |picker, _, _, cx| {
-                    picker.app_icon_hidden = !hidden;
-                    cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
-                    cx.notify();
-                },
-            )),
-        ))
+        settings_card("App icon")
+            .child(settings_switch_row(
+                label,
+                settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
+                    move |picker, _, _, cx| {
+                        picker.app_icon_hidden = !hidden;
+                        cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(settings_help(
+                "Removes the app from the Dock or the taskbar while it is open.",
+            ))
     }
 
     fn camera_choices(

@@ -1,31 +1,13 @@
 //! Hide app icon: remove the app from the macOS Dock or the Windows taskbar
 //! while it is open.
 //!
-//! Linux does not offer this setting. Wayland gives a normal app no control
-//! over the taskbar, so the app cannot hide its own taskbar entry there.
+//! Linux has no switch for it. Wayland gives a normal window no control over
+//! its taskbar entry, and the fullscreen layer surface has none.
 
 use gpui::{App, Window};
 
-/// Advanced page text for the hide app icon switch.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct AppIconText {
-    pub(crate) title: &'static str,
-    pub(crate) label: &'static str,
-}
-
-/// Hide app icon text, or `None` where the platform cannot hide the app icon.
-#[cfg(target_os = "macos")]
-pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = Some(AppIconText {
-    title: "Dock",
-    label: "Hide Dock icon",
-});
-#[cfg(target_os = "windows")]
-pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = Some(AppIconText {
-    title: "Taskbar",
-    label: "Hide taskbar button",
-});
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) const HIDE_APP_ICON_TEXT: Option<AppIconText> = None;
+/// Whether the platform can hide the app icon.
+pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Shows or hides the Dock icon and menu bar.
 #[cfg(target_os = "macos")]

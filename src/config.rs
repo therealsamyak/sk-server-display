@@ -83,7 +83,7 @@ pub(crate) enum TemperatureUnit {
 pub(crate) struct WindowConfig {
     pub display: DisplaySelector,
     pub fullscreen: bool,
-    /// Hide the Dock icon on macOS or the taskbar button on Windows.
+    /// Hide the Dock icon or the taskbar button. No effect on Linux.
     pub hide_app_icon: bool,
 }
 
@@ -277,7 +277,7 @@ pub(crate) struct CameraSleepConfig {
     pub absence_timeout_seconds: NonZeroU32,
     /// ID of the chosen camera. `None` uses the first camera.
     pub camera: Option<String>,
-    /// Windows does not lock while the camera has the display off. Off by
+    /// The computer does not lock while the camera has the display off. Off by
     /// default, because anyone in view can then use the computer.
     pub stay_signed_in: bool,
     /// Time of day when the display stays on without the camera. `None`: never.

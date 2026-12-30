@@ -10,7 +10,7 @@ use gpui::{
 
 use super::StatusDisplayApp;
 use crate::dashboard::view::{StatusView, StatusViewSettings};
-use crate::platform::{DisplayChoice, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
+use crate::platform::{CAN_HIDE_APP_ICON, DisplayChoice, set_app_icon_hidden};
 
 impl StatusDisplayApp {
     /// Opens a fullscreen or windowed status window on the current display
@@ -145,8 +145,7 @@ impl StatusDisplayApp {
         let release_check = self.release_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        let hide_app_icon =
-            HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).config.window.hide_app_icon;
+        let hide_app_icon = CAN_HIDE_APP_ICON && carousel.read(cx).config.window.hide_app_icon;
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.
