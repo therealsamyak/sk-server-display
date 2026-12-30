@@ -63,6 +63,13 @@ struct RunArgs {
 }
 
 #[derive(Clone)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "only the Linux runtime benchmark reads the fields"
+    )
+)]
 struct App {
     key: String,
     binary: PathBuf,

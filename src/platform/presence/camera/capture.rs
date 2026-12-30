@@ -68,8 +68,6 @@ pub(super) fn request_camera_permission(
 const STALE_CAMERA_FRAMES: usize = 4;
 #[cfg(target_os = "macos")]
 const STALE_CAMERA_FRAMES: usize = 1;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-const STALE_CAMERA_FRAMES: usize = 0;
 
 /// A Windows read that ends sooner returned a queued frame. The source reader
 /// queues the last few frames, which are up to a third of a second old. A read
@@ -108,6 +106,7 @@ impl PresenceFrameSource for Camera {
             }
             Ok(frame)
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         for _ in 0..STALE_CAMERA_FRAMES {
             capture()?;
         }
