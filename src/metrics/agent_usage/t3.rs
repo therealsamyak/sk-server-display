@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context as _, ensure};
 use jiff::{Timestamp, tz::TimeZone};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{Date, Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use tungstenite::{Message, client::IntoClientRequest as _, protocol::WebSocketConfig};
@@ -19,6 +19,8 @@ use url::{Host, Url};
 use super::{
     Tokens, UsageHistory, UsageRange, UsageSummary, hours_since, proxy::is_tailscale_address,
 };
+
+use crate::config::T3UsageConfig;
 
 mod auth;
 #[cfg(test)]
@@ -30,16 +32,6 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const USAGE_CONTRACT: u32 = 6;
 
 time::serde::format_description!(usage_day, Date, "[year]-[month]-[day]");
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct T3UsageConfig {
-    time_zone: String,
-    servers: Vec<String>,
-    /// Permit unencrypted HTTP outside loopback and Tailscale.
-    #[serde(default)]
-    allow_http: bool,
-}
 
 pub(super) struct T3Usage {
     agent: ureq::Agent,
@@ -56,21 +48,20 @@ struct Peer {
 
 impl T3Usage {
     pub fn new(config: T3UsageConfig) -> anyhow::Result<Self> {
-        ensure!(
-            (1..=MAX_SERVERS).contains(&config.servers.len()),
-            "usage_t3 requires between one and {MAX_SERVERS} servers"
-        );
-        let zone = TimeZone::get(&config.time_zone).context("invalid usage_t3 time zone")?;
-        let mut seen = HashSet::new();
-        let mut peers = Vec::new();
-        for server in config.servers {
-            let base = endpoint(&server, config.allow_http)?;
-            ensure!(seen.insert(base.clone()), "duplicate usage_t3 server");
-            peers.push(Peer {
-                base,
-                reading: Mutex::new(()),
-            });
+        if let Some((_, problem)) = check_t3_servers(&config).into_iter().next() {
+            anyhow::bail!("{problem}");
         }
+        let zone = check_t3_time_zone(&config.time_zone)?;
+        let peers = config
+            .servers
+            .iter()
+            .map(|server| {
+                Ok(Peer {
+                    base: endpoint(server, config.allow_http)?,
+                    reading: Mutex::new(()),
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
         Ok(Self {
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(TIMEOUT))
@@ -82,6 +73,15 @@ impl T3Usage {
             zone,
             time_zone: config.time_zone,
         })
+    }
+
+    pub fn reads_same_servers(&self, other: &Self) -> bool {
+        let same_servers = self
+            .peers
+            .iter()
+            .map(|peer| &peer.base)
+            .eq(other.peers.iter().map(|peer| &peer.base));
+        same_servers && self.time_zone == other.time_zone
     }
 
     pub fn pair(&self, server: usize, code: &str) -> anyhow::Result<()> {
@@ -213,8 +213,33 @@ impl T3Usage {
     }
 }
 
+pub(crate) fn check_t3_time_zone(name: &str) -> anyhow::Result<TimeZone> {
+    TimeZone::get(name)
+        .with_context(|| format!("{name:?} is not a time zone, such as \"America/New_York\""))
+}
+
+/// Problems of the server list, with the index of the server.
+pub(crate) fn check_t3_servers(config: &T3UsageConfig) -> Vec<(Option<usize>, String)> {
+    let mut problems = Vec::new();
+    if !(1..=MAX_SERVERS).contains(&config.servers.len()) {
+        problems.push((None, format!("use 1 to {MAX_SERVERS} servers")));
+    }
+    let mut seen = HashSet::new();
+    for (index, server) in config.servers.iter().enumerate() {
+        match endpoint(server, config.allow_http) {
+            Ok(base) => {
+                if !seen.insert(base) {
+                    problems.push((Some(index), "this server is listed twice".into()));
+                }
+            }
+            Err(error) => problems.push((Some(index), format!("{error:#}"))),
+        }
+    }
+    problems
+}
+
 fn endpoint(value: &str, allow_http: bool) -> anyhow::Result<Url> {
-    let url = Url::parse(value).map_err(|_| anyhow::anyhow!("invalid usage_t3 server URL"))?;
+    let url = Url::parse(value).map_err(|_| anyhow::anyhow!("expected a T3 Code server URL"))?;
     let private = match url.host() {
         Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".ts.net"),
         Some(Host::Ipv4(ip)) => ip.is_loopback() || is_tailscale_address(ip.into()),
@@ -445,6 +470,7 @@ fn pool(
         days: vec![0; window.count],
         codex: vec![0; window.count],
         claude: vec![0; window.count],
+        antigravity: vec![0; window.count],
         tokens: Some(Tokens::default()),
         incomplete: false,
     };
@@ -499,6 +525,7 @@ fn pool(
                 let provider = match bucket.provider.as_str() {
                     "codex" => &mut result.codex,
                     "claude" => &mut result.claude,
+                    "antigravity" => &mut result.antigravity,
                     _ => continue,
                 };
                 provider[slot] = provider[slot].saturating_add(total);

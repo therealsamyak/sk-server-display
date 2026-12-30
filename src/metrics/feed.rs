@@ -2,11 +2,12 @@
 
 use std::{
     collections::VecDeque,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use crate::{
-    metrics::config::StatusFeedSpec,
+    metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::{FeedFreshness, FreshnessPolicy, feed_freshness},
     metrics::model::{FeedData, HostMetrics},
 };
@@ -45,9 +46,23 @@ impl HostHistory {
     }
 }
 
+/// Identity of a feed. It stays the same when the feed moves in the list, and no
+/// other feed gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeedId(pub u64);
+
+impl FeedId {
+    fn next_feed_id() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Status feed: one collector, its latest reading, and its last poll error.
 #[derive(Debug)]
 pub struct StatusFeed {
+    pub id: FeedId,
+    pub created_at: Instant,
     pub spec: StatusFeedSpec,
     pub policy: FreshnessPolicy,
     data: Option<FeedData>,
@@ -60,6 +75,8 @@ impl StatusFeed {
     /// Creates a status feed with no reading yet.
     pub fn new(spec: StatusFeedSpec) -> Self {
         Self {
+            id: FeedId::next_feed_id(),
+            created_at: Instant::now(),
             policy: FreshnessPolicy::from_poll_interval(spec.poll_interval),
             spec,
             data: None,
@@ -77,7 +94,16 @@ impl StatusFeed {
     /// Stores a poll result and reports whether its data, history, or error changed.
     pub fn record_feed_poll(&mut self, result: anyhow::Result<FeedData>) -> bool {
         match result {
-            Ok(data) => {
+            Ok(mut data) => {
+                if let (FeedData::Services(services), Some(FeedData::Services(previous))) =
+                    (&mut data, &self.data)
+                {
+                    for service in services {
+                        if let Some(previous) = previous.iter().find(|old| old.id == service.id) {
+                            service.keep_outage_start(previous);
+                        }
+                    }
+                }
                 let changed = if let FeedData::Host(host) = &data {
                     self.history.record_host_sample(host);
                     true
@@ -123,7 +149,7 @@ impl StatusFeed {
     }
 
     /// Current freshness and the time until it changes without a poll.
-    /// `running_for` is the time since the display started, so a feed that
+    /// `running_for` is the time since the feed was created, so a feed that
     /// never answers becomes offline.
     pub fn feed_freshness(&self, running_for: Duration) -> (FeedFreshness, Option<Duration>) {
         feed_freshness(&self.policy, self.last_success_age(), running_for)
@@ -139,7 +165,7 @@ mod tests {
         StatusFeed::new(StatusFeedSpec {
             title: "server".into(),
             source: "local",
-            collector: StatusCollector::Local(LocalCollector::default()),
+            collector: StatusCollector::Local(LocalCollector::new(true)),
             poll_interval: Duration::from_secs(2),
         })
     }

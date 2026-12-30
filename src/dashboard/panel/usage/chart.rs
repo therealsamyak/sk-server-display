@@ -9,11 +9,11 @@ use gpui::{
 use time::Duration;
 
 use super::tokens;
+use crate::config::ClockFormat;
 use crate::dashboard::elements::{status_column, status_text};
 use crate::dashboard::format::format_status_clock;
 use crate::dashboard::panel::{FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::ClockFormat;
 use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;

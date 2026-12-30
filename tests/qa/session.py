@@ -28,23 +28,23 @@ def start_app(
     *,
     env_overrides: dict[str, str] | None = None,
     arguments: tuple[str, ...] = (),
+    log: Path | None = None,
 ) -> subprocess.Popen:
     env = session.session_env()
     env["RUST_LOG"] = "info"
     # Keep the tester's own agent sessions off the screenshots.
     env["CODEX_HOME"] = env["CLAUDE_CONFIG_DIR"] = "/nonexistent"
+    # Never read or restart the tester's own system. Without files, no system update waits.
+    env["STATUS_DISPLAY_SYSTEM_UPDATE_FIXTURE"] = "/nonexistent"
     if env_overrides is not None:
         env.update(env_overrides)
     command = [str(binary), *arguments]
     if config is not None:
         command.extend(("--config", str(config)))
-    return subprocess.Popen(
-        command,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    with open(log or os.devnull, "wb") as output:
+        return subprocess.Popen(
+            command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=output,
+        )
 
 
 @dataclass

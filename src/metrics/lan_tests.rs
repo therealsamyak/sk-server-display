@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
-use super::config::HostConfig;
 use super::{
-    FeedData, FeedFreshness, ServiceState, StatusCollector, StatusConfig, StatusFeed,
-    StatusFeedSpec, build_status_feeds,
+    FeedData, FeedFreshness, ServiceState, StatusCollector, StatusFeed, StatusFeedSpec,
+    build_status_feeds,
 };
+use crate::config::{HostConfig, HostSource, StatusConfig};
 
 struct HttpFixture {
     url: String,
@@ -70,21 +70,13 @@ impl Drop for HttpFixture {
 fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConfig {
     let mut config: StatusConfig = toml::from_str(include_str!("../../config.lan.example.toml"))
         .expect("valid LAN example profile");
-    let [
-        HostConfig::Local { .. },
-        HostConfig::Glances {
-            url: server_url, ..
-        },
-        HostConfig::Glances {
-            url: workstation_url,
-            ..
-        },
-    ] = config.hosts.as_mut_slice()
-    else {
-        panic!("expected a local host followed by two Glances hosts in the LAN example");
-    };
-    server_url.clone_from(&server.url);
-    workstation_url.clone_from(&workstation.url);
+    let hosts = config.hosts.as_mut().expect("LAN example hosts");
+    assert_eq!(
+        hosts.iter().map(|host| host.source).collect::<Vec<_>>(),
+        [HostSource::Local, HostSource::Glances, HostSource::Glances]
+    );
+    hosts[1].url = Some(server.url.clone());
+    hosts[2].url = Some(workstation.url.clone());
     let kuma = config
         .uptime_kuma
         .as_mut()
@@ -140,9 +132,13 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     let temp = tempfile::tempdir().unwrap();
     config.tailscale.command = temp.path().join("missing-tailscale").display().to_string();
     config.tailscale.show_devices = true;
-    config.hosts.push(HostConfig::Tailscale {
+    config.hosts.as_mut().unwrap().push(HostConfig {
         name: "Remote card".into(),
-        device: "example-peer".into(),
+        source: HostSource::Tailscale,
+        url: None,
+        device: Some("example-peer".into()),
+        fallback_device: None,
+        show_btop: None,
     });
     let mut feeds = lan_feeds(&config).into_iter();
     let [local, server, workstation, remote, services, disks, tailnet] =
@@ -262,10 +258,7 @@ fn glances_requests_processes_only_for_btop_hosts() {
     assert!(matches!(first, FeedData::Host(host) if host.processes.is_empty()));
     assert_eq!(process_requests.load(Ordering::Relaxed), 0);
 
-    let HostConfig::Glances { show_btop, .. } = &mut config.hosts[1] else {
-        panic!("expected a Glances fixture");
-    };
-    *show_btop = true;
+    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
     let feeds = build_status_feeds(&config).unwrap();
     let second = feeds[1].collector.collect_status_reading().unwrap();
     assert!(matches!(second, FeedData::Host(host) if host.processes[0].pid == 42));
@@ -304,10 +297,7 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
         }
     });
     let mut config = fixture_config(&fixture, &fixture);
-    let HostConfig::Glances { show_btop, .. } = &mut config.hosts[1] else {
-        unreachable!()
-    };
-    *show_btop = true;
+    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
     let feeds = build_status_feeds(&config).unwrap();
     for _ in 0..2 {
         let FeedData::Host(host) = feeds[1].collector.clone().collect_status_reading().unwrap()

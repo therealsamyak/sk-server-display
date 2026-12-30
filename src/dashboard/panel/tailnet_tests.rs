@@ -1,4 +1,5 @@
-use crate::metrics::{FeedData, StatusConfig, StatusFeed, TailnetDevice, build_status_feeds};
+use crate::config::StatusConfig;
+use crate::metrics::{FeedData, FeedFreshness, StatusFeed, TailnetDevice, build_status_feeds};
 
 use super::{CardedTailnetDevices, list_panel_height, side_panel_height};
 
@@ -7,7 +8,7 @@ fn tailnet_height_excludes_self_when_local_card_is_configured() {
     let feeds = fixture_feeds(true, "CARDED-REMOTE");
     let carded = CardedTailnetDevices::from_status_feeds(&feeds);
 
-    let height = side_panel_height(feeds.last().unwrap(), &carded);
+    let height = side_panel_height(feeds.last().unwrap(), FeedFreshness::Live, true, &carded);
 
     assert!((height - list_panel_height(1)).abs() < f32::EPSILON);
 }
@@ -25,7 +26,10 @@ fn tailnet_self_remains_visible_without_a_local_card() {
     let carded = CardedTailnetDevices::from_status_feeds(&feeds);
     let feed = feeds.last().unwrap();
     assert_eq!(visible_names(&feeds), ["actual-self", "remote-device"]);
-    assert!((side_panel_height(feed, &carded) - list_panel_height(2)).abs() < f32::EPSILON);
+    assert!(
+        (side_panel_height(feed, FeedFreshness::Live, true, &carded) - list_panel_height(2)).abs()
+            < f32::EPSILON
+    );
 }
 
 #[test]

@@ -1,0 +1,418 @@
+//! Status display configuration: the one `config.toml` that the user, a coding
+//! agent and the app's Settings edit.
+//!
+//! The file stays on the display machine and never goes into Git, because it
+//! names private hosts. See `config.example.toml`.
+
+mod check;
+mod edit;
+mod file;
+#[cfg(test)]
+mod tests;
+mod watch;
+
+use std::{num::NonZeroU32, path::PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+
+use crate::{
+    metrics::agent_usage::UsageRange,
+    platform::{DisplaySelector, TimeOfDay},
+    wallpaper::{ImageId, PanelAppearance, PanelPlacement, PlaylistChoice, WallpaperId},
+};
+
+#[cfg(test)]
+pub(crate) use check::parse_status_config;
+pub(crate) use check::{
+    check_image_name, is_reserved_image_id, metrics_url, slideshow_name_problem,
+};
+pub(crate) use edit::status_config_text;
+pub(crate) use file::{ConfigNotice, StatusConfigFile, default_status_config_path};
+pub(crate) use watch::{ConfigStep, ConfigWatch, FileFacts};
+
+/// Shortest allowed time with no person, so one missed frame cannot sleep the display.
+pub(crate) const MIN_ABSENCE_TIMEOUT_SECONDS: u32 = 10;
+/// Longest allowed time with no person: one day.
+pub(crate) const MAX_ABSENCE_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
+
+/// Contents of `config.toml`. Each table has its own struct below.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct StatusConfig {
+    pub clock_format: ClockFormat,
+    pub temperature_unit: TemperatureUnit,
+    /// Connect directly to metrics URLs with no proxy or redirects.
+    pub direct_metrics_http: bool,
+    pub window: WindowConfig,
+    pub power: PowerConfig,
+    pub updates: UpdatesConfig,
+    pub t3_code: T3CodeConfig,
+    /// Host cards, in column order. `None`: one card for this machine.
+    #[serde(rename = "host")]
+    pub hosts: Option<Vec<HostConfig>>,
+    pub uptime_kuma: Option<KumaConfig>,
+    pub scrutiny: Option<ScrutinyConfig>,
+    pub tailscale: TailscaleConfig,
+    pub ai_usage: AiUsageConfig,
+    pub camera_sleep: CameraSleepConfig,
+    pub wallpapers: WallpapersConfig,
+}
+
+/// How the app writes the time of day.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub(crate) enum ClockFormat {
+    #[default]
+    #[serde(rename = "24h")]
+    Hours24,
+    #[serde(rename = "12h")]
+    Hours12,
+}
+
+/// Unit of the temperatures on screen. Readings stay in Celsius.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TemperatureUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+/// `[window]`: where and how the dashboard opens.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct WindowConfig {
+    pub display: DisplaySelector,
+    pub fullscreen: bool,
+    /// Hide the Dock icon or the taskbar button. No effect on Linux.
+    pub hide_app_icon: bool,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            display: DisplaySelector::Last,
+            fullscreen: true,
+            hide_app_icon: false,
+        }
+    }
+}
+
+/// `[power]`
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct PowerConfig {
+    /// The user's Stay awake choice, even if the system refuses the request.
+    pub keep_awake: bool,
+}
+
+/// `[updates]`
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct UpdatesConfig {
+    /// `false`: no checks for new versions of this app and no version button.
+    pub check: bool,
+    /// Offer release candidates in the update check.
+    pub release_candidates: bool,
+    /// Check for updates of the operating system and show their button.
+    pub system: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            check: true,
+            release_candidates: false,
+            system: true,
+        }
+    }
+}
+
+/// `[t3_code]`
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct T3CodeConfig {
+    /// Show the T3 Code button on a computer that can use T3 Code.
+    pub enabled: bool,
+}
+
+impl Default for T3CodeConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// `[[host]]`: one named host card. The `source` decides which keys it takes.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HostConfig {
+    pub name: String,
+    pub source: HostSource,
+    /// Glances URL.
+    pub url: Option<String>,
+    /// Tailscale device name of a presence-only card.
+    pub device: Option<String>,
+    /// Tailscale device to show when Glances does not answer.
+    pub fallback_device: Option<String>,
+    /// Offer the in-app btop window. Default: on for this machine, off for Glances.
+    pub show_btop: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HostSource {
+    Local,
+    Glances,
+    Tailscale,
+}
+
+/// `[uptime_kuma]`: Uptime Kuma public status page.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KumaConfig {
+    /// Uptime Kuma URL, such as `http://server.example.ts.net:3001`.
+    pub url: String,
+    /// Status page slug.
+    pub status_page: String,
+}
+
+/// `[scrutiny]`: Scrutiny web server.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScrutinyConfig {
+    /// Scrutiny URL, such as `http://server.example.ts.net:8080`.
+    pub url: String,
+    /// Glances URL of the computer with the disks, for used space.
+    pub glances_url: Option<String>,
+    /// Drives to join to one shared size.
+    #[serde(default)]
+    pub raid: Vec<RaidConfig>,
+}
+
+/// `[[scrutiny.raid]]`: drives in one RAID array.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RaidConfig {
+    /// RAID level: 0, 1, 4, 5, 6 or 10.
+    #[serde(default = "default_raid_level")]
+    pub level: u8,
+    /// Name in configuration errors.
+    pub name: Option<String>,
+    /// Device names in Scrutiny, such as `sda`.
+    pub devices: Vec<String>,
+}
+
+fn default_raid_level() -> u8 {
+    1
+}
+
+/// `[tailscale]`: Tailscale device list.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TailscaleConfig {
+    pub show_devices: bool,
+    /// Tailscale command name or path.
+    pub command: String,
+}
+
+impl Default for TailscaleConfig {
+    fn default() -> Self {
+        Self {
+            show_devices: false,
+            command: "tailscale".into(),
+        }
+    }
+}
+
+/// `[ai_usage]`: the AI Usage card. Without `t3` or `proxy`, it reads the
+/// sessions on this computer.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AiUsageConfig {
+    /// `false` hides the card and stops all its reads.
+    pub enabled: bool,
+    pub range: UsageRange,
+    pub t3: Option<T3UsageConfig>,
+    pub proxy: Option<UsageProxyConfig>,
+}
+
+impl Default for AiUsageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            range: UsageRange::default(),
+            t3: None,
+            proxy: None,
+        }
+    }
+}
+
+/// `[ai_usage.t3]`: usage of one or more T3 Code servers.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct T3UsageConfig {
+    pub time_zone: String,
+    pub servers: Vec<String>,
+    /// Permit unencrypted HTTP outside loopback and Tailscale.
+    #[serde(default)]
+    pub allow_http: bool,
+}
+
+/// `[ai_usage.proxy]`: usage totals from an HTTP endpoint.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageProxyConfig {
+    pub url: String,
+    /// Name of the environment variable with the token.
+    pub token_env: Option<String>,
+    /// Permit unencrypted HTTP outside loopback and Tailscale.
+    #[serde(default)]
+    pub allow_http: bool,
+}
+
+/// `[camera_sleep]`
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CameraSleepConfig {
+    /// The user turned on camera sleep. Off by default.
+    pub enabled: bool,
+    /// Time with no person before the display sleeps.
+    #[serde(deserialize_with = "absence_timeout_seconds")]
+    pub absence_timeout_seconds: NonZeroU32,
+    /// ID of the chosen camera. `None` uses the first camera.
+    pub camera: Option<String>,
+    /// The computer does not lock while the camera has the display off. Off by
+    /// default, because anyone in view can then use the computer.
+    pub stay_signed_in: bool,
+    /// Time of day when the display stays on without the camera. `None`: never.
+    pub active_hours: Option<ActiveHours>,
+}
+
+impl Default for CameraSleepConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            absence_timeout_seconds: NonZeroU32::MIN.saturating_add(299),
+            camera: None,
+            stay_signed_in: false,
+            active_hours: None,
+        }
+    }
+}
+
+/// `active_hours` in `[camera_sleep]`. They apply only while camera detection is on.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ActiveHours {
+    /// First minute with the display always on.
+    pub start: TimeOfDay,
+    /// First minute after `start` when the camera decides again. An earlier
+    /// time than `start` is on the next day.
+    pub end: TimeOfDay,
+}
+
+impl Default for ActiveHours {
+    fn default() -> Self {
+        Self {
+            start: TimeOfDay::from_hour(8),
+            end: TimeOfDay::from_hour(22),
+        }
+    }
+}
+
+/// `[wallpapers]`: the wallpaper on screen and the user's collection.
+/// Without `show` and `play`, the plain background shows.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct WallpapersConfig {
+    /// Folder with one wallpaper file for each status style, named after
+    /// the style, such as `cyrene-bow.png`. JPEG and PNG files work.
+    /// If omitted, the preset gallery stays hidden.
+    pub presets: Option<PathBuf>,
+    /// One fixed wallpaper.
+    pub show: Option<WallpaperId>,
+    /// The slideshow to play.
+    pub play: Option<PlaylistChoice>,
+    pub favorites: Vec<WallpaperId>,
+    /// Time per slide of the All and Favorites slideshows.
+    #[serde(deserialize_with = "interval_minutes")]
+    pub interval_minutes: NonZeroU32,
+    pub images: Vec<ImportedWallpaper>,
+    pub slideshows: Vec<StatusPlaylist>,
+}
+
+impl Default for WallpapersConfig {
+    fn default() -> Self {
+        Self {
+            presets: None,
+            show: None,
+            play: None,
+            favorites: Vec::new(),
+            interval_minutes: default_interval_minutes(),
+            images: Vec::new(),
+            slideshows: Vec::new(),
+        }
+    }
+}
+
+/// `[[wallpapers.images]]`: a user-owned file and the layout that follows it
+/// through slideshows.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportedWallpaper {
+    pub id: ImageId,
+    /// Name in Settings. `None` shows the ID.
+    pub name: Option<String>,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub placement: PanelPlacement,
+    #[serde(default)]
+    pub appearance: PanelAppearance,
+}
+
+/// `[[wallpapers.slideshows]]`: one ordered set of wallpapers and its time per slide.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatusPlaylist {
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<WallpaperId>,
+    #[serde(
+        default = "default_interval_minutes",
+        deserialize_with = "interval_minutes"
+    )]
+    pub interval_minutes: NonZeroU32,
+}
+
+pub(crate) fn default_interval_minutes() -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(59)
+}
+
+fn interval_minutes<'de, D: Deserializer<'de>>(value: D) -> Result<NonZeroU32, D::Error> {
+    whole_number(value, 1, u32::MAX)
+}
+
+fn absence_timeout_seconds<'de, D: Deserializer<'de>>(value: D) -> Result<NonZeroU32, D::Error> {
+    whole_number(
+        value,
+        MIN_ABSENCE_TIMEOUT_SECONDS,
+        MAX_ABSENCE_TIMEOUT_SECONDS,
+    )
+}
+
+/// Reads a number, and names the allowed range in the error.
+fn whole_number<'de, D: Deserializer<'de>>(
+    value: D,
+    min: u32,
+    max: u32,
+) -> Result<NonZeroU32, D::Error> {
+    let number = i64::deserialize(value)?;
+    u32::try_from(number)
+        .ok()
+        .filter(|number| (min..=max).contains(number))
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| {
+            D::Error::custom(format!(
+                "{number} is not allowed, use a whole number from {min} to {max}"
+            ))
+        })
+}

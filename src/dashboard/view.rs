@@ -10,6 +10,7 @@ mod feeds;
 mod fullscreen;
 mod layout;
 mod slideshow_swipe;
+mod t3_code_button;
 mod toolbar;
 mod update_dialog;
 
@@ -21,6 +22,7 @@ use gpui::{
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
+    config::StatusConfig,
     fonts::STATUS_MONO_FONT_FAMILY,
     metrics::StatusBoard,
     platform::{
@@ -38,6 +40,8 @@ use super::{
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
+    system_update_check::StatusSystemUpdateCheck,
+    t3_code::{T3CodeFiles, T3CodeSession, bind_t3_code_keys},
     theme::{Scale, StatusLayout, StatusTheme},
     window::StatusDisplayApp,
 };
@@ -77,14 +81,19 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", QuitStatusDisplay, context),
         KeyBinding::new("cmd-q", QuitStatusDisplay, context),
     ]);
+    bind_t3_code_keys(cx);
 }
 
 /// Per-window settings of the status view, with the app's shared power controls.
 pub struct StatusViewSettings {
     /// One background release check shared by each status window.
     pub(super) release_check: Entity<StatusReleaseCheck>,
+    /// One repeated system update check shared by each status window.
+    pub(super) system_update_check: Entity<StatusSystemUpdateCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
+    /// Number of connected displays. With one, there is no other to select.
+    pub display_count: usize,
     /// The window is a Wayland layer-shell surface that covers its display.
     /// It is fullscreen, though the platform window does not say so.
     pub layer_fullscreen: bool,
@@ -114,6 +123,11 @@ pub struct StatusView {
     /// Expanded feed cards, at most one in each expansion group.
     details: FeedExpansions<FeedDetailsSession>,
     btop: Option<BtopSession>,
+    t3_code: Option<T3CodeSession>,
+    t3_code_files: T3CodeFiles,
+    /// T3 Code can open on this computer, and the configuration has it on.
+    t3_code_usable: bool,
+    t3_code_check: Option<Task<()>>,
     pointer_pressed: bool,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
@@ -125,16 +139,12 @@ pub struct StatusView {
     front_task: Option<Task<()>>,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
-    refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
     first_frame_requested: bool,
-    refresh_failed: bool,
     show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
     update_focus: UpdateDialogFocus,
     redraw: StatusRedrawTimer,
-    /// Shows or hides the usage card when its feed changes.
-    usage_updates: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
     window_subscriptions: [Subscription; 2],
 }
@@ -168,6 +178,11 @@ impl StatusView {
         let subscriptions = vec![
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
+            cx.subscribe(&board, Self::usage_feed_updated),
+            cx.observe(
+                &settings.system_update_check,
+                Self::system_update_check_changed,
+            ),
         ];
         let mut view = Self {
             board,
@@ -183,6 +198,10 @@ impl StatusView {
             preview_error: None,
             details: FeedExpansions::default(),
             btop: None,
+            t3_code: None,
+            t3_code_files: T3CodeFiles::default(),
+            t3_code_usable: false,
+            t3_code_check: None,
             pointer_pressed: false,
             card_stacks: CardStacks::default(),
             swipe: None,
@@ -192,19 +211,17 @@ impl StatusView {
             front_task: None,
             toolbar_hovered: false,
             toolbar_bounds: None,
-            refresh_controls_hovered: false,
             battery,
             first_frame_requested: false,
-            refresh_failed: false,
             show_release_result: false,
             update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             update_focus: UpdateDialogFocus::new(cx),
             redraw: StatusRedrawTimer::default(),
-            usage_updates: None,
             _subscriptions: subscriptions,
             window_subscriptions: Self::observe_status_window(window, cx),
         };
-        view.rebuild_feed_panels(cx);
+        view.update_feed_panels(cx);
+        view.update_t3_code_button(cx);
         view
     }
 
@@ -226,7 +243,6 @@ impl StatusView {
                 if !window.is_window_active() {
                     view.pointer_pressed = false;
                     view.swipe = None;
-                    view.refresh_controls_hovered = false;
                 }
                 cx.notify();
             }),
@@ -234,9 +250,15 @@ impl StatusView {
     }
 
     /// Show the output label for the current dashboard.
-    pub(super) fn update_display_label(&mut self, label: &str, cx: &mut Context<Self>) {
-        if self.settings.display_label != label {
+    pub(super) fn update_display_label(
+        &mut self,
+        label: &str,
+        display_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.display_label != label || self.settings.display_count != display_count {
             self.settings.display_label = label.to_owned();
+            self.settings.display_count = display_count;
             cx.notify();
         }
     }
@@ -258,9 +280,8 @@ impl StatusView {
         self.swipe_consumed = false;
         self.toolbar_hovered = false;
         self.toolbar_bounds = None;
-        self.refresh_controls_hovered = false;
-        for (index, details) in self.details.indexed_sessions_mut() {
-            details._btop = Self::subscribe_status_btop(index, &details.panel, window, cx);
+        for (feed, details) in self.details.feed_sessions_mut() {
+            details._btop = Self::subscribe_status_btop(feed, &details.panel, window, cx);
         }
         self.reattach_picker_events(window, cx);
         focus
@@ -270,18 +291,27 @@ impl StatusView {
         cx.notify();
     }
 
+    /// Save one choice of the user in the configuration.
+    fn change_config(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut StatusConfig),
+    ) -> anyhow::Result<()> {
+        self.carousel.update(cx, |carousel, _| {
+            carousel.change_config(&|config| {
+                change(config);
+                Ok(())
+            })
+        })
+    }
+
     /// Save the stay awake choice, then apply it. Retry keeps the choice on.
     fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
         let keep_awake = matches!(
             self.settings.power.read(cx).idle_power_state(),
             IdlePowerState::Off | IdlePowerState::Failed
         );
-        let saved = self.carousel.update(cx, |carousel, _| {
-            let mut next = carousel.state.clone();
-            next.keep_awake = keep_awake;
-            carousel.update_status_playback(next)
-        });
-        match saved {
+        match self.change_config(cx, |config| config.power.keep_awake = keep_awake) {
             Ok(()) => self
                 .settings
                 .power
@@ -309,33 +339,35 @@ impl StatusView {
         }
     }
 
-    /// Apply a validated profile to the running dashboard.
+    /// Apply a validated profile after the board took its feeds.
     pub fn apply_status_profile(
         &mut self,
-        board: Option<Entity<StatusBoard>>,
-        presets_changed: bool,
+        old: &StatusConfig,
+        wallpapers_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(board) = board {
-            self.board = board;
-            self.details.collapse_all_feed_cards();
-            self.btop = None;
-            self.incoming_panels = None;
-            self.rebuild_feed_panels(cx);
-        }
-        if presets_changed {
+        self.update_feed_panels(cx);
+        if wallpapers_changed {
             self.swipe = None;
             self.incoming_panels = None;
-            self.reload_preset_wallpapers(window, cx);
+            self.reload_wallpapers(window, cx);
         }
-        self.refresh_failed = false;
+        self.show_config_in_picker(old, wallpapers_changed, window, cx);
+        self.update_t3_code_button(cx);
         cx.notify();
     }
 
-    /// Indicate that refreshing the configuration failed.
-    pub fn show_refresh_error(&mut self, cx: &mut Context<Self>) {
-        self.refresh_failed = true;
+    /// Draw the notice about the configuration file again. An open picker
+    /// covers the dashboard, so it shows the notice too.
+    pub fn config_notice_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.picker {
+            let notice = self.carousel.read(cx).config_notice.clone();
+            let error = notice.map(|notice| format!("{}. {}", notice.title, notice.detail));
+            picker
+                .view
+                .update(cx, |picker, cx| picker.set_save_error(error, cx));
+        }
         cx.notify();
     }
 
@@ -380,6 +412,7 @@ impl Render for StatusView {
         self.warm_slideshow(window, cx);
         self.update_slideshow(window, cx);
         self.prepare_incoming_panels(window, cx);
+        self.update_listed_failures(cx);
         let layout = StatusLayout::from_status_window(window);
         let s: Scale = &|value| layout.scale(value);
         let now = OffsetDateTime::now_utc();
@@ -398,6 +431,7 @@ impl Render for StatusView {
             self.toolbar_hovered = false;
             self.toolbar_bounds = None;
         }
+        self.update_t3_code_files(window, cx);
         let fullscreen = self.status_is_fullscreen(window);
         if std::mem::replace(&mut self.kept_in_front, fullscreen) != fullscreen {
             self.front_task = keep_window_in_front(fullscreen, window, cx);
@@ -409,9 +443,6 @@ impl Render for StatusView {
         }
         let show_window_controls =
             self.preview.is_some() || !modal && !self.automatic_slide_in_motion();
-        if !show_window_controls {
-            self.refresh_controls_hovered = false;
-        }
         let root = div()
             .id("status-root")
             .when(self.picker.is_none() || self.preview.is_some(), |root| {
@@ -445,6 +476,12 @@ impl Render for StatusView {
                     .as_ref()
                     .filter(|_| !modal)
                     .map(|btop| btop.view.clone()),
+            )
+            .children(
+                self.t3_code
+                    .as_ref()
+                    .filter(|t3_code| t3_code.open && !modal)
+                    .map(|t3_code| t3_code.view.clone()),
             )
             .children(
                 self.picker

@@ -3,21 +3,12 @@
 use std::{env, net::IpAddr, time::Duration};
 
 use anyhow::{Context as _, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use time::{Date, macros::format_description};
 use ureq::http::Uri;
 
 use super::{TokenBuckets, Tokens, UsageRange, UsageSummary};
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct UsageProxyConfig {
-    url: String,
-    token_env: Option<String>,
-    /// Permit unencrypted HTTP outside loopback and Tailscale.
-    #[serde(default)]
-    allow_http: bool,
-}
+use crate::config::UsageProxyConfig;
 
 pub(super) struct UsageProxy {
     endpoint: Uri,
@@ -39,6 +30,10 @@ impl UsageProxy {
             token_env: config.token_env,
             agent,
         })
+    }
+
+    pub fn reads_same_endpoint(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.token_env == other.token_env
     }
 
     pub fn read(&self, range: UsageRange) -> Result<UsageSummary, &'static str> {
@@ -94,11 +89,7 @@ impl UsageProxy {
 }
 
 impl UsageProxyConfig {
-    pub(crate) fn clear_credential(&mut self) {
-        self.token_env = None;
-    }
-
-    fn endpoint(&self) -> anyhow::Result<Uri> {
+    pub(crate) fn endpoint(&self) -> anyhow::Result<Uri> {
         let uri = self.url.parse::<Uri>()?;
         let host = uri.host().context("the endpoint needs a host")?;
         ensure!(
@@ -148,6 +139,7 @@ struct ProxySummary {
 struct ProviderDays {
     codex: Option<TokenBuckets>,
     claude: Option<TokenBuckets>,
+    antigravity: Option<TokenBuckets>,
 }
 
 impl ProxySummary {
@@ -182,11 +174,20 @@ impl ProxySummary {
             );
             (date, None)
         };
-        let codex = payload.providers.codex.unwrap_or_else(|| vec![0; count]);
-        let claude = payload.providers.claude.unwrap_or_else(|| vec![0; count]);
-        ensure!(codex.len() == count && claude.len() == count);
-        for ((total, &codex), &claude) in payload.days.iter().zip(&codex).zip(&claude) {
-            ensure!(codex.checked_add(claude).is_some_and(|sum| sum <= *total));
+        let ProviderDays {
+            codex,
+            claude,
+            antigravity,
+        } = payload.providers;
+        let [codex, claude, antigravity] =
+            [codex, claude, antigravity].map(|days| days.unwrap_or_else(|| vec![0; count]));
+        let providers = [&codex, &claude, &antigravity];
+        ensure!(providers.iter().all(|days| days.len() == count));
+        for (index, total) in payload.days.iter().enumerate() {
+            let sum = providers
+                .iter()
+                .try_fold(0u64, |sum, days| sum.checked_add(days[index]));
+            ensure!(sum.is_some_and(|sum| sum <= *total));
         }
         let total = payload
             .days
@@ -201,6 +202,7 @@ impl ProxySummary {
             days: payload.days,
             codex,
             claude,
+            antigravity,
             tokens: payload.tokens,
             incomplete: payload.incomplete,
         })
@@ -220,7 +222,20 @@ mod tests {
         let report = read(r#"{"start_date":"2026-12-19","days":[1,2,3,4,5,6,7]}"#).unwrap();
         assert_eq!(report.days, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(report.codex, [0; 7]);
+        assert_eq!(report.antigravity, [0; 7]);
         assert!(report.tokens.is_none());
+    }
+
+    #[test]
+    fn proxy_summary_can_name_each_provider() {
+        let report = read(
+            r#"{"start_date":"2026-12-19","days":[9,9,9,9,9,9,9],"providers":{
+                "codex":[1,1,1,1,1,1,1],"claude":[2,2,2,2,2,2,2],"antigravity":[6,6,6,6,6,6,6]}}"#,
+        )
+        .unwrap();
+        assert_eq!(report.codex, [1; 7]);
+        assert_eq!(report.claude, [2; 7]);
+        assert_eq!(report.antigravity, [6; 7]);
     }
 
     #[test]
@@ -241,6 +256,8 @@ mod tests {
     fn rejects_inconsistent_proxy_counts() {
         for extra in [
             r#""providers":{"codex":[1,2,3,4,5,6,8]}"#,
+            r#""providers":{"antigravity":[1,2,3]}"#,
+            r#""providers":{"claude":[0,0,0,0,0,0,4],"antigravity":[0,0,0,0,0,0,4]}"#,
             r#""tokens":{"input":20,"cache_read":8,"output":1}"#,
         ] {
             let wire = format!(r#"{{"start_date":"2026-12-19","days":[1,2,3,4,5,6,7],{extra}}}"#);

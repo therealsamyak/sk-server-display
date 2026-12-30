@@ -1,11 +1,14 @@
 mod btop;
 mod elements;
+mod floating_frame;
 mod format;
 mod graph;
 mod panel;
 mod redraw;
 mod release_check;
 mod service_history;
+mod system_update_check;
+mod t3_code;
 mod theme;
 mod view;
 mod window;

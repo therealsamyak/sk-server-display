@@ -5,10 +5,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Context as _;
 use serde::Deserialize;
 
-use crate::metrics::{
-    config::RaidConfig,
-    model::{DiskHealth, DiskState, DiskVolume},
-};
+use crate::config::RaidConfig;
+use crate::metrics::model::{DiskHealth, DiskState, DiskVolume};
 
 use super::glances::{GlancesCollector, GlancesFilesystem};
 use super::request_metrics;

@@ -96,10 +96,7 @@ fn merge_kuma_services(page: KumaStatusPage, heartbeats: &KumaHeartbeats) -> Vec
                 .flatten()
                 .map(KumaHeartbeat::to_service_heartbeat)
                 .collect();
-            ServiceHealth {
-                name: monitor.name,
-                heartbeats: history,
-            }
+            ServiceHealth::new(monitor.id, monitor.name, history)
         })
         .collect()
 }

@@ -10,13 +10,14 @@ use std::time::SystemTime;
 
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
+use crate::config::{AiUsageConfig, T3UsageConfig};
+
 mod proxy;
 use proxy::UsageProxy;
-pub(crate) use proxy::UsageProxyConfig;
 
 mod t3;
 use t3::T3Usage;
-pub(crate) use t3::T3UsageConfig;
+pub(crate) use t3::{check_t3_servers, check_t3_time_zone};
 
 mod records;
 #[cfg(test)]
@@ -88,10 +89,11 @@ pub(crate) struct UsageSummary {
     /// Midnight today, when the totals are hourly.
     pub hourly_start: Option<OffsetDateTime>,
     pub history: UsageHistory,
-    /// All providers. A proxy can count more than `codex` and `claude` together.
+    /// All providers. The provider totals below can add up to less.
     pub days: TokenBuckets,
     pub codex: TokenBuckets,
     pub claude: TokenBuckets,
+    pub antigravity: TokenBuckets,
     /// The selected range by token type, when the source reports it.
     pub tokens: Option<Tokens>,
     pub incomplete: bool,
@@ -140,16 +142,28 @@ impl fmt::Debug for UsageCollector {
 }
 
 impl UsageCollector {
-    pub fn new(proxy: Option<UsageProxyConfig>, t3: Option<T3UsageConfig>) -> anyhow::Result<Self> {
+    pub fn new(config: &AiUsageConfig) -> anyhow::Result<Self> {
         Ok(Self {
-            range: UsageRange::default(),
-            source: match (proxy, t3) {
+            range: config.range,
+            source: match (config.proxy.clone(), config.t3.clone()) {
                 (Some(config), None) => Source::Proxy(Arc::new(UsageProxy::new(config)?)),
                 (None, Some(config)) => Source::T3(Arc::new(T3Usage::new(config)?)),
                 (None, None) => Source::Local(Arc::default()),
-                (Some(_), Some(_)) => anyhow::bail!("configure either usage_proxy or usage_t3"),
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("use only one of [ai_usage.t3] and [ai_usage.proxy]")
+                }
             },
         })
+    }
+
+    /// Whether both read the same source, in any range.
+    pub fn reads_same_usage(&self, other: &Self) -> bool {
+        match (&self.source, &other.source) {
+            (Source::Local(_), Source::Local(_)) => true,
+            (Source::Proxy(a), Source::Proxy(b)) => a.reads_same_endpoint(b),
+            (Source::T3(a), Source::T3(b)) => a.reads_same_servers(b),
+            _ => false,
+        }
     }
 
     pub fn read_usage(&self) -> UsageReading {
@@ -247,6 +261,8 @@ impl UsageReader {
             days: vec![0; count],
             codex: vec![0; count],
             claude: vec![0; count],
+            // The app has no reader for local Antigravity sessions.
+            antigravity: vec![0; count],
             tokens: Some(Tokens::default()),
             incomplete: false,
         };

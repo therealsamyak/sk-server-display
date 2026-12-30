@@ -43,7 +43,7 @@ impl StatusCollector {
 
     /// Reports whether the feed offers a btop process view.
     pub fn shows_host_btop(&self) -> bool {
-        matches!(self, Self::Local(_))
+        matches!(self, Self::Local(collector) if collector.show_btop)
             || matches!(self, Self::Glances(collector) if collector.show_btop)
     }
 
@@ -68,6 +68,52 @@ impl StatusCollector {
         }
     }
 
+    /// Whether both collectors read the same source with the same settings, so a
+    /// feed can keep its readings. `show_btop` only changes the view.
+    pub fn reads_same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(_), Self::Local(_)) => true,
+            (Self::Glances(a), Self::Glances(b)) => a.reads_same_glances(b),
+            (Self::Kuma(a), Self::Kuma(b)) => {
+                a.base_url == b.base_url
+                    && a.status_page == b.status_page
+                    && has_same_http_settings(&a.agent, &b.agent)
+            }
+            (Self::Scrutiny(a), Self::Scrutiny(b)) => {
+                a.base_url == b.base_url
+                    && a.raid == b.raid
+                    && has_same_http_settings(&a.agent, &b.agent)
+                    && match (&a.glances, &b.glances) {
+                        (Some(a), Some(b)) => a.reads_same_glances(b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    }
+            }
+            (Self::Tailscale(a), Self::Tailscale(b)) => a.runs_same_command(b),
+            (Self::TailnetHost(a), Self::TailnetHost(b)) => a.reads_same_device(b),
+            (Self::Usage(a), Self::Usage(b)) => a.reads_same_usage(b),
+            _ => false,
+        }
+    }
+
+    /// Takes the `show_btop` setting of a collector with the same source.
+    pub fn copy_show_btop(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Local(local), Self::Local(other)) => local.show_btop = other.show_btop,
+            (Self::Glances(glances), Self::Glances(other)) => glances.show_btop = other.show_btop,
+            _ => {}
+        }
+    }
+
+    /// Tailscale reader of the feed, if it uses the Tailscale command.
+    pub fn tailscale_reader_mut(&mut self) -> Option<&mut TailscaleStatusReader> {
+        match self {
+            Self::Tailscale(reader) => Some(reader),
+            Self::TailnetHost(host) => Some(&mut host.reader),
+            Self::Glances(glances) => glances.presence.as_mut().map(|host| &mut host.reader),
+            Self::Local(_) | Self::Kuma(_) | Self::Scrutiny(_) | Self::Usage(_) => None,
+        }
+    }
+
     /// Reads one reading. This call blocks; run it on a background thread.
     pub fn collect_status_reading(&self) -> anyhow::Result<FeedData> {
         Ok(match self {
@@ -83,6 +129,12 @@ impl StatusCollector {
             Self::Usage(collector) => FeedData::Usage(Box::new(collector.read_usage())),
         })
     }
+}
+
+/// Whether two metrics agents have the same `direct_metrics_http` setting. Only
+/// direct agents refuse redirects.
+pub fn has_same_http_settings(a: &ureq::Agent, b: &ureq::Agent) -> bool {
+    a.config().max_redirects() == b.config().max_redirects()
 }
 
 /// Returns `true` for loopback, VPN, container, and virtual machine network

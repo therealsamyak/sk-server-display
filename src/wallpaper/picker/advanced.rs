@@ -11,15 +11,17 @@ use std::{
 use gpui::{App, Context, Window};
 
 use super::{StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs};
-use crate::platform::{
-    ActiveHours, MAX_PRESENCE_TIMEOUT_SECONDS, MIN_PRESENCE_TIMEOUT_SECONDS, PresenceSettings,
-    TimeOfDay,
+use crate::{
+    config::{
+        ActiveHours, CameraSleepConfig, MAX_ABSENCE_TIMEOUT_SECONDS, MIN_ABSENCE_TIMEOUT_SECONDS,
+    },
+    platform::TimeOfDay,
 };
 
 const SECONDS_PER_MINUTE: u32 = 60;
 /// Labels and upper limits of the sleep time fields.
 pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
-    ("Minutes", MAX_PRESENCE_TIMEOUT_SECONDS / SECONDS_PER_MINUTE),
+    ("Minutes", MAX_ABSENCE_TIMEOUT_SECONDS / SECONDS_PER_MINUTE),
     ("Seconds", SECONDS_PER_MINUTE - 1),
 ];
 /// Labels and upper limits of the active hours fields.
@@ -46,7 +48,7 @@ fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
     let total = minutes
         .checked_mul(SECONDS_PER_MINUTE)?
         .checked_add(seconds)?;
-    (MIN_PRESENCE_TIMEOUT_SECONDS..=MAX_PRESENCE_TIMEOUT_SECONDS)
+    (MIN_ABSENCE_TIMEOUT_SECONDS..=MAX_ABSENCE_TIMEOUT_SECONDS)
         .contains(&total)
         .then(|| NonZeroU32::new(total))
         .flatten()
@@ -99,6 +101,24 @@ impl StatusPicker {
             .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
     }
 
+    /// Shows a sleep time or active hours that changed in the file.
+    pub(super) fn show_changed_camera_sleep(
+        &mut self,
+        old: &CameraSleepConfig,
+        new: &CameraSleepConfig,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new.absence_timeout_seconds != old.absence_timeout_seconds {
+            self.presence_validation = None;
+            self.reset_presence_timeout(window, cx);
+        }
+        if new.active_hours != old.active_hours {
+            self.active_hours_validation = None;
+            self.reset_active_hours(window, cx);
+        }
+    }
+
     fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
         let seconds = self
             .presence
@@ -125,22 +145,26 @@ impl StatusPicker {
         parse_presence_timeout(minutes, seconds)
     }
 
-    fn save_presence(&mut self, settings: PresenceSettings, cx: &mut Context<Self>) {
-        cx.emit(StatusPickerEvent::SavePresence { settings });
+    /// Asks the dashboard to save and apply a camera sleep change.
+    fn change_camera_sleep(
+        &mut self,
+        change: impl Fn(&mut CameraSleepConfig) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(StatusPickerEvent::ChangeCameraSleep(Box::new(change)));
         cx.notify();
     }
 
     /// Turns camera detection on or off and shows the saved sleep time again.
     fn toggle_camera_detection(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let mut settings = self.presence.read(cx).presence_settings().clone();
-        settings.enabled = !settings.enabled;
-        self.save_presence(settings, cx);
+        let enabled = !self.presence.read(cx).presence_settings().enabled;
+        self.change_camera_sleep(move |settings| settings.enabled = enabled, cx);
         self.presence_validation = None;
         self.reset_presence_timeout(window, cx);
     }
 
     fn reset_active_hours(&self, window: &Window, cx: &mut Context<Self>) {
-        let hours = self.presence.read(cx).presence_settings().active_hours;
+        let hours = self.presence.read(cx).last_active_hours();
         self.show_active_hours(hours, window, cx);
     }
 
@@ -153,9 +177,12 @@ impl StatusPicker {
 
     /// Turns active hours on or off and shows the saved hours again.
     fn toggle_active_hours(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let mut settings = self.presence.read(cx).presence_settings().clone();
-        settings.active_hours.enabled = !settings.active_hours.enabled;
-        self.save_presence(settings, cx);
+        let presence = self.presence.read(cx);
+        let hours = match presence.presence_settings().active_hours {
+            Some(_) => None,
+            None => Some(presence.last_active_hours()),
+        };
+        self.change_camera_sleep(move |settings| settings.active_hours = hours, cx);
         self.active_hours_validation = None;
         self.reset_active_hours(window, cx);
     }
@@ -171,23 +198,16 @@ impl StatusPicker {
             return;
         };
         self.active_hours_validation = None;
-        let mut settings = self.presence.read(cx).presence_settings().clone();
-        settings.active_hours = ActiveHours {
-            start,
-            end,
-            ..settings.active_hours
-        };
-        let hours = settings.active_hours;
-        self.save_presence(settings, cx);
+        let hours = ActiveHours { start, end };
+        self.change_camera_sleep(move |settings| settings.active_hours = Some(hours), cx);
         // The status view applies the saved settings later, so show the new hours directly.
         self.show_active_hours(hours, window, cx);
     }
 
     /// Turns the lock after display off on or off.
     fn toggle_stay_signed_in(&mut self, cx: &mut Context<Self>) {
-        let mut settings = self.presence.read(cx).presence_settings().clone();
-        settings.stay_signed_in = !settings.stay_signed_in;
-        self.save_presence(settings, cx);
+        let stay_signed_in = !self.presence.read(cx).presence_settings().stay_signed_in;
+        self.change_camera_sleep(move |settings| settings.stay_signed_in = stay_signed_in, cx);
     }
 
     fn save_presence_timeout(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -197,11 +217,10 @@ impl StatusPicker {
             return;
         };
         self.presence_validation = None;
-        let settings = PresenceSettings {
-            absence_timeout_seconds,
-            ..self.presence.read(cx).presence_settings().clone()
-        };
-        self.save_presence(settings, cx);
+        self.change_camera_sleep(
+            move |settings| settings.absence_timeout_seconds = absence_timeout_seconds,
+            cx,
+        );
         // The status view applies the saved settings later, so show the new time directly.
         self.show_presence_timeout(absence_timeout_seconds, window, cx);
     }
@@ -214,7 +233,7 @@ impl StatusPicker {
 
     /// Shows the saved release candidate choice after a failed save.
     pub fn show_release_candidates(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.release_candidates = enabled;
+        self.updates.release_candidates = enabled;
         cx.notify();
     }
 }
@@ -222,13 +241,13 @@ impl StatusPicker {
 #[cfg(test)]
 mod tests {
     use super::{
-        NonZeroU32, PresenceSettings, parse_active_hours, parse_presence_timeout,
+        CameraSleepConfig, NonZeroU32, parse_active_hours, parse_presence_timeout,
         presence_camera_labels, presence_camera_selected, presence_timeout_parts,
     };
 
     #[test]
     fn timeout_fields_round_trip_and_show_five_minutes_by_default() {
-        let default = PresenceSettings::default().absence_timeout_seconds.get();
+        let default = CameraSleepConfig::default().absence_timeout_seconds.get();
         assert_eq!(presence_timeout_parts(default), [5, 0]);
         assert_eq!(presence_timeout_parts(95), [1, 35]);
         assert_eq!(

@@ -1,23 +1,23 @@
+use super::failing_services::{failing_service_rows, service_row};
 use super::frame::{empty_body, feed_panel, list_row, status_dot};
+use super::layout::SERVICE_SUMMARY_PADDING;
 use super::{CardedTailnetDevices, FeedView};
+use crate::config::TemperatureUnit;
 use crate::dashboard::elements::{centered_row, end_cell, status_column};
 use crate::dashboard::format::{format_status_bytes, format_status_usage, format_temperature};
-use crate::dashboard::service_history::{service_history_strip, service_state_color};
+use crate::dashboard::service_history::HISTORY_SLOTS;
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::{
-    DiskHealth, DiskState, DiskVolume, FeedData, ServiceHealth, ServiceState, TemperatureUnit,
-};
+use crate::metrics::{DiskHealth, DiskState, DiskVolume, FeedData, ServiceHealth, ServiceState};
 use gpui::{AnyElement, Div, Hsla, PathBuilder, canvas, div, point, prelude::*, relative};
 
-fn list_body(s: Scale, rows: impl IntoIterator<Item = Div>) -> AnyElement {
+fn list_body(s: Scale, rows: impl IntoIterator<Item = impl IntoElement>) -> AnyElement {
     status_column()
         .gap(s(LIST_ROW_GAP))
         .children(rows)
         .into_any_element()
 }
 
-pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
-    let theme = StatusTheme(view.style.palette);
+pub(super) fn services_panel(s: Scale, view: &FeedView, lists_failures: bool) -> Div {
     let reading = match view.reading() {
         Some(FeedData::Services(services)) => Some(services),
         _ => None,
@@ -30,9 +30,18 @@ pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
         format!("{up}/{} up", services.len())
     });
     let Some(scroll) = view.detail_scroll else {
-        return feed_panel(s, view, summary, div().into_any_element(), true)
-            .justify_center()
-            .gap_0();
+        return match reading
+            .filter(|_| lists_failures)
+            .and_then(|services| failing_service_rows(s, view, services))
+        {
+            // The header keeps the place that it has without the rows.
+            Some(rows) => feed_panel(s, view, summary, rows.into_any_element(), true)
+                .py(s(SERVICE_SUMMARY_PADDING))
+                .gap(s(LIST_ROW_GAP)),
+            None => feed_panel(s, view, summary, div().into_any_element(), true)
+                .justify_center()
+                .gap_0(),
+        };
     };
     let Some(services) = reading else {
         return feed_panel(s, view, summary, empty_body(s, view, false), false);
@@ -50,19 +59,10 @@ pub(super) fn services_panel(s: Scale, view: &FeedView) -> Div {
             .cmp(&rank(b.state()))
             .then(a.name.cmp(&b.name))
     });
-    let rows = services.into_iter().map(|service| {
-        let color = if view.dim() {
-            theme.faint()
-        } else {
-            service_state_color(theme, service.state())
-        };
-        list_row(s, color, service.name.clone(), None).child(service_history_strip(
-            s,
-            theme,
-            service,
-            view.dim(),
-        ))
-    });
+    let rows = services
+        .into_iter()
+        .enumerate()
+        .map(|(index, service)| service_row(s, view, service, index, HISTORY_SLOTS));
     let body = div()
         .id("expanded-service-list")
         .flex_1()
@@ -109,7 +109,7 @@ fn longest_text_width(lengths: impl Iterator<Item = usize>) -> f32 {
 }
 
 /// Space between two list rows, in design pixels.
-const LIST_ROW_GAP: f32 = 8.;
+pub(super) const LIST_ROW_GAP: f32 = 8.;
 
 /// Lines from the drives of a volume to its size. The lines of a RAID array meet
 /// in one, with the RAID level above it. One drive has a straight line.

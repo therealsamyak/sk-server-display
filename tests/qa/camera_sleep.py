@@ -92,14 +92,13 @@ def show_camera_image(frame: Path, name: str) -> None:
 
 @contextmanager
 def running_camera_app(
-    binary: Path, session: NestedSession, home: Path, image: str, state: str, env: dict[str, str],
+    binary: Path, session: NestedSession, home: Path, image: str, settings: str, env: dict[str, str],
 ) -> Iterator[tuple[Path, Path, subprocess.Popen]]:
     log, frame, tools = home / "events.log", home / "camera.jpg", home / "bin"
     tools.mkdir(parents=True)
     (tools / "kscreen-doctor").write_text(FAKE_KSCREEN)
     (tools / "kscreen-doctor").chmod(0o755)
-    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n')
-    (home / "status-display-state.toml").write_text(state)
+    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n' + settings)
     show_camera_image(frame, image)
     portal = subprocess.Popen(["/usr/bin/python3", "-c", FAKE_PORTAL, str(log)], env=session.session_env())
     app = None
@@ -123,11 +122,11 @@ def running_camera_app(
 
 
 def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_awake: bool) -> None:
-    state = (
-        f"keep_awake = {str(keep_awake).lower()}\n"
-        f"[presence]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
+    settings = (
+        f"[power]\nkeep_awake = {str(keep_awake).lower()}\n"
+        f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
     )
-    with running_camera_app(binary, session, home, "person-silhouette.jpg", state, {}) as (log, frame, _):
+    with running_camera_app(binary, session, home, "person-silhouette.jpg", settings, {}) as (log, frame, _):
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}"}, 15, "person at start")
         # A person in view keeps the display on for longer than the sleep time.
         time.sleep(TIMEOUT_SECONDS + 4)
@@ -148,15 +147,28 @@ def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_aw
             )
 
 
+def check_stay_signed_in(binary: Path, session: NestedSession, home: Path) -> None:
+    """The desktop never becomes idle, so it does not lock while the display is off."""
+    settings = f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\nstay_signed_in = true\n"
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings, {}) as (log, frame, _):
+        wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display off"}, 15 + TIMEOUT_SECONDS, "absence")
+        time.sleep(3)
+        if f"hold {SYSTEM_ONLY}" in events(log) or "display on" in events(log):
+            raise CameraSleepFailed(f"the desktop can lock, or the display woke: {events(log)}")
+        start = len(events(log))
+        show_camera_image(frame, "person-silhouette.jpg")
+        wait_for_events(log, start, {"display on"}, 6, "return")
+
+
 def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None:
     """No one is in view. The camera decides only from 12:01 to 12:02."""
-    state = (
-        f"[presence]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
-        '[presence.active_hours]\nenabled = true\nstart = "12:02"\nend = "12:01"\n'
+    settings = (
+        f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
+        'active_hours = { start = "12:02", end = "12:01" }\n'
     )
     zone = {"TZ": clock_zone(12, 0, 45)}
     began = time.monotonic()
-    with running_camera_app(binary, session, home, "empty-room.jpg", state, zone) as (log, _, _):
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings, zone) as (log, _, _):
         # The display can be off when active hours start, so they always wake it.
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display on"}, 10, "active hours at start")
         # The camera must open only at 12:01, so the full sleep time follows it.
@@ -180,8 +192,8 @@ def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="Debug build of the app.")
-    checks = ("off", "on", "active-hours")
-    parser.add_argument("--only", choices=checks, help="Check only active hours, or one Stay awake choice.")
+    checks = ("off", "on", "stay-signed-in", "active-hours")
+    parser.add_argument("--only", choices=checks, help="Run one check. Off and on are the Stay awake choices.")
     args = parser.parse_args()
     binary = args.app.resolve(strict=True)
     for choice in [args.only] if args.only else checks:
@@ -190,12 +202,16 @@ def main() -> None:
             try:
                 if choice == "active-hours":
                     check_active_hours(binary, session, Path(directory) / "home")
+                elif choice == "stay-signed-in":
+                    check_stay_signed_in(binary, session, Path(directory) / "home")
                 else:
                     check_camera_sleep(binary, session, Path(directory) / "home", choice == "on")
             finally:
                 session.stop()
         if choice == "active-hours":
             print("PASS: Keep the display on in active hours, and let the camera decide after them.")
+        elif choice == "stay-signed-in":
+            print("PASS: Keep the desktop from its idle lock while the display is off.")
         else:
             print(f"PASS: Sleep without a person and wake for a person, with Stay awake {choice}.")
 

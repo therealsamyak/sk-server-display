@@ -10,7 +10,7 @@ use gpui::{
 
 use super::StatusDisplayApp;
 use crate::dashboard::view::{StatusView, StatusViewSettings};
-use crate::platform::{DisplayChoice, HIDE_APP_ICON_TEXT, set_app_icon_hidden};
+use crate::platform::{CAN_HIDE_APP_ICON, DisplayChoice, set_app_icon_hidden};
 
 impl StatusDisplayApp {
     /// Opens a fullscreen or windowed status window on the current display
@@ -138,13 +138,15 @@ impl StatusDisplayApp {
         let board = self.board.clone();
         let controller = cx.weak_entity();
         let label = choice.label.clone();
+        let display_count = choice.display_count;
         let power = self.power.clone();
         let presence = self.presence.clone();
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
+        let system_update_check = self.system_update_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        let hide_app_icon = HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).state.hide_app_icon;
+        let hide_app_icon = CAN_HIDE_APP_ICON && carousel.read(cx).config.window.hide_app_icon;
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.
@@ -152,7 +154,7 @@ impl StatusDisplayApp {
             }
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
-                    view.update_display_label(&label, cx);
+                    view.update_display_label(&label, display_count, cx);
                     view.reattach_status_window(layer_fullscreen, focus, window, cx);
                 });
                 return view;
@@ -161,7 +163,9 @@ impl StatusDisplayApp {
                 StatusView::new(
                     StatusViewSettings {
                         release_check,
+                        system_update_check,
                         display_label: label,
+                        display_count,
                         layer_fullscreen,
                         can_relaunch,
                         power,

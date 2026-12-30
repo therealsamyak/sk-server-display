@@ -2,17 +2,20 @@
 
 mod editor;
 
-use std::{future::Future, num::NonZeroU32, path::PathBuf};
+use std::{future::Future, path::PathBuf};
 
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Context, Entity, EntityId, PathPromptOptions, Window};
 
 use super::{PickerInput, PickerPage, StatusPicker, StatusPickerEvent};
-use crate::wallpaper::import::{ImportedWallpaper, PanelAppearance, PanelPlacement, WallpaperId};
+use crate::{
+    config::{ImportedWallpaper, check_image_name},
+    wallpaper::import::{ImageId, PanelAppearance, PanelPlacement, WallpaperId},
+};
 
 /// Unsaved inputs kept when you return from the wallpaper preview.
 pub(super) struct WallpaperImportForm {
-    existing: Option<NonZeroU32>,
+    existing: Option<ImageId>,
     path: Entity<PickerInput>,
     name: Entity<PickerInput>,
     placement: PanelPlacement,
@@ -26,25 +29,24 @@ impl WallpaperImportForm {
     }
 
     fn draft(&self, imports: &[ImportedWallpaper], cx: &App) -> anyhow::Result<ImportedWallpaper> {
-        let id = match self.existing {
-            Some(id) => id,
-            None => ImportedWallpaper::next_import_id(imports)?,
-        };
         let path = self.path.read(cx).picker_input_text();
         anyhow::ensure!(
             !path.is_empty(),
             "choose a PNG or JPEG file or enter its path"
         );
         let name = self.name.read(cx).picker_input_text().trim();
-        let draft = ImportedWallpaper {
+        check_image_name(name).context("wallpaper name")?;
+        let id = self
+            .existing
+            .unwrap_or_else(|| ImageId::from_image_name(name, imports));
+        Ok(ImportedWallpaper {
             id,
-            name: name.to_owned(),
+            // The ID is the default name.
+            name: (name != id.text()).then(|| name.to_owned()),
             path: std::path::absolute(path).context("cannot resolve image path")?,
             placement: self.placement,
             appearance: self.appearance,
-        };
-        draft.validate_import()?;
-        Ok(draft)
+        })
     }
 }
 
@@ -57,7 +59,7 @@ impl StatusPicker {
         cx: &mut Context<Self>,
     ) {
         let existing = wallpaper
-            .and_then(|id| id.find_imported_wallpaper(&self.imports))
+            .and_then(|id| id.find_imported_wallpaper(&self.wallpapers.images))
             .cloned();
         self.set_page(PickerPage::Import, window, cx);
         let [path, name] = [
@@ -68,7 +70,7 @@ impl StatusPicker {
         if let Some(entry) = &existing {
             for (field, text) in [
                 (&path, entry.path.to_string_lossy().into_owned()),
-                (&name, entry.name.clone()),
+                (&name, entry.wallpaper_name().to_owned()),
             ] {
                 field.update(cx, |field, cx| field.set_picker_input(text, window, cx));
             }
@@ -179,7 +181,7 @@ impl StatusPicker {
 
     fn preview_import(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.import else { return };
-        match form.draft(&self.imports, cx) {
+        match form.draft(&self.wallpapers.images, cx) {
             Ok(draft) => {
                 self.set_save_error(None, cx);
                 cx.emit(StatusPickerEvent::Preview {

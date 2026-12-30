@@ -20,6 +20,7 @@ use crate::{
         panel::FeedPanelView,
         theme::{StatusLayout, StatusTheme},
     },
+    metrics::FeedId,
     wallpaper::WallpaperId,
 };
 
@@ -54,8 +55,8 @@ pub(super) enum SlideshowSwipe {
 
 /// Live feed views for the preset coming into view, kept separate from the shown widgets.
 pub(super) struct IncomingPanels {
-    id: WallpaperId,
-    panels: Vec<Entity<FeedPanelView>>,
+    pub(super) id: WallpaperId,
+    pub(super) panels: Vec<Entity<FeedPanelView>>,
 }
 
 /// Scroll handles of one page, one for each card stack. The band has up to four.
@@ -68,7 +69,7 @@ pub(super) struct CardStacks {
     pages: Vec<(WallpaperId, StackScrolls)>,
     drag: Option<StackDrag>,
     /// Feed whose expanded card comes into view with the next frame.
-    pub(super) reveal: Cell<Option<usize>>,
+    pub(super) reveal: Cell<Option<FeedId>>,
 }
 
 /// A press on a stack that can scroll.
@@ -184,8 +185,8 @@ impl StatusView {
     fn slideshow_controls_active(&self) -> bool {
         self.picker.is_some()
             || self.btop.is_some()
+            || self.t3_code.as_ref().is_some_and(|t3_code| t3_code.open)
             || self.update_dialog.is_some()
-            || self.refresh_controls_hovered
     }
 
     /// Advance after the slide interval once the next wallpaper is ready.
@@ -201,7 +202,7 @@ impl StatusView {
         let Some(list) = carousel.playing_playlist() else {
             return;
         };
-        let interval = list.slide_duration();
+        let interval = list.slide_duration;
         let wait = interval.saturating_sub(carousel.last_switch.elapsed());
         if !wait.is_zero() {
             self.redraw.redraw_after(wait);
@@ -389,13 +390,13 @@ impl StatusView {
         self.card_stacks
             .keep_pages([Some(self.wallpaper.shown), incoming]);
         let Some(id) = incoming else {
-            for (_, details) in self.details.indexed_sessions_mut() {
+            for (_, details) in self.details.feed_sessions_mut() {
                 details.incoming = None;
             }
             return;
         };
         let style = self.carousel.read(cx).wallpaper_style(id);
-        for (_, details) in self.details.indexed_sessions_mut() {
+        for (_, details) in self.details.feed_sessions_mut() {
             if details
                 .incoming
                 .as_ref()
@@ -416,9 +417,7 @@ impl StatusView {
         } else {
             self.incoming_panels = Some(IncomingPanels {
                 id,
-                panels: (0..self.panels.len())
-                    .map(|index| self.create_feed_panel(index, style, cx))
-                    .collect(),
+                panels: self.panels_for_feeds(Vec::new(), style, cx),
             });
         }
     }

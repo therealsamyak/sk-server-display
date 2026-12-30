@@ -65,15 +65,13 @@ def glances_server():
             worker.join()
 
 
-def write_profile(home: Path, port: int, names: tuple[str, ...], state: str = "") -> dict[str, str]:
+def write_profile(home: Path, port: int, names: tuple[str, ...], wallpapers: str = "") -> dict[str, str]:
     folder = home / "server-status-display"
     folder.mkdir(parents=True)
     (folder / "config.toml").write_text("".join(
         f'[[host]]\nname = "{name}"\nsource = "glances"\nurl = "http://127.0.0.1:{port}"\n'
         for name in names
-    ), encoding="utf-8")
-    if state:
-        (folder / "status-display-state.toml").write_text(state, encoding="utf-8")
+    ) + wallpapers, encoding="utf-8")
     return {"XDG_CONFIG_HOME": str(home), "TZ": "UTC"}
 
 
@@ -176,22 +174,17 @@ def check_fitting_column(
         stop_process(running)
 
 
-def slideshow_state(home: Path) -> str:
+def slideshow_config(home: Path) -> str:
     """Two solid images: side columns first, then the band."""
     for name, color in (("split", "#203040"), ("bottom", "#403020")):
         subprocess.run(
             ["magick", "-size", f"{WIDTH}x{HEIGHT}", f"xc:{color}", str(home / f"{name}.png")],
             check=True,
         )
-    imports = "".join(
-        f'[[imports]]\nid = {index}\nname = "{name}"\npath = "{home / name}.png"\n'
+    return '[wallpapers]\nplay = "favorites"\nfavorites = ["split", "bottom"]\n' + "".join(
+        f'[[wallpapers.images]]\nid = "{name}"\npath = "{home / name}.png"\n'
         f'placement = "{name}"\nappearance = "opaque"\n'
-        for index, name in enumerate(("split", "bottom"), start=1)
-    )
-    return (
-        '[settings]\nslideshows = []\n[settings.favorites]\nname = "Favorites"\n'
-        f'styles = [1, 2]\ninterval_minutes = 60\n{imports}'
-        '[playback]\nmode = "slideshow"\nselection = "favorites"\n'
+        for name in ("split", "bottom")
     )
 
 
@@ -242,7 +235,7 @@ def main() -> None:
             env = write_profile(scratch / "three", port, NAMES[:3])
             check_fitting_column(binary, session, helper, env, args.out)
             print("PASS: Keep three host cards in place.", flush=True)
-            env = write_profile(scratch / "slides", port, NAMES, slideshow_state(scratch))
+            env = write_profile(scratch / "slides", port, NAMES, slideshow_config(scratch))
             check_slideshow_drags(binary, session, helper, env, args.out)
             print("PASS: Scroll with vertical drags and change slides with horizontal drags.", flush=True)
         finally:

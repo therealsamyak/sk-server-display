@@ -1,8 +1,10 @@
 //! Active hours: the time of day when the display stays on without the camera.
 
-use anyhow::{Context as _, ensure};
+use anyhow::Context as _;
 use chrono::Timelike as _;
 use serde::{Deserialize, Serialize};
+
+use crate::config::ActiveHours;
 
 const MINUTES_PER_HOUR: u16 = 60;
 
@@ -19,6 +21,10 @@ impl TimeOfDay {
         } else {
             None
         }
+    }
+
+    pub(crate) const fn from_hour(hour: u16) -> Self {
+        Self(hour * MINUTES_PER_HOUR)
     }
 
     pub(crate) fn hour_minute(self) -> [u32; 2] {
@@ -53,49 +59,14 @@ impl TryFrom<String> for TimeOfDay {
             .and_then(|(hour, minute)| {
                 Self::from_hour_minute(hour.parse().ok()?, minute.parse().ok()?)
             })
-            .with_context(|| format!("{text:?} is not a time from 00:00 to 23:59"))
-    }
-}
-
-/// Saved active hours. They apply only while camera detection is on.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct ActiveHours {
-    pub enabled: bool,
-    /// First minute with the display always on.
-    pub start: TimeOfDay,
-    /// First minute after `start` when the camera decides again. An earlier
-    /// time than `start` is on the next day.
-    pub end: TimeOfDay,
-}
-
-impl Default for ActiveHours {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            start: TimeOfDay(8 * MINUTES_PER_HOUR),
-            end: TimeOfDay(22 * MINUTES_PER_HOUR),
-        }
+            .with_context(|| format!("{text:?} is not a time from \"00:00\" to \"23:59\""))
     }
 }
 
 impl ActiveHours {
-    pub(super) fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Rejects equal times, which could mean all day or never.
-    pub(super) fn validate_active_hours(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.start != self.end,
-            "active hours must start and end at different times"
-        );
-        Ok(())
-    }
-
     /// Whether the display must stay on now.
     pub(super) fn active_now(&self) -> bool {
-        self.enabled && self.contains(TimeOfDay::now())
+        self.contains(TimeOfDay::now())
     }
 
     fn contains(&self, time: TimeOfDay) -> bool {
@@ -125,7 +96,6 @@ mod tests {
             ("00:00", "00:01", ["00:00", "00:00"], ["00:01", "23:59"]),
         ] {
             let hours = ActiveHours {
-                enabled: true,
                 start: time(start),
                 end: time(end),
             };
@@ -145,16 +115,5 @@ mod tests {
         for text in ["24:00", "12:60", "12", "", "a:b", "-1:00"] {
             assert!(TimeOfDay::try_from(text.to_owned()).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn equal_times_are_rejected() {
-        let hours = ActiveHours {
-            start: time("08:00"),
-            end: time("08:00"),
-            enabled: true,
-        };
-        assert!(hours.validate_active_hours().is_err());
-        ActiveHours::default().validate_active_hours().unwrap();
     }
 }

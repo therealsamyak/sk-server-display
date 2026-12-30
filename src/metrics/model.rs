@@ -60,12 +60,67 @@ pub struct ServiceHeartbeat {
 /// Service health: one Uptime Kuma monitor on a status page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceHealth {
+    /// Monitor ID in Uptime Kuma. It stays the same when the name changes.
+    pub id: u64,
     pub name: String,
     /// Recent service checks in the status page's oldest-to-newest order.
     pub heartbeats: Vec<ServiceHeartbeat>,
+    /// Start of the current outage, if the service is down and a check has a time.
+    pub outage_start: Option<OutageStart>,
+}
+
+/// Start of a service outage, as far as the checks show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutageStart {
+    pub at: OffsetDateTime,
+    /// The checks do not reach the start, so the outage can be older than `at`.
+    pub may_be_earlier: bool,
+}
+
+impl OutageStart {
+    /// Finds the first check of the failure at the end of `heartbeats`. The
+    /// pending retries before the first down result are part of the outage.
+    fn from_heartbeats(heartbeats: &[ServiceHeartbeat]) -> Option<Self> {
+        if heartbeats.last()?.state != ServiceState::Down {
+            return None;
+        }
+        let before = heartbeats
+            .iter()
+            .rposition(|beat| !matches!(beat.state, ServiceState::Down | ServiceState::Pending));
+        let failing = &heartbeats[before.map_or(0, |index| index + 1)..];
+        Some(Self {
+            at: failing.iter().find_map(|beat| beat.time)?,
+            may_be_earlier: before.is_none() || failing[0].time.is_none(),
+        })
+    }
 }
 
 impl ServiceHealth {
+    pub fn new(id: u64, name: String, heartbeats: Vec<ServiceHeartbeat>) -> Self {
+        Self {
+            id,
+            name,
+            outage_start: OutageStart::from_heartbeats(&heartbeats),
+            heartbeats,
+        }
+    }
+
+    /// Keeps the outage start of the previous reading after the checks that
+    /// show it leave the history. The two histories must overlap: a recovery
+    /// in a gap between them would be unknown.
+    pub fn keep_outage_start(&mut self, previous: &Self) {
+        let (Some(start), Some(known)) = (self.outage_start, previous.outage_start) else {
+            return;
+        };
+        let previous_check = previous.heartbeats.iter().rev().find_map(|beat| beat.time);
+        if start.may_be_earlier
+            && known.at <= start.at
+            && previous_check.is_some_and(|at| at >= start.at)
+        {
+            self.outage_start = Some(known);
+        }
+    }
+
     pub fn state(&self) -> ServiceState {
         self.heartbeats
             .last()
@@ -151,4 +206,75 @@ pub struct HostPresence {
     /// Why the metrics are missing, such as a failed Glances request. `None`
     /// for a host without a metrics server.
     pub metrics_error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ServiceState::{Down, Maintenance, Pending, Unknown, Up};
+    use time::{Duration, macros::datetime};
+
+    const FIRST_CHECK: OffsetDateTime = datetime!(2026-11-25 10:00:00 UTC);
+
+    /// A service with one check each minute, from minute `first`.
+    fn service(first: i64, states: &[ServiceState]) -> ServiceHealth {
+        let heartbeats = (first..)
+            .zip(states)
+            .map(|(minute, &state)| ServiceHeartbeat {
+                state,
+                time: Some(FIRST_CHECK + Duration::minutes(minute)),
+            })
+            .collect();
+        ServiceHealth::new(1, "Example".into(), heartbeats)
+    }
+
+    fn start(minute: i64, may_be_earlier: bool) -> Option<OutageStart> {
+        Some(OutageStart {
+            at: FIRST_CHECK + Duration::minutes(minute),
+            may_be_earlier,
+        })
+    }
+
+    #[test]
+    fn outage_starts_at_the_first_failed_check_of_the_last_run() {
+        for (states, expected) in [
+            (&[Up, Down, Up, Down, Down][..], start(3, false)),
+            (&[Up, Pending, Pending, Down], start(1, false)),
+            (&[Down, Maintenance, Down], start(2, false)),
+            (&[Pending, Down, Down], start(0, true)),
+            (&[Down, Down, Up], None),
+            (&[Up, Pending], None),
+            (&[Down, Maintenance], None),
+            (&[Down, Unknown], None),
+            (&[], None),
+        ] {
+            assert_eq!(service(0, states).outage_start, expected, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn outage_start_does_not_invent_a_missing_check_time() {
+        let mut beats = service(0, &[Up, Down, Down]).heartbeats;
+        beats[1].time = None;
+        let outage = |beats| ServiceHealth::new(1, String::new(), beats).outage_start;
+        assert_eq!(outage(beats.clone()), start(2, true));
+        beats[2].time = None;
+        assert_eq!(outage(beats), None);
+    }
+
+    #[test]
+    fn known_outage_start_stays_after_its_checks_leave_the_history() {
+        let known = service(0, &[Up, Down, Down, Down]);
+        let next = |first, states| {
+            let mut service = service(first, states);
+            service.keep_outage_start(&known);
+            service.outage_start
+        };
+        assert_eq!(next(1, &[Down, Down, Down]), start(1, false));
+        assert_eq!(next(3, &[Down, Down, Down]), start(1, false));
+        // The service can recover and fail again between two separate histories.
+        assert_eq!(next(4, &[Down, Down]), start(4, true));
+        assert_eq!(next(2, &[Down, Up, Down]), start(4, false));
+        assert_eq!(next(2, &[Down, Down, Up]), None);
+    }
 }

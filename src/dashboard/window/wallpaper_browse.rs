@@ -110,14 +110,14 @@ impl StatusDisplayApp {
         window: &Window,
         cx: &mut Context<StatusView>,
     ) {
-        self.display = window.display(cx).and_then(|display| {
-            self.status_displays(cx)
-                .describe_display(display.id(), "current")
-        });
+        let displays = self.status_displays(cx);
+        self.display = window
+            .display(cx)
+            .and_then(|display| displays.describe_display(display.id(), "current"));
         let label = self
             .display
             .as_ref()
             .map_or("Current display", |choice| choice.label.as_str());
-        view.update_display_label(label, cx);
+        view.update_display_label(label, displays.count(), cx);
     }
 }

@@ -25,9 +25,9 @@ status_page = "display"
 [scrutiny]
 url = "http://192.0.2.10:8080"
 
-# Optional. Without this table, Usage reads the sessions on this computer.
+# Optional. Without this table, AI Usage reads the sessions on this computer.
 # HTTP sends usage unencrypted, so use it only on a network you trust.
-# [usage_t3]
+# [ai_usage.t3]
 # time_zone = "America/New_York"
 # servers = ["http://127.0.0.1:3773", "http://192.0.2.20:3773"]
 # allow_http = true

@@ -1,37 +1,51 @@
-# Every setting is optional. Remove the leading "# " to turn one on, then press R in the app.
+# Settings of Server Status Display. Every key is optional.
+# Remove the leading "# " to turn a setting on. The values show the default or an example.
+# The open app applies each save. `server-status-display --check-config` finds mistakes.
+# The same file works on Windows, macOS and Linux.
+# The app saves choices from its Settings in this file too, and keeps your comments.
 # See docs/configuration.md for details.
 
-# Folder for the built-in wallpaper presets, relative to this file. See WALLPAPERS.md.
-# To use your own images, select Settings > Wallpapers > Import image in the app.
-# preset_wallpapers = "wallpapers"
+# clock_format = "24h" # Or "12h".
+# temperature_unit = "celsius" # Or "fahrenheit".
+# direct_metrics_http = false # true: no proxies and redirects for Glances, Uptime Kuma and Scrutiny.
 
-# Time of day as "24h" or "12h", and temperatures in "celsius" or "fahrenheit".
-# clock_format = "24h"
-# temperature_unit = "celsius"
+# [window]
+# display = "last" # "last", "auto", "primary" or a number from 1.
+# fullscreen = true
+# hide_app_icon = false # Dock icon or taskbar button. No effect on Linux.
 
-# An empty configuration also shows local metrics. Rename this card as needed.
+# [power]
+# keep_awake = false
+
+# [updates]
+# check = true # New versions of this app. false: no checks and no version button.
+# release_candidates = false
+# system = true # Updates of the operating system. false: no checks and no System update button.
+
+# The T3 Code button also needs T3 Code on this computer.
+# [t3_code]
+# enabled = true
+
+# One block per card. Without any block, the app shows this computer.
+# To show no computer, write host = [] above the first table.
 [[host]]
 name = "This machine"
 source = "local"
+# show_btop = true # Process view.
 
-# Add one block per remote host. Replace the example URL with your Glances v4 or v5 URL.
+# Another computer with Glances v4 or v5.
 # [[host]]
 # name = "Office server"
 # source = "glances"
 # url = "http://glances.example.com:61208"
-# fallback_device = "office-server" # Optional Tailscale device name.
-# show_btop = true # Optional in-app btop window.
+# fallback_device = "office-server" # Tailscale device to show when Glances does not answer.
+# show_btop = true
 
-# A presence-only card uses the device name in Tailscale, separate from its label.
+# Online status only, by the device name in Tailscale.
 # [[host]]
 # name = "Travel laptop"
 # source = "tailscale"
 # device = "laptop"
-
-# The device list is independent of individual cards.
-# [tailscale]
-# show_devices = true
-# command = "tailscale"
 
 # Services card. Use a status page that opens without signing in.
 # [uptime_kuma]
@@ -41,24 +55,59 @@ source = "local"
 # Disks card.
 # [scrutiny]
 # url = "https://disks.example.com"
-# glances_url = "http://glances.example.com:61208" # Optional used space.
+# glances_url = "http://glances.example.com:61208" # Adds used space.
 
-# Join the disks of a RAID array to their shared space. Add one block per array.
+# Joins the disks of a RAID array to their shared space. Add one block per array.
 # [[scrutiny.raid]]
 # level = 1
 # devices = ["sda", "sdb"]
 
-# AI Usage card. It reads the Codex and Claude Code sessions on this computer by default.
-# To read another source, turn on one of the two tables below.
+# Tailnet card.
+# [tailscale]
+# show_devices = true
+# command = "tailscale"
 
-# Pool usage from the T3 Code servers you run. Pair once with each server.
-# [usage_t3]
+# AI Usage card. It reads the Codex and Claude Code sessions on this computer.
+# To read another source, turn on one of the two tables below it.
+# [ai_usage]
+# enabled = true # false hides the card.
+# range = "7d" # "24h", "7d", "30d" or "90d".
+
+# Adds up the usage of your T3 Code servers. Pair once with each server.
+# [ai_usage.t3]
 # time_zone = "America/New_York"
 # servers = ["http://127.0.0.1:3773", "https://t3.example.com"]
 # allow_http = false # Set to true for HTTP on a LAN without Tailscale.
 
-# Read totals from your own HTTP endpoint.
-# [usage_proxy]
+# Reads totals from your own HTTP endpoint.
+# [ai_usage.proxy]
 # url = "https://usage.example.com/v1/usage"
 # token_env = "STATUS_DISPLAY_USAGE_TOKEN" # Name of the variable, not the token.
 # allow_http = false
+
+# Turns the screen off when the camera sees no person.
+# [camera_sleep]
+# enabled = true
+# absence_timeout_seconds = 300 # 10 to 86400.
+# active_hours = { start = "08:00", end = "22:00" } # Screen always on. Omit for never.
+# stay_signed_in = false # Do not lock while the screen is off. No effect on macOS.
+
+# Without show and play, the background is plain.
+# [wallpapers]
+# presets = "wallpapers" # Folder with preset images. See WALLPAPERS.md.
+# play = "Night" # A slideshow name, "all" or "favorites". For one wallpaper, use show = "lake".
+# favorites = ["lake", "yolanda-kokomi"] # Image ids and preset ids.
+# interval_minutes = 60 # Time per slide of "all" and "favorites".
+
+# Your own images. Relative paths start at the folder of this file.
+# [[wallpapers.images]]
+# id = "lake"
+# name = "Lake" # Name in Settings. Without it, the id shows.
+# path = "images/lake.jpg"
+# placement = "split" # "bottom", "left", "right" or "split".
+# appearance = "glass" # "glass" or "opaque".
+
+# [[wallpapers.slideshows]]
+# name = "Night"
+# items = ["lake", "yolanda-kokomi"]
+# interval_minutes = 30

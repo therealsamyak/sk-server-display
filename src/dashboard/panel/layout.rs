@@ -1,7 +1,9 @@
+use super::failing_services::failing_services_height;
+use super::lists::LIST_ROW_GAP;
 use super::usage::USAGE_DETAIL_HEIGHT;
 use super::{CardedTailnetDevices, FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{HOST_CARD_HEIGHT, StatusLayout};
-use crate::metrics::{FeedData, StatusCollector, StatusFeed};
+use crate::metrics::{FeedData, FeedFreshness, StatusCollector, StatusFeed};
 use gpui::px;
 
 /// Height of the card title row. Header buttons match it, so a button
@@ -10,6 +12,11 @@ pub(super) const TITLE_ROW_HEIGHT: f32 = 17. * PANEL_LINE_HEIGHT;
 
 /// Height of the collapsed Services and Usage headers, including the inline graph.
 const SERVICE_SUMMARY_HEIGHT: f32 = 56.;
+/// Space above and below the header in a card of that height, inside its border.
+pub(super) const SERVICE_SUMMARY_PADDING: f32 =
+    (SERVICE_SUMMARY_HEIGHT - 2. - TITLE_ROW_HEIGHT) / 2.;
+/// Height of a row in a list of services or devices.
+pub(super) const LIST_ROW_HEIGHT: f32 = 14. * PANEL_LINE_HEIGHT;
 pub(super) const DETAIL_FRAME_PADDING: f32 = 16.;
 pub(super) const DETAIL_FRAME_GAP: f32 = 12.;
 pub(super) const USAGE_FRAME_PADDING: f32 = 12.;
@@ -32,8 +39,8 @@ const HOST_DETAIL_BASE_HEIGHT: f32 = 2.
     + 5. * HOST_DETAIL_GAP;
 
 /// An expanded card shrinks to this height to leave room for the other cards,
-/// before its column starts to scroll. The complete Usage chart needs 245.
-pub const MIN_EXPANDED_HEIGHT: f32 = 248.;
+/// before its column starts to scroll. The complete Usage chart needs 257.
+pub const MIN_EXPANDED_HEIGHT: f32 = 260.;
 
 impl FeedPanelView {
     /// Whether the expanded content is between its two scroll ends.
@@ -88,16 +95,25 @@ pub(super) fn list_panel_height(rows: usize) -> f32 {
     let body = if rows == 0 {
         40.
     } else {
-        rows as f32 * 14. * PANEL_LINE_HEIGHT + (rows - 1) as f32 * 8.
+        rows as f32 * LIST_ROW_HEIGHT + (rows - 1) as f32 * LIST_ROW_GAP
     };
     2. + 2. * DETAIL_FRAME_PADDING + TITLE_ROW_HEIGHT + DETAIL_FRAME_GAP + body + 4.
 }
 
 /// Height of the panel of `feed` in a side column, in design pixels.
 /// `carded` lists the devices that the tailnet panel leaves out.
-pub fn side_panel_height(feed: &StatusFeed, carded: &CardedTailnetDevices) -> f32 {
+/// `lists_failures` adds the failing services to a Services card.
+pub fn side_panel_height(
+    feed: &StatusFeed,
+    freshness: FeedFreshness,
+    lists_failures: bool,
+    carded: &CardedTailnetDevices,
+) -> f32 {
     let rows = match (&feed.spec.collector, feed.latest_reading()) {
         (collector, _) if collector.is_host_collector() => return HOST_CARD_HEIGHT,
+        (StatusCollector::Kuma(_), _) if lists_failures => {
+            return SERVICE_SUMMARY_HEIGHT + failing_services_height(feed, freshness);
+        }
         (StatusCollector::Kuma(_) | StatusCollector::Usage(_), _) => {
             return SERVICE_SUMMARY_HEIGHT;
         }

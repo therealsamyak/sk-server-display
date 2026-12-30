@@ -35,7 +35,7 @@ impl StatusPresence {
     /// Checks the clock while active hours are on. A timer until the next
     /// change would miss a clock or time zone change.
     pub(super) fn watch_active_hours(&mut self, cx: &mut Context<Self>) {
-        if !(self.settings.enabled && self.settings.active_hours.enabled) {
+        if !(self.settings.enabled && self.settings.active_hours.is_some()) {
             self.active_hours_watch = None;
         } else if self.active_hours_watch.is_none() {
             self.active_hours_watch = Some(cx.spawn(async move |presence, cx| {
@@ -59,7 +59,11 @@ impl StatusPresence {
         if self.exiting {
             return;
         }
-        let always_on = self.settings.enabled && self.settings.active_hours.active_now();
+        let always_on = self.settings.enabled
+            && self
+                .settings
+                .active_hours
+                .is_some_and(|hours| hours.active_now());
         if std::mem::replace(&mut self.always_on, always_on) != always_on {
             log::info!(
                 "active hours {}",

@@ -12,19 +12,18 @@ use super::controls::{
     settings_switch_row,
 };
 use super::{
-    ACTIVE_HOURS_FIELDS, ActiveHours, PRESENCE_TIMEOUT_FIELDS, PresenceSettings, StatusPicker,
-    StatusPickerEvent, presence_camera_labels, presence_camera_selected,
+    ACTIVE_HOURS_FIELDS, PRESENCE_TIMEOUT_FIELDS, StatusPicker, StatusPickerEvent,
+    presence_camera_labels, presence_camera_selected,
 };
-use crate::platform::{
-    AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported,
-};
+use crate::config::{ActiveHours, CameraSleepConfig};
+use crate::platform::{CAN_HIDE_APP_ICON, PresenceCameraChoice, stay_signed_in_supported};
 
 /// Fits both timeout inputs and Save side by side before the columns stack.
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
 
 impl StatusPicker {
-    /// Advanced page: Sleep, Updates, and the app icon switch where the platform
-    /// supports it.
+    /// Advanced page: Sleep, Updates, the app icon switch where the platform
+    /// supports it, and Refresh and Reload.
     pub(in super::super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
         let content = div()
             .id("advanced-page")
@@ -40,8 +39,13 @@ impl StatusPicker {
                     .max_w(px(SETTINGS_CARD_WIDTH))
                     .mx_auto()
                     .child(self.sleep_section(cx))
-                    .child(self.updates_section(cx))
-                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
+                    .when(self.updates.check, |page| {
+                        page.child(self.updates_section(cx))
+                    })
+                    .when(CAN_HIDE_APP_ICON, |page| {
+                        page.child(self.app_icon_section(cx))
+                    })
+                    .child(Self::refresh_section(cx)),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
     }
@@ -116,9 +120,9 @@ impl StatusPicker {
     }
 
     /// Active hours switch, and the start and end while it is on.
-    fn active_hours_section(&self, hours: ActiveHours, cx: &mut Context<Self>) -> Div {
+    fn active_hours_section(&self, hours: Option<ActiveHours>, cx: &mut Context<Self>) -> Div {
         let label = "Active hours";
-        let help = if hours.enabled {
+        let help = if let Some(hours) = hours {
             format!(
                 "The screen is always on from {} to {}{}, and the camera is off. At other times, the camera turns the screen on and off.",
                 hours.start,
@@ -136,14 +140,14 @@ impl StatusPicker {
             .gap_2()
             .child(settings_switch_row(
                 label,
-                settings_switch("active-hours-switch", label, hours.enabled).on_click(cx.listener(
-                    |picker, _, window, cx| {
+                settings_switch("active-hours-switch", label, hours.is_some()).on_click(
+                    cx.listener(|picker, _, window, cx| {
                         picker.toggle_active_hours(window, cx);
-                    },
-                )),
+                    }),
+                ),
             ))
             .child(settings_help(help))
-            .when(hours.enabled, |section| {
+            .when(hours.is_some(), |section| {
                 section.child(Self::duration_editor(
                     "Always on",
                     self.active_hours.iter().zip(ACTIVE_HOURS_FIELDS),
@@ -170,20 +174,20 @@ impl StatusPicker {
                     .on_click(cx.listener(|picker, _, _, cx| picker.toggle_stay_signed_in(cx))),
             ))
             .child(settings_help(
-                "Windows does not lock while the camera has the screen off. Anyone the camera sees can then use this computer.",
+                "The computer does not lock while the camera has the screen off. Anyone the camera sees can then use it.",
             ))
     }
 
     /// Release candidate switch.
     fn updates_section(&self, cx: &mut Context<Self>) -> Div {
         let label = "Get release candidates";
-        let enabled = self.release_candidates;
+        let enabled = self.updates.release_candidates;
         settings_card("Updates")
             .child(settings_switch_row(
                 label,
                 settings_switch("release-candidates-switch", label, enabled).on_click(cx.listener(
                     move |picker, _, _, cx| {
-                        picker.release_candidates = !enabled;
+                        picker.updates.release_candidates = !enabled;
                         cx.emit(StatusPickerEvent::SaveReleaseCandidates { enabled: !enabled });
                         cx.notify();
                     },
@@ -194,25 +198,58 @@ impl StatusPicker {
             ))
     }
 
-    /// Hide Dock icon on macOS, or hide taskbar button on Windows.
-    fn app_icon_section(&self, text: AppIconText, cx: &mut Context<Self>) -> Div {
-        let AppIconText { title, label } = text;
+    /// Refresh and Reload, in case the dashboard misses a change.
+    fn refresh_section(cx: &mut Context<Self>) -> Div {
+        let row = |id, label, help, event: fn() -> StatusPickerEvent| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(settings_help(help).min_w_0())
+                .child(
+                    button(id, label, ButtonTone::Normal)
+                        .min_w(px(84.))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event()))),
+                )
+        };
+        settings_card("Refresh and reload")
+            .child(row(
+                "refresh-dashboard",
+                "Refresh",
+                "Reads the configuration file and all cards again.",
+                || StatusPickerEvent::Refresh,
+            ))
+            .child(row(
+                "reload-app",
+                "Reload",
+                "Starts the dashboard again.",
+                || StatusPickerEvent::Reload,
+            ))
+    }
+
+    fn app_icon_section(&self, cx: &mut Context<Self>) -> Div {
+        let label = "Hide app icon";
         let hidden = self.app_icon_hidden;
-        settings_card(title).child(settings_switch_row(
-            label,
-            settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
-                move |picker, _, _, cx| {
-                    picker.app_icon_hidden = !hidden;
-                    cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
-                    cx.notify();
-                },
-            )),
-        ))
+        settings_card("App icon")
+            .child(settings_switch_row(
+                label,
+                settings_switch("hide-app-icon-switch", label, hidden).on_click(cx.listener(
+                    move |picker, _, _, cx| {
+                        picker.app_icon_hidden = !hidden;
+                        cx.emit(StatusPickerEvent::SaveAppIcon { hidden: !hidden });
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(settings_help(
+                "Removes the app from the Dock or the taskbar while it is open.",
+            ))
     }
 
     fn camera_choices(
         &self,
-        settings: &PresenceSettings,
+        settings: &CameraSleepConfig,
         cameras: &[PresenceCameraChoice],
         cx: &mut Context<Self>,
     ) -> Div {
@@ -224,10 +261,7 @@ impl StatusPicker {
             .map(|(index, (camera, label))| {
                 let selected =
                     presence_camera_selected(settings.camera.as_deref(), index, &camera.id);
-                let choice = PresenceSettings {
-                    camera: Some(camera.id.clone()),
-                    ..settings.clone()
-                };
+                let id = camera.id.clone();
                 button(
                     SharedString::from(format!("sleep-camera-{index}")),
                     label,
@@ -236,7 +270,11 @@ impl StatusPicker {
                 .max_w_full()
                 .aria_selected(selected)
                 .on_click(cx.listener(move |picker, _, _, cx| {
-                    picker.save_presence(choice.clone(), cx);
+                    let id = id.clone();
+                    picker.change_camera_sleep(
+                        move |settings| settings.camera = Some(id.clone()),
+                        cx,
+                    );
                 }))
             });
         picker_column()

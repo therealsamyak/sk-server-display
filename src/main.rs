@@ -3,12 +3,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod config;
 mod dashboard;
 mod fonts;
 mod metrics;
 mod platform;
 mod profile;
 mod startup;
+mod t3_code;
 mod wallpaper;
 
 fn main() {

@@ -48,7 +48,16 @@ impl StatusPresence {
         // Swap the display hold for a system-only hold. The display sleeps
         // only after the system hold is active, so the computer stays awake
         // and detection continues while the display sleeps.
-        self.set_power_hold(PresenceHold::Asleep, cx);
+        //
+        // A Linux desktop locks when it is idle for some time. To stay signed
+        // in, keep the hold that blocks idle. The display still turns off.
+        let stay_signed_in = cfg!(target_os = "linux") && self.settings.stay_signed_in;
+        let hold = if stay_signed_in {
+            PresenceHold::Awake
+        } else {
+            PresenceHold::Asleep
+        };
+        self.set_power_hold(hold, cx);
         self.display_sleep.wait_for_system_hold();
         self.check_power_hold(cx);
     }

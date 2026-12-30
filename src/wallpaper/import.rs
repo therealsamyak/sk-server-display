@@ -1,29 +1,99 @@
 //! Local wallpaper identity and editable display settings.
 
 use std::{
-    borrow::Cow,
-    collections::HashMap,
-    num::NonZeroU32,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
-use anyhow::{Context as _, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::style::{
     NO_AREA, PLAIN_STATUS_STYLE, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea,
     StyleArrangement, StyleTone, status_style_by_name,
 };
+use crate::config::{ImportedWallpaper, is_reserved_image_id};
 
-/// A saved wallpaper selection. Imported IDs remain stable when the name changes.
+/// ID of an image in `[[wallpapers.images]]`, such as `lake`.
+///
+/// It copies like a preset name. Each distinct ID stays in memory until the
+/// app quits, and there are few of them.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, Hash)]
+pub struct ImageId(&'static str);
+
+impl ImageId {
+    pub fn new(text: &str) -> Self {
+        static IDS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = ids.get(text) {
+            return Self(id);
+        }
+        let id: &'static str = Box::leak(text.into());
+        ids.insert(id);
+        Self(id)
+    }
+
+    /// A free ID made from the name of an image, such as `night-lake`.
+    pub(crate) fn from_image_name(name: &str, images: &[ImportedWallpaper]) -> Self {
+        let words: Vec<_> = name
+            .split(|letter: char| !letter.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let base: String = words.join("-").chars().take(40).collect();
+        let base = match base.trim_end_matches('-') {
+            "" => "image",
+            base => base,
+        };
+        let taken =
+            |id: &str| is_reserved_image_id(id) || images.iter().any(|image| image.id.0 == id);
+        let mut id = base.to_owned();
+        let mut number = 2;
+        while taken(&id) {
+            id = format!("{base}-{number}");
+            number += 1;
+        }
+        Self::new(&id)
+    }
+
+    pub fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|text| Self::new(&text))
+    }
+}
+
+/// A wallpaper selection: a preset ID, or the ID of one of the user's images.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[serde(untagged)]
+#[serde(from = "String", into = "String")]
 pub enum WallpaperId {
     Preset(StatusStyleName),
-    Imported(NonZeroU32),
+    Imported(ImageId),
+}
+
+impl From<String> for WallpaperId {
+    fn from(text: String) -> Self {
+        Self::from_text(&text)
+    }
+}
+
+impl From<WallpaperId> for String {
+    fn from(id: WallpaperId) -> Self {
+        id.wallpaper_key().into()
+    }
 }
 
 impl WallpaperId {
+    /// A text that is not a preset ID names an image, which may not exist.
+    pub fn from_text(text: &str) -> Self {
+        StatusStyleName::status_style_from_text(text)
+            .map_or_else(|| Self::Imported(ImageId::new(text)), Self::Preset)
+    }
+
     /// Select the neutral background with no image.
     pub const PLAIN: Self = Self::Preset(StatusStyleName::Plain);
 
@@ -53,7 +123,7 @@ impl WallpaperId {
     }
 
     /// Resolve this wallpaper's layout and palette, using the neutral style for a missing import.
-    pub(super) fn resolve_wallpaper_style(self, imports: &[ImportedWallpaper]) -> StatusStyle {
+    pub(crate) fn resolve_wallpaper_style(self, imports: &[ImportedWallpaper]) -> StatusStyle {
         match self {
             Self::Preset(preset) => *status_style_by_name(preset),
             Self::Imported(_) => self
@@ -62,21 +132,21 @@ impl WallpaperId {
         }
     }
 
-    /// A stable element ID for a wallpaper card or slideshow row.
-    pub fn wallpaper_key(self) -> Cow<'static, str> {
+    /// The ID as the configuration writes it. Also the element ID of its card.
+    pub fn wallpaper_key(self) -> &'static str {
         match self {
-            Self::Preset(preset) => Cow::Borrowed(preset.style_name_text()),
-            Self::Imported(id) => Cow::Owned(format!("imported-{id}")),
+            Self::Preset(preset) => preset.style_name_text(),
+            Self::Imported(id) => id.text(),
         }
     }
 
-    /// The name to show: the saved name of an import, or the preset's title.
-    pub fn wallpaper_title(self, imports: &[ImportedWallpaper]) -> String {
+    /// The name to show: the name of an image, or the preset's title.
+    pub(crate) fn wallpaper_title(self, imports: &[ImportedWallpaper]) -> String {
         if self == Self::PLAIN {
             return "Solid background".into();
         }
         if let Some(import) = self.find_imported_wallpaper(imports) {
-            return import.name.clone();
+            return import.wallpaper_name().to_owned();
         }
         self.wallpaper_key()
             .split('-')
@@ -94,36 +164,10 @@ impl WallpaperId {
     }
 }
 
-/// A user-owned file and the layout that follows it through slideshows.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ImportedWallpaper {
-    pub id: NonZeroU32,
-    pub name: String,
-    pub path: PathBuf,
-    pub placement: PanelPlacement,
-    pub appearance: PanelAppearance,
-}
-
 impl ImportedWallpaper {
-    /// Allocate the next stable import ID.
-    pub(super) fn next_import_id(imports: &[Self]) -> anyhow::Result<NonZeroU32> {
-        imports
-            .iter()
-            .map(|entry| entry.id)
-            .max()
-            .map_or(Some(NonZeroU32::MIN), |last| last.checked_add(1))
-            .context("wallpaper collection has no free IDs")
-    }
-
-    /// Validate fields before saving this wallpaper.
-    pub(super) fn validate_import(&self) -> anyhow::Result<()> {
-        ensure!(
-            !self.name.trim().is_empty() && self.name.chars().count() <= 80,
-            "enter a wallpaper name from 1 to 80 characters"
-        );
-        ensure!(self.path.is_absolute(), "enter an absolute image path");
-        Ok(())
+    /// Name in Settings: the user's name for it, or the ID.
+    pub fn wallpaper_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.id.text())
     }
 
     /// Derive the complete display style for this image.

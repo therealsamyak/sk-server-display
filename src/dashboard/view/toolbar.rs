@@ -3,52 +3,52 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
-    font, point, prelude::*, px, relative,
+    App, Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, div, font,
+    point, prelude::*, px, relative,
 };
 
 use super::{
-    IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
+    IdlePowerState, NextStatusDisplay, QuitStatusDisplay, StatusView,
     layout::{
-        CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, CONTROL_VERTICAL_PADDING, SCREEN_PADDING,
-        StatusControls,
+        CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, SCREEN_PADDING, StatusControls,
+        TOOLBAR_CONTROL_GAP, control_button_height,
     },
 };
 use crate::{
     dashboard::{
         elements::centered_row,
+        t3_code::{T3CodeFiles, T3CodeSession, T3CodeWindowEvent, T3CodeWindowView},
         theme::{Scale, StatusTheme},
     },
     fonts::STATUS_MONO_FONT_FAMILY,
 };
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
-const TOOLBAR_CONTROL_GAP: f32 = 8.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
-const REFRESH_LABEL: &str = "Refresh";
-const RELOAD_LABEL: &str = "Reload";
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
+const T3_CODE_LABEL: &str = "T3 Code";
+const SYSTEM_UPDATE_LABEL: &str = "System update";
 
-/// Every label of the toolbar buttons. All buttons are as wide as the widest one,
-/// so a state change never shifts the toolbar.
+/// Every label of the toolbar buttons that can show at any time. All buttons are as
+/// wide as the widest one, so a change of these labels never shifts the toolbar. A
+/// waiting system update can widen them.
 const BUTTON_LABELS: &[&str] = &[
     keep_awake_label(IdlePowerState::Off).0,
     #[cfg(target_os = "linux")]
     keep_awake_label(IdlePowerState::Pending).0,
     keep_awake_label(IdlePowerState::Active).0,
     keep_awake_label(IdlePowerState::Failed).0,
-    REFRESH_LABEL,
-    RELOAD_LABEL,
     VERSION_LABEL,
     UPDATE_LABEL,
     QUIT_LABEL,
     SETTINGS_LABEL,
+    T3_CODE_LABEL,
 ];
-/// Stay awake, Refresh, the version, Quit and Settings.
-const BUTTON_COUNT: usize = 5;
+/// Buttons in the row: Stay awake, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 4;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -68,7 +68,13 @@ struct ToolbarFit {
 }
 
 /// The centered display selector uses half its width on each side of the window.
-fn fit_toolbar(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> ToolbarFit {
+fn fit_toolbar(
+    s: Scale,
+    display_label: &str,
+    system_update_waits: bool,
+    window: &Window,
+    theme: StatusTheme,
+) -> ToolbarFit {
     let text_width = |label: &str| {
         let run = TextRun {
             len: label.len(),
@@ -86,7 +92,9 @@ fn fit_toolbar(s: Scale, display_label: &str, window: &Window, theme: StatusThem
     };
     let button = BUTTON_LABELS
         .iter()
-        .map(|label| text_width(label))
+        .copied()
+        .chain(system_update_waits.then_some(SYSTEM_UPDATE_LABEL))
+        .map(text_width)
         .max()
         .unwrap_or_default()
         + s(2. * CONTROL_HORIZONTAL_PADDING);
@@ -131,19 +139,24 @@ impl StatusView {
         let margin = s(TOOLBAR_HOVER_MARGIN);
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
-        let visible = self.toolbar_hovered || self.refresh_controls_hovered;
+        let visible = self.toolbar_hovered;
         let ToolbarFit {
             scale,
             button_width,
-        } = fit_toolbar(s, &self.settings.display_label, window, theme);
+        } = fit_toolbar(
+            s,
+            &self.settings.display_label,
+            self.system_update_waits(cx),
+            window,
+            theme,
+        );
         let control_scale = |value| s(value) * scale;
         let controls = StatusControls {
             s: &control_scale,
             theme,
             button_width: Some(button_width),
         };
-        let button_height = px(44.)
-            .max(control_scale(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.));
+        let button_height = control_button_height(&control_scale);
         let right = centered_row()
             .flex_none()
             .whitespace_nowrap()
@@ -154,15 +167,7 @@ impl StatusView {
                         .when(!visible, |controls| controls.invisible()),
                 )
             })
-            .child(
-                controls
-                    .control_button(
-                        "open-settings",
-                        SETTINGS_LABEL,
-                        cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
-                    )
-                    .flex_none(),
-            );
+            .child(self.permanent_controls(controls, cx));
         div()
             .absolute()
             .top_0()
@@ -211,9 +216,8 @@ impl StatusView {
                             cx.notify();
                         }
                     }))
-                    // The redraw also updates the hover state of the Refresh controls.
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.toolbar_hovered || this.refresh_controls_hovered {
+                        if this.toolbar_hovered {
                             this.toolbar_hovered = false;
                             cx.notify();
                         }
@@ -232,20 +236,11 @@ impl StatusView {
                             center_bounds.set(bounds.first().copied());
                         })
                         .child(
-                            controls
-                                .toolbar_button(
-                                    "control-display",
-                                    "Cycle displays",
-                                    DISPLAY_SELECTOR_PADDING,
-                                )
+                            self.display_selector(controls, cx)
                                 .min_h(button_height)
                                 .flex()
                                 .items_center()
                                 .whitespace_nowrap()
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    cx.stop_propagation();
-                                    view.next_display(&NextStatusDisplay, window, cx)
-                                }))
                                 .child(self.settings.display_label.clone())
                                 .when(!visible, |selector| selector.invisible()),
                         ),
@@ -271,6 +266,67 @@ impl StatusView {
             )
     }
 
+    /// Button that moves to the next display, or plain text when there is only one.
+    fn display_selector(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {
+        const ID: &str = "control-display";
+        if self.settings.display_count < 2 {
+            return controls.toolbar_label(ID, DISPLAY_SELECTOR_PADDING);
+        }
+        controls
+            .toolbar_button(ID, "Cycle displays", DISPLAY_SELECTOR_PADDING)
+            .on_click(cx.listener(|view, _, window, cx| {
+                cx.stop_propagation();
+                view.next_display(&NextStatusDisplay, window, cx)
+            }))
+    }
+
+    /// Whether the System update button shows.
+    pub(super) fn system_update_waits(&self, cx: &App) -> bool {
+        let check = self.settings.system_update_check.read(cx);
+        check.system_update_notice().is_some()
+    }
+
+    /// Settings, with T3 Code and a waiting system update below it. They stay
+    /// visible without the pointer.
+    fn permanent_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
+        div()
+            .relative()
+            .flex_none()
+            .child(controls.control_button(
+                "open-settings",
+                SETTINGS_LABEL,
+                cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
+            ))
+            // A wallpaper preview hides the T3 Code window.
+            .when(self.preview.is_none(), |column| {
+                let gap = (controls.s)(TOOLBAR_CONTROL_GAP);
+                column.child(
+                    div()
+                        .absolute()
+                        .top(relative(1.))
+                        .mt(gap)
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .when(self.shows_t3_code_button(), |column| {
+                            column.child(controls.control_button(
+                                "open-t3-code",
+                                T3_CODE_LABEL,
+                                cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+                            ))
+                        })
+                        .when(self.system_update_waits(cx), |column| {
+                            column.child(controls.control_button(
+                                "open-system-update",
+                                SYSTEM_UPDATE_LABEL,
+                                cx.listener(|view, _, _, cx| view.open_system_update_dialog(cx)),
+                            ))
+                        }),
+                )
+            })
+    }
+
     fn window_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
         let (awake_label, awake_description) =
             keep_awake_label(self.settings.power.read(cx).idle_power_state());
@@ -288,13 +344,101 @@ impl StatusView {
                     )
                     .aria_label(awake_description),
             )
-            .child(self.refresh_controls(controls, cx))
-            .child(self.version_control(controls, cx))
+            .when(
+                self.settings.release_check.read(cx).checks_for_updates(),
+                |row| row.child(self.version_control(controls, cx)),
+            )
             .child(controls.control_button(
                 "control-quit",
                 QUIT_LABEL,
                 cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
             ))
+    }
+
+    /// Opens the T3 Code window, or moves the focus to an open one.
+    fn open_t3_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = StatusTheme(self.wallpaper.style.palette);
+        let view = match &mut self.t3_code {
+            Some(t3_code) => {
+                if !std::mem::replace(&mut t3_code.open, true) {
+                    t3_code.view.update(cx, |view, cx| view.reopen(window, cx));
+                }
+                t3_code.view.clone()
+            }
+            None => {
+                let focus = self.focus_handle.clone();
+                let view = cx.new(|cx| T3CodeWindowView::new(theme, focus, window, cx));
+                // Without the window, so it also works after a fullscreen
+                // change replaced the Wayland window.
+                let events = cx.subscribe(&view, |view, _, event: &T3CodeWindowEvent, cx| {
+                    match event {
+                        T3CodeWindowEvent::Closed => {
+                            if let Some(t3_code) = &mut view.t3_code {
+                                t3_code.open = false;
+                            }
+                        }
+                        T3CodeWindowEvent::Ended => {
+                            view.t3_code = None;
+                            view.t3_code_files.finish();
+                        }
+                        T3CodeWindowEvent::FilesRequested => {
+                            view.t3_code_files = T3CodeFiles::Requested;
+                        }
+                        T3CodeWindowEvent::FilesChosen => view.t3_code_files.finish(),
+                    }
+                    cx.notify();
+                });
+                self.t3_code = Some(T3CodeSession {
+                    view: view.clone(),
+                    open: true,
+                    _events: events,
+                });
+                view
+            }
+        };
+        view.update(cx, |view, cx| view.focus_t3_code(window, cx));
+        cx.notify();
+    }
+
+    /// A Wayland layer surface covers every file dialog, so the dashboard
+    /// leaves fullscreen for the dialog and returns after it.
+    pub(super) fn update_t3_code_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covers_dialogs = self.settings.layer_fullscreen;
+        match self.t3_code_files {
+            T3CodeFiles::Requested if covers_dialogs => {
+                self.t3_code_files = T3CodeFiles::LeavingFullscreen;
+                self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
+            }
+            T3CodeFiles::Requested => self.choose_t3_code_files(false, window, cx),
+            T3CodeFiles::LeavingFullscreen if !covers_dialogs => {
+                self.choose_t3_code_files(true, window, cx);
+            }
+            T3CodeFiles::ReturningToFullscreen => {
+                self.t3_code_files = T3CodeFiles::Idle;
+                if !covers_dialogs {
+                    self.toggle_fullscreen(&super::ToggleFullscreen, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_t3_code_files(
+        &mut self,
+        return_to_fullscreen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.t3_code_files = T3CodeFiles::Choosing {
+            return_to_fullscreen,
+        };
+        let Some(t3_code) = &self.t3_code else { return };
+        let view = t3_code.view.downgrade();
+        // A new window must be on screen before its dialog.
+        window.on_next_frame(move |_, cx| {
+            let _ = view.update(cx, |view, cx| view.choose_files(cx));
+        });
+        cx.notify();
     }
 
     fn version_control(&self, controls: StatusControls, cx: &Context<Self>) -> Stateful<Div> {
@@ -320,59 +464,6 @@ impl StatusView {
                 button
                     .border_color(controls.theme.info().opacity(0.65))
                     .text_color(controls.theme.info())
-            })
-    }
-
-    /// Show a matching button below Refresh and keep it visible across the gap.
-    fn refresh_controls(&self, buttons: StatusControls, cx: &Context<Self>) -> Div {
-        let gap = (buttons.s)(TOOLBAR_CONTROL_GAP);
-        div()
-            .relative()
-            .flex_none()
-            .child(buttons.control_button(
-                "control-refresh",
-                REFRESH_LABEL,
-                cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(relative(if self.refresh_controls_hovered {
-                        2.
-                    } else {
-                        1.
-                    }))
-                    .child(
-                        div()
-                            .id("refresh-controls-hover")
-                            .absolute()
-                            .inset_0()
-                            .when(self.refresh_controls_hovered, |area| area.bottom(-gap))
-                            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                                if view.refresh_controls_hovered != *hovered {
-                                    view.refresh_controls_hovered = *hovered;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .when(self.refresh_controls_hovered, |controls| {
-                controls.child(deferred(
-                    buttons
-                        .control_button(
-                            "reload-app",
-                            RELOAD_LABEL,
-                            cx.listener(|view, _, _, cx| view.reload_app(cx)),
-                        )
-                        .absolute()
-                        .top(relative(1.))
-                        .mt(gap)
-                        .left_0(),
-                ))
             })
     }
 }

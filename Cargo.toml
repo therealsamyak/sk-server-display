@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.3.0-rc5"
+version = "0.3.0-rc6"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -37,7 +37,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.144"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros", "parsing", "serde"] }
 ureq = { version = "3", features = ["json"] }
-toml = "1.2.2"
+toml = { version = "1.2.2", features = ["preserve_order"] }
+# Settings writes into `config.toml` and keeps the comments of the user.
+toml_edit = { version = "0.25", features = ["serde"] }
 dirs = "7.0.0"
 # GPUI already builds `image` with these decoders. The status display uses it
 # to scale the wallpaper to the display size before upload.
@@ -63,12 +65,15 @@ windows = { version = "0.62", features = [
     "System_Power",
     "Win32_Devices_Display",
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_Shutdown",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_UpdateAgent",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

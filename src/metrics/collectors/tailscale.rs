@@ -15,7 +15,7 @@ use anyhow::{Context as _, bail};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::metrics::{config::TAILNET_POLL_INTERVAL, model::TailnetDevice};
+use crate::metrics::{feed_spec::TAILNET_POLL_INTERVAL, model::TailnetDevice};
 
 /// Time that one `tailscale status --json` result stays valid for other
 /// feeds. The tailnet feed and the host cards poll at the same time, so they
@@ -45,6 +45,16 @@ impl TailscaleStatusReader {
             command,
             last: Arc::default(),
         }
+    }
+
+    pub fn runs_same_command(&self, other: &Self) -> bool {
+        self.command == other.command
+    }
+
+    /// Whether both readers share one command run.
+    #[cfg(test)]
+    pub fn shares_runs_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.last, &other.last)
     }
 
     /// Test reader with a fresh result that holds these devices.
@@ -125,6 +135,10 @@ pub struct TailnetHostCollector {
 }
 
 impl TailnetHostCollector {
+    pub fn reads_same_device(&self, other: &Self) -> bool {
+        self.name == other.name && self.reader.runs_same_command(&other.reader)
+    }
+
     /// Reads the device. This call blocks; run it on a background thread.
     pub fn fetch_tailnet_host(&self) -> anyhow::Result<TailnetDevice> {
         self.reader

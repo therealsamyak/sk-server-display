@@ -1,6 +1,7 @@
 //! Status window controller: opens the status window on the chosen display
 //! and reopens it when monitors change.
 
+mod apply_config;
 mod display;
 mod setup;
 mod wallpaper_browse;
@@ -8,23 +9,29 @@ mod wallpaper_browse;
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHandle};
 
 #[cfg(target_os = "linux")]
+use crate::config::StatusConfigFile;
+#[cfg(target_os = "linux")]
 use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
-    dashboard::{format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusView},
-    metrics::{StatusBoard, StatusConfig, StatusConfigFile},
+    config::ConfigWatch,
+    dashboard::{
+        format::DisplayFormats, release_check::StatusReleaseCheck,
+        system_update_check::StatusSystemUpdateCheck, view::StatusView,
+    },
+    metrics::StatusBoard,
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
-    wallpaper::{StatusCarousel, find_style_wallpapers},
+    wallpaper::StatusCarousel,
 };
 
 /// Startup settings for the status window.
 #[derive(Clone, Debug)]
 pub struct StatusWindowSettings {
-    pub selector: DisplaySelector,
-    pub start_fullscreen: bool,
+    /// `--display` wins over the configuration for this run.
+    pub display: Option<DisplaySelector>,
+    /// `--windowed` wins over the configuration for this run.
+    pub windowed: bool,
     /// GPUI may connect to an inherited Wayland socket instead of the named display.
     pub inherited_wayland_socket: bool,
-    /// Configuration file used at startup and refresh.
-    pub config_file: StatusConfigFile,
 }
 
 /// Status display app: owns the status window and its display placement.
@@ -32,7 +39,7 @@ pub struct StatusDisplayApp {
     board: Entity<StatusBoard>,
     carousel: Entity<StatusCarousel>,
     release_check: Entity<StatusReleaseCheck>,
-    config: StatusConfig,
+    system_update_check: Entity<StatusSystemUpdateCheck>,
     settings: StatusWindowSettings,
     selector: DisplaySelector,
     fullscreen: bool,
@@ -47,6 +54,8 @@ pub struct StatusDisplayApp {
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     refresh_queued: bool,
+    config_watch: ConfigWatch,
+    _config_watch_task: Task<()>,
     wallpaper_browse_task: Option<Task<()>>,
     _display_subscription: Subscription,
     #[cfg(target_os = "linux")]
@@ -63,22 +72,20 @@ pub(crate) struct StatusPowerControls {
 }
 
 impl StatusDisplayApp {
-    /// Return the launch settings and slideshow path for a dashboard reload.
+    /// Return the launch settings and the configuration file for a dashboard reload.
     #[cfg(target_os = "linux")]
     pub(super) fn status_reload_inputs(
         &self,
         cx: &App,
-    ) -> (StatusWindowSettings, Option<std::path::PathBuf>) {
-        let mut settings = self.settings.clone();
-        settings.config_file = settings.config_file.config_for_reload();
-        (settings, self.carousel.read(cx).state_path.clone())
+    ) -> (StatusWindowSettings, StatusConfigFile) {
+        let config_file = self.carousel.read(cx).config_file.clone();
+        (self.settings.clone(), config_file.config_for_reload())
     }
 
-    /// Camera detection settings in memory, including a choice that a failed
-    /// save did not write.
+    /// Whether the user turned camera sleep off and the save failed.
     #[cfg(target_os = "linux")]
-    pub(crate) fn status_presence_settings(&self, cx: &App) -> crate::platform::PresenceSettings {
-        self.carousel.read(cx).state.presence.clone()
+    pub(crate) fn camera_off_unsaved(&self, cx: &App) -> bool {
+        self.carousel.read(cx).camera_off_unsaved()
     }
 
     /// Power requests and camera sleep, for a replacement dashboard.
@@ -116,22 +123,31 @@ impl StatusDisplayApp {
     pub fn start_status_display(
         board: Entity<StatusBoard>,
         carousel: Entity<StatusCarousel>,
-        config: StatusConfig,
         settings: StatusWindowSettings,
         controls: Option<StatusPowerControls>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let StatusPowerControls { power, presence } = controls.unwrap_or_else(|| {
-            let power = cx.new(|_| StatusPower::default());
-            let presence_settings = carousel.read(cx).state.presence.clone();
-            let presence = cx.new(|cx| StatusPresence::new(presence_settings, power.clone(), cx));
-            StatusPowerControls { power, presence }
-        });
+        let config = carousel.read(cx).config.clone();
+        let camera_sleep = config.camera_sleep.clone();
+        let StatusPowerControls { power, presence } = match controls {
+            Some(controls) => {
+                controls.presence.update(cx, |presence, cx| {
+                    if *presence.presence_settings() != camera_sleep {
+                        presence.apply_presence_settings(camera_sleep, cx);
+                    }
+                });
+                controls
+            }
+            None => {
+                let power = cx.new(|_| StatusPower::default());
+                let presence = cx.new(|cx| StatusPresence::new(camera_sleep, power.clone(), cx));
+                StatusPowerControls { power, presence }
+            }
+        };
         // A reload keeps the running power controller. An unchanged choice
         // keeps its active request.
-        let keep_awake = carousel.read(cx).state.keep_awake;
+        let keep_awake = config.power.keep_awake;
         power.update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
-        let release_candidates = carousel.read(cx).state.release_candidates;
         cx.set_global(super::StatusExitPresence(presence.downgrade()));
         cx.set_global(DisplayFormats::from(&config));
         let app = cx.new(|cx| {
@@ -141,10 +157,11 @@ impl StatusDisplayApp {
             Self {
                 board,
                 carousel,
-                release_check: cx.new(|_| StatusReleaseCheck::new(release_candidates)),
-                config,
-                selector: settings.selector,
-                fullscreen: settings.start_fullscreen,
+                system_update_check: cx
+                    .new(|cx| StatusSystemUpdateCheck::new(config.updates.system, cx)),
+                release_check: cx.new(|_| StatusReleaseCheck::new(config.updates)),
+                selector: settings.display.unwrap_or(config.window.display),
+                fullscreen: config.window.fullscreen && !settings.windowed,
                 layer_fullscreen: false,
                 power,
                 presence,
@@ -154,6 +171,8 @@ impl StatusDisplayApp {
                 reconcile_task: None,
                 refresh_task: None,
                 refresh_queued: false,
+                config_watch: ConfigWatch::default(),
+                _config_watch_task: Self::watch_config_file(cx),
                 wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
                 #[cfg(target_os = "linux")]
@@ -168,61 +187,6 @@ impl StatusDisplayApp {
                 .update(cx, |check, cx| check.start_release_check(cx));
         });
         app
-    }
-
-    /// Read the active profile and poll its feeds as soon as it is valid.
-    pub fn refresh_status_profile(&mut self, cx: &mut Context<Self>) {
-        if self.refresh_task.is_some() {
-            self.refresh_queued = true;
-            return;
-        }
-        let mut config_file = self.settings.config_file.clone();
-        let load = cx.background_spawn(async move {
-            let (config, feeds) = config_file.load_status_feed_config()?;
-            let presets = config
-                .preset_wallpapers
-                .as_deref()
-                .map(find_style_wallpapers);
-            Ok::<_, anyhow::Error>((config_file, config, feeds, presets))
-        });
-        self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let result = load.await;
-            if let Err(error) = this.update(cx, |app, cx| {
-                app.refresh_task = None;
-                match result {
-                    Ok((config_file, config, feeds, presets)) => {
-                        let board = if app.config.has_same_status_feeds(&config) {
-                            app.board
-                                .update(cx, |board, cx| board.refresh_all_feeds(cx));
-                            None
-                        } else {
-                            app.board = StatusBoard::start(feeds, app.carousel.clone(), cx);
-                            Some(app.board.clone())
-                        };
-                        app.settings.config_file = config_file;
-                        cx.set_global(DisplayFormats::from(&config));
-                        app.config = config;
-                        let presets_changed = app.carousel.update(cx, |carousel, _| {
-                            carousel.replace_wallpaper_presets(presets)
-                        });
-                        app.update_status_view(cx, |view, window, cx| {
-                            view.apply_status_profile(board, presets_changed, window, cx);
-                            // Cached panels show the new display formats too.
-                            window.refresh();
-                        });
-                    }
-                    Err(error) => {
-                        log::warn!("cannot refresh status configuration: {error:#}");
-                        app.update_status_view(cx, |view, _, cx| view.show_refresh_error(cx));
-                    }
-                }
-                if std::mem::take(&mut app.refresh_queued) {
-                    app.refresh_status_profile(cx);
-                }
-            }) {
-                log::debug!("status display closed during refresh: {error:#}");
-            }
-        }));
     }
 
     /// Apply a result to the current window, which may have moved displays.

@@ -93,14 +93,13 @@ fn relative_luminance(color: Rgba) -> f32 {
 mod tests {
     use super::*;
     use crate::dashboard::graph::GRAPH_BAR_OPACITY;
-    use crate::wallpaper::{PLAIN_STATUS_STYLE, StatusCarousel, StatusPlayback, WallpaperId};
+    use crate::wallpaper::{PLAIN_STATUS_STYLE, WallpaperId};
 
     #[test]
     fn btop_light_presets_keep_text_and_plot_marks_readable() {
-        let carousel = StatusCarousel::new(StatusPlayback::default(), None, None);
         for name in ["focalors-blossom", "yolanda-nahida"] {
-            let id: WallpaperId = serde_json::from_value(name.into()).unwrap();
-            let style = carousel.wallpaper_style(id);
+            let id = WallpaperId::from_text(name);
+            let style = id.resolve_wallpaper_style(&[]);
             let palette = BtopPalette::from_wallpaper(style);
             let surface = Rgba::from(palette.surface);
             assert_eq!(

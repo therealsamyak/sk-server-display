@@ -28,24 +28,26 @@ Download the file for your device from [GitHub Releases](https://github.com/ther
 
 ## Set it up
 
-The app starts with the clock and a card for your computer. To add the rest, give your coding agent this repository and ask:
+The app starts with the clock and a card for your computer. All settings are in one file, `config.toml`. To add the rest, give your coding agent this repository and ask:
 
 > Set up Server Status Display for me. Follow docs/setup.md, and ask me which computers and services to show.
 
-You can also follow the [setup steps](docs/setup.md) yourself.
+You can also follow the [setup steps](docs/setup.md) yourself. If you used version 0.2 or a 0.3.0 release candidate, follow the [migration guide](docs/migration.md) first.
 
 ## Use it
 
 - Tap the top-right corner, or move the pointer there, to show the toolbar.
+- Select **T3 Code** to use [T3 Code](https://t3.codes/) in a window inside the dashboard. See [T3 Code](docs/t3-code.md).
+- If your system has an update, select **System update** to restart or to open its update screen. See [System updates](docs/system-updates.md).
 - Open **Settings** and select **Windowed** or **Fullscreen** to change the window. In fullscreen, the dashboard covers all other windows on its display.
 - Select a card to open it. Press **Esc** to close it.
 - Open **Settings** to change wallpapers or let a camera sleep the display when you leave.
 
 | Key | Action |
 | --- | --- |
-| **R** | Load your changes |
+| **R** | Read the settings and all cards again |
 | **U** | Open AI Usage |
-| **D** | Move to the next display |
+| **D** | Move to the next display, if there is more than one |
 | **F11** | Switch between fullscreen and a window |
 | **Ctrl+Q** or **Command+Q** | Quit |
 

@@ -87,7 +87,7 @@ impl StatusPicker {
         style: WallpaperId,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title = style.wallpaper_title(&self.imports);
+        let title = style.wallpaper_title(&self.wallpapers.images);
         let playlist = self.playlist.clone();
         let dragged = DraggedPlaylistTile {
             owner: cx.entity_id(),
@@ -100,7 +100,7 @@ impl StatusPicker {
             },
         };
         wallpaper_card()
-            .id(SharedString::from(style.wallpaper_key().into_owned()))
+            .id(SharedString::from(style.wallpaper_key()))
             .relative()
             .flex()
             .flex_col()
@@ -111,12 +111,17 @@ impl StatusPicker {
             })
             .on_drop(
                 cx.listener(move |picker, tile: &DraggedPlaylistTile, _, cx| {
-                    if picker.playlist == playlist
-                        && let Some(selected) = picker.selected_playlist_mut()
-                        && tile.move_within(cx.entity_id(), &playlist, &mut selected.styles, style)
-                    {
-                        picker.save(None, cx);
+                    if picker.playlist != playlist || !tile.comes_from(cx.entity_id(), &playlist) {
+                        return;
                     }
+                    let (choice, moved) = (playlist.clone(), tile.wallpaper);
+                    picker.change_wallpapers(
+                        move |wallpapers| {
+                            move_slide(wallpapers.slideshow_items_mut(&choice)?, moved, style);
+                            Ok(())
+                        },
+                        cx,
+                    );
                 }),
             )
             .child(self.wallpaper_artwork(style))
@@ -146,7 +151,7 @@ impl StatusPicker {
                     .px_0()
                     .rounded_full()
                     .bg(rgb(PICKER_BG))
-                    .on_click(cx.listener(move |picker, _, _, cx| picker.remove_style(index, cx))),
+                    .on_click(cx.listener(move |picker, _, _, cx| picker.remove_style(style, cx))),
             )
     }
 }
@@ -161,25 +166,17 @@ struct DraggedPlaylistTile {
 }
 
 impl DraggedPlaylistTile {
-    fn move_within(
-        &self,
-        owner: EntityId,
-        playlist: &PlaylistChoice,
-        styles: &mut Vec<WallpaperId>,
-        target: WallpaperId,
-    ) -> bool {
-        if self.owner != owner || &self.playlist != playlist || self.wallpaper == target {
-            return false;
-        }
-        let Some(source) = styles.iter().position(|&style| style == self.wallpaper) else {
-            return false;
-        };
-        let Some(destination) = styles.iter().position(|&style| style == target) else {
-            return false;
-        };
-        styles.remove(source);
-        styles.insert(destination, self.wallpaper);
-        true
+    fn comes_from(&self, owner: EntityId, playlist: &PlaylistChoice) -> bool {
+        self.owner == owner && &self.playlist == playlist
+    }
+}
+
+/// Moves a slide to the place of another one. Nothing moves if one is gone.
+fn move_slide(items: &mut Vec<WallpaperId>, moved: WallpaperId, target: WallpaperId) {
+    let place = |id| items.iter().position(|&item| item == id);
+    if let (Some(source), Some(destination)) = (place(moved), place(target)) {
+        items.remove(source);
+        items.insert(destination, moved);
     }
 }
 
@@ -211,17 +208,15 @@ impl Render for DraggedPlaylistTile {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use super::*;
 
     #[test]
-    fn drag_resolves_live_wallpapers_only_in_the_originating_picker_and_playlist() {
+    fn drag_moves_live_slides_only_in_the_originating_picker_and_playlist() {
         let owner = EntityId::from(1);
         let playlist = PlaylistChoice::Custom("A".into());
         let first = WallpaperId::PLAIN;
-        let second = WallpaperId::Imported(NonZeroU32::new(1).unwrap());
-        let third = WallpaperId::Imported(NonZeroU32::new(2).unwrap());
+        let second = WallpaperId::from_text("lake");
+        let third = WallpaperId::from_text("forest");
         let drag = DraggedPlaylistTile {
             owner,
             playlist: playlist.clone(),
@@ -229,18 +224,21 @@ mod tests {
             title: "Solid background".into(),
             image: None,
         };
-        let mut styles = vec![first, second, third];
-        assert!(!drag.move_within(EntityId::from(2), &playlist, &mut styles, third));
-        assert!(!drag.move_within(owner, &PlaylistChoice::Favorites, &mut styles, third));
-        assert_eq!(styles, [first, second, third]);
-        assert!(drag.move_within(owner, &playlist, &mut styles, third));
-        assert_eq!(styles, [second, third, first]);
-        assert!(drag.move_within(owner, &playlist, &mut styles, second));
-        assert_eq!(styles, [first, second, third]);
-        styles.remove(2);
-        assert!(!drag.move_within(owner, &playlist, &mut styles, third));
-        styles.remove(0);
-        assert!(!drag.move_within(owner, &playlist, &mut styles, second));
-        assert_eq!(styles, [second]);
+        assert!(drag.comes_from(owner, &playlist));
+        assert!(!drag.comes_from(EntityId::from(2), &playlist));
+        assert!(!drag.comes_from(owner, &PlaylistChoice::Favorites));
+
+        let mut items = vec![first, second, third];
+        move_slide(&mut items, first, third);
+        assert_eq!(items, [second, third, first]);
+        move_slide(&mut items, first, second);
+        assert_eq!(items, [first, second, third]);
+        // The slide or its target can be gone when the drag ends.
+        items.remove(2);
+        move_slide(&mut items, first, third);
+        assert_eq!(items, [first, second]);
+        items.remove(0);
+        move_slide(&mut items, first, second);
+        assert_eq!(items, [second]);
     }
 }
