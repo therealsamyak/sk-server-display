@@ -32,7 +32,7 @@ The app starts with the clock and a card for your computer. All settings are in 
 
 > Set up Server Status Display for me. Follow docs/setup.md, and ask me which computers and services to show.
 
-You can also follow the [setup steps](docs/setup.md) yourself. If you used version 0.2 or 0.3.0-rc5, follow the [migration guide](docs/migration.md) first.
+You can also follow the [setup steps](docs/setup.md) yourself. If you used version 0.2 or a 0.3.0 release candidate, follow the [migration guide](docs/migration.md) first.
 
 ## Use it
 
@@ -44,7 +44,7 @@ You can also follow the [setup steps](docs/setup.md) yourself. If you used versi
 
 | Key | Action |
 | --- | --- |
-| **R** | Load your changes |
+| **R** | Read the settings and all cards again |
 | **U** | Open AI Usage |
 | **D** | Move to the next display, if there is more than one |
 | **F11** | Switch between fullscreen and a window |

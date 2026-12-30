@@ -46,6 +46,6 @@ Presets contain no images. Save each image in the `presets` folder of `[wallpape
 ## 5. Check the result
 
 1. Run `server-status-display --check-config`. It prints the line and key of each problem.
-2. Start the app, or press **R** in the open app. A card that fails shows the reason.
+2. Start the app. An open app applies each save by itself. A card that fails shows the reason.
 3. If you use T3 Code, run `server-status-display --check-t3-usage`.
 4. To start with the computer, add the app to the autostart settings of the OS.

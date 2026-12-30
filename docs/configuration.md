@@ -34,7 +34,8 @@ items = ["lake", "yolanda-kokomi"]
 ```
 
 - Every key and table is optional. What you leave out keeps its default, and a card without a table stays hidden.
-- An unknown key or a wrong value is an error. Run `server-status-display --check-config` after each edit. It prints the line, column and key of each problem, and exits with 0 or 2.
+- The same file works on Windows, macOS and Linux. A key that a system does not need has no effect there.
+- An unknown key or a wrong value is an error. `server-status-display --check-config` prints the line, column and key of each problem, and exits with 0 or 2.
 - Relative paths start at the folder of the file.
 - Put no tokens or passwords in the file.
 
@@ -42,7 +43,15 @@ items = ["lake", "yolanda-kokomi"]
 
 **Settings**, **Stay awake** and the AI Usage range save each choice in the same file. The app writes only that key, in the newest version of the file, and keeps your comments and order. If the file has an error, the app changes nothing and shows the error.
 
-Press **R** to load your own edits into the running app. **F11** and the display button change only the current run.
+**F11** and the display button change only the current run.
+
+## Changes in the file
+
+The open app looks at the file about once per second and applies each save, without a restart. Every key applies this way. Only the cards that you change start again.
+
+- If the file has a mistake or is missing, the app keeps the last settings. A notice on the dashboard shows the line, the key and what is allowed, until the file is right. The log lists all mistakes.
+- `--display` and `--windowed` win over `[window]` until you close the app.
+- **Settings** > **Advanced** > **Refresh**, or **R**, reads the file and all cards again. Use it after you add an image to the `presets` folder. **Reload** starts the dashboard again. Close and start the app after you change an environment variable, such as the one that `token_env` names.
 
 ## Cards
 
@@ -110,8 +119,9 @@ With camera detection on, the screen turns off when the camera sees no person fo
 - Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
 - Windows and macOS need camera permission in the system settings.
 - While a person is in view, the computer does not lock itself for inactivity.
-- On Windows laptops, the computer must be plugged in. The screen also turns on and off while the computer is locked.
-- The app cannot unlock a computer. By default, Windows laptops can lock some time after the screen turns off. To return to the dashboard without signing in, turn on **Settings** > **Advanced** > **Stay signed in**. Anyone the camera sees can then use the computer. To lock it, press **Windows** + **L**. Closing the lid does not lock it while the camera has the screen off.
+- The app cannot unlock a computer. While the screen is off, the computer can lock after its own time. `stay_signed_in`, or **Settings** > **Advanced** > **Stay signed in**, prevents this. Anyone the camera sees can then use the computer.
+- macOS decides alone when it locks. Change **Require password after screen saver begins or display is turned off** in **System Settings** > **Lock Screen**. `stay_signed_in` has no effect there.
+- On Windows laptops, the computer must be plugged in. The screen also turns on and off while the computer is locked. With `stay_signed_in`, closing the lid does not lock it while the camera has the screen off. To lock it, press **Windows** + **L**.
 
 ## Command line
 

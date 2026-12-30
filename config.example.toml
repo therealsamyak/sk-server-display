@@ -1,6 +1,7 @@
 # Settings of Server Status Display. Every key is optional.
 # Remove the leading "# " to turn a setting on. The values show the default or an example.
-# Then run `server-status-display --check-config`, and press R in the open app.
+# The open app applies each save. `server-status-display --check-config` finds mistakes.
+# The same file works on Windows, macOS and Linux.
 # The app saves choices from its Settings in this file too, and keeps your comments.
 # See docs/configuration.md for details.
 
@@ -11,7 +12,7 @@
 # [window]
 # display = "last" # "last", "auto", "primary" or a number from 1.
 # fullscreen = true
-# hide_app_icon = false # Dock icon on macOS, taskbar button on Windows.
+# hide_app_icon = false # Dock icon or taskbar button. No effect on Linux.
 
 # [power]
 # keep_awake = false
@@ -88,7 +89,7 @@ source = "local"
 # enabled = true
 # absence_timeout_seconds = 300 # 10 to 86400.
 # active_hours = { start = "08:00", end = "22:00" } # Screen always on. Omit for never.
-# stay_signed_in = false # Windows only.
+# stay_signed_in = false # Do not lock while the screen is off. No effect on macOS.
 
 # Without show and play, the background is plain.
 # [wallpapers]
