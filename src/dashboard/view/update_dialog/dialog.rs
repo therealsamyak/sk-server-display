@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::super::{StatusTheme, StatusView, layout::StatusControls};
-use super::StatusUpdateDialog;
+use super::{StatusUpdateDialog, UpdateDialogText};
 
 impl StatusView {
     pub(in super::super) fn render_update_dialog(
@@ -21,18 +21,12 @@ impl StatusView {
             theme,
             button_width: None,
         };
-        let (title, detail, close_label) = match dialog {
-            StatusUpdateDialog::Available(update) => (
-                format!("Version {} is available", update.version),
-                Some("Download the build for this device and restart the app.".into()),
-                Some("Cancel"),
-            ),
-            StatusUpdateDialog::Downloading => ("Downloading update…".into(), None, None),
-            StatusUpdateDialog::Reloading => ("Reloading app…".into(), None, None),
-            StatusUpdateDialog::Notice(title, detail) => {
-                ((*title).into(), detail.clone(), Some("OK"))
-            }
-        };
+        let UpdateDialogText {
+            title,
+            detail,
+            close_label,
+            action_label,
+        } = dialog.update_dialog_text();
         div()
             .id("update-dialog")
             .role(Role::Dialog)
@@ -44,10 +38,13 @@ impl StatusView {
                     "escape" => view.close_update_dialog(cx),
                     // With two buttons at most, Tab and Shift-Tab both pick the other.
                     "tab" => {
-                        if matches!(view.update_dialog, Some(StatusUpdateDialog::Available(_))) {
+                        let has_action = |dialog: &StatusUpdateDialog| {
+                            dialog.update_dialog_text().action_label.is_some()
+                        };
+                        if view.update_dialog.as_ref().is_some_and(has_action) {
                             let focus = &view.update_focus;
                             let next = if focus.close.is_focused(window) {
-                                &focus.install
+                                &focus.action
                             } else {
                                 &focus.close
                             };
@@ -103,26 +100,21 @@ impl StatusView {
                                     .focus_visible(|style| style.border_color(theme.text()))
                                     .h(px(44.)),
                             )
-                            .when(
-                                matches!(dialog, StatusUpdateDialog::Available(_)),
-                                |actions| {
-                                    actions.child(
-                                        controls
-                                            .control_button(
-                                                "install-update",
-                                                "Update and restart",
-                                                cx.listener(|view, _, window, cx| {
-                                                    view.install_release(window, cx)
-                                                }),
-                                            )
-                                            .track_focus(&self.update_focus.install)
-                                            .focus_visible(|style| style.border_color(theme.text()))
-                                            .h(px(44.))
-                                            .border_color(theme.info().opacity(0.65))
-                                            .text_color(theme.text()),
+                            .children(action_label.map(|label| {
+                                controls
+                                    .control_button(
+                                        "confirm-update-dialog",
+                                        label,
+                                        cx.listener(|view, _, window, cx| {
+                                            view.confirm_update_dialog(window, cx)
+                                        }),
                                     )
-                                },
-                            )
+                                    .track_focus(&self.update_focus.action)
+                                    .focus_visible(|style| style.border_color(theme.text()))
+                                    .h(px(44.))
+                                    .border_color(theme.info().opacity(0.65))
+                                    .text_color(theme.text())
+                            }))
                     })),
             )
     }

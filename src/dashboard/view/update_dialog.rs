@@ -1,6 +1,8 @@
-//! Check for a GitHub release and present its result in the dashboard.
+//! Check for a GitHub release and present its result in the dashboard. The
+//! dialog also shows a waiting system update.
 
 mod dialog;
+mod system_update;
 
 #[cfg(target_os = "linux")]
 use crate::config::StatusConfigFile;
@@ -17,12 +19,14 @@ use crate::platform::reload::{commit_app_reload, start_app_reload};
 use crate::{
     dashboard::{StatusExitSignal, quit_after_display_settles},
     platform::{
+        SystemUpdateNotice,
         release::{ReleaseCheck, ReleaseUpdate},
         update::{PreparedAppUpdate, prepare_app_update},
     },
 };
 
 use super::{StatusReleaseCheck, StatusView};
+use system_update::system_update_dialog_text;
 
 enum StatusProcessLaunch {
     #[cfg(target_os = "linux")]
@@ -45,7 +49,8 @@ pub(super) struct UpdateDialogFocus {
     /// Holds focus while the dialog has no button.
     dialog: FocusHandle,
     close: FocusHandle,
-    install: FocusHandle,
+    /// The button that updates, restarts or opens the system updates.
+    action: FocusHandle,
     /// Focus to give back when the dialog closes.
     previous: Option<FocusHandle>,
 }
@@ -55,7 +60,7 @@ impl UpdateDialogFocus {
         Self {
             dialog: cx.focus_handle(),
             close: cx.focus_handle().tab_stop(true),
-            install: cx.focus_handle().tab_stop(true),
+            action: cx.focus_handle().tab_stop(true),
             previous: None,
         }
     }
@@ -66,7 +71,27 @@ pub(super) enum StatusUpdateDialog {
     Available(ReleaseUpdate),
     Downloading,
     Reloading,
+    /// System update that waits for the user.
+    SystemUpdate(SystemUpdateNotice),
+    /// The dashboard asks the system for the restart.
+    SystemRestarting,
     Notice(&'static str, Option<String>),
+}
+
+/// Words of the update dialog. Without buttons, the user must wait.
+struct UpdateDialogText {
+    title: String,
+    detail: Option<String>,
+    close_label: Option<&'static str>,
+    action_label: Option<&'static str>,
+}
+
+/// Where an open update dialog puts the keyboard focus.
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateDialogFocusTarget {
+    Dialog,
+    Close,
+    Action,
 }
 
 impl StatusUpdateDialog {
@@ -76,6 +101,45 @@ impl StatusUpdateDialog {
             Some(StatusExitSignal::Preparing { installing: true }) => Some(Self::Downloading),
             Some(StatusExitSignal::Preparing { installing: false }) => Some(Self::Reloading),
             _ => None,
+        }
+    }
+
+    fn update_dialog_text(&self) -> UpdateDialogText {
+        let progress = |title: &str| UpdateDialogText {
+            title: title.into(),
+            detail: None,
+            close_label: None,
+            action_label: None,
+        };
+        match self {
+            Self::Available(update) => UpdateDialogText {
+                title: format!("Version {} is available", update.version),
+                detail: Some("Download the build for this device and restart the app.".into()),
+                close_label: Some("Cancel"),
+                action_label: Some("Update and restart"),
+            },
+            Self::Downloading => progress("Downloading update…"),
+            Self::Reloading => progress("Reloading app…"),
+            Self::SystemUpdate(notice) => system_update_dialog_text(notice),
+            Self::SystemRestarting => progress("Requesting the restart…"),
+            Self::Notice(title, detail) => UpdateDialogText {
+                title: (*title).into(),
+                detail: detail.clone(),
+                close_label: Some("OK"),
+                action_label: None,
+            },
+        }
+    }
+
+    /// Starts on the button that closes the dialog, and keeps a focused action button.
+    fn focus_target(&self, action_focused: bool) -> UpdateDialogFocusTarget {
+        let text = self.update_dialog_text();
+        if text.action_label.is_some() && action_focused {
+            UpdateDialogFocusTarget::Action
+        } else if text.close_label.is_some() {
+            UpdateDialogFocusTarget::Close
+        } else {
+            UpdateDialogFocusTarget::Dialog
         }
     }
 }
@@ -126,7 +190,7 @@ impl StatusView {
     /// give it back when the dialog closes.
     pub(super) fn sync_update_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = &mut self.update_focus;
-        let held = [&focus.dialog, &focus.close, &focus.install]
+        let held = [&focus.dialog, &focus.close, &focus.action]
             .iter()
             .any(|handle| handle.is_focused(window));
         let Some(dialog) = &self.update_dialog else {
@@ -142,21 +206,35 @@ impl StatusView {
         if !held {
             focus.previous = window.focused(cx);
         }
-        let target = match dialog {
-            StatusUpdateDialog::Available(_) if focus.install.is_focused(window) => return,
-            StatusUpdateDialog::Available(_) | StatusUpdateDialog::Notice(..) => &focus.close,
-            StatusUpdateDialog::Downloading | StatusUpdateDialog::Reloading => &focus.dialog,
+        let target = match dialog.focus_target(focus.action.is_focused(window)) {
+            UpdateDialogFocusTarget::Dialog => &focus.dialog,
+            UpdateDialogFocusTarget::Close => &focus.close,
+            UpdateDialogFocusTarget::Action => &focus.action,
         };
         target.focus(window, cx);
     }
 
     pub(super) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.update_dialog,
-            Some(StatusUpdateDialog::Downloading | StatusUpdateDialog::Reloading)
-        ) {
+        let closable = |dialog: &StatusUpdateDialog| {
+            dialog.focus_target(false) == UpdateDialogFocusTarget::Close
+        };
+        if self.update_dialog.as_ref().is_none_or(closable) {
             self.update_dialog = None;
             cx.notify();
+        }
+    }
+
+    /// Runs the action button of the open update dialog.
+    fn confirm_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.update_dialog {
+            Some(StatusUpdateDialog::Available(_)) => self.install_release(window, cx),
+            Some(StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::RestartWaiting {
+                installs,
+            })) => self.confirm_system_restart(*installs, window, cx),
+            Some(StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::Available { .. })) => {
+                self.show_system_update_screen(window, cx)
+            }
+            _ => {}
         }
     }
 
@@ -290,5 +368,34 @@ impl StatusView {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_dialog_starts_on_the_close_button() {
+        use UpdateDialogFocusTarget::{Action, Close, Dialog};
+
+        let available = |has_update_screen| {
+            StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::Available {
+                titles: vec!["Update".into()],
+                has_update_screen,
+            })
+        };
+        let restart = SystemUpdateNotice::RestartWaiting { installs: false };
+        for (dialog, start, after_action) in [
+            (StatusUpdateDialog::SystemUpdate(restart), Close, Action),
+            (available(true), Close, Action),
+            (available(false), Close, Close),
+            (StatusUpdateDialog::SystemRestarting, Dialog, Dialog),
+            (StatusUpdateDialog::Downloading, Dialog, Dialog),
+            (StatusUpdateDialog::Notice("Done", None), Close, Close),
+        ] {
+            assert_eq!(dialog.focus_target(false), start);
+            assert_eq!(dialog.focus_target(true), after_action);
+        }
     }
 }

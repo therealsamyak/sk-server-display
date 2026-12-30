@@ -27,6 +27,7 @@ python3 tests/qa/dashboard.py --app target/debug/server-status-display
 python3 tests/qa/config_edits.py --app target/debug/server-status-display --out /tmp/config-edits
 python3 tests/qa/camera_sleep.py --app target/debug/server-status-display
 python3 tests/qa/screen_sizes.py --app target/debug/server-status-display --out /tmp/screen-sizes
+python3 tests/qa/system_update.py --app target/debug/server-status-display --out /tmp/system-update
 ```
 
 The release workflow also runs the [Kani proofs](../proofs/README.md).

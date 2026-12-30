@@ -113,6 +113,17 @@ int main(int argc, char **argv) {
             input->requestKeyboardKeyPress(keys[ch - 'a']);
             input->requestKeyboardKeyRelease(keys[ch - 'a']);
         }
+    } else if (action == "key" && argc == 3) {
+        const std::string_view name(argv[2]);
+        const unsigned key = name == "tab" ? KEY_TAB
+            : name == "enter"              ? KEY_ENTER
+            : name == "escape"             ? KEY_ESC
+                                           : KEY_RESERVED;
+        if (key == KEY_RESERVED) {
+            return 2;
+        }
+        input->requestKeyboardKeyPress(key);
+        input->requestKeyboardKeyRelease(key);
     } else if ((action == "move" || action == "click") && argc == 4) {
         input->requestPointerMoveAbsolute(QPointF(std::strtol(argv[2], nullptr, 10),
                                                   std::strtol(argv[3], nullptr, 10)));

@@ -34,6 +34,8 @@ def start_app(
     env["RUST_LOG"] = "info"
     # Keep the tester's own agent sessions off the screenshots.
     env["CODEX_HOME"] = env["CLAUDE_CONFIG_DIR"] = "/nonexistent"
+    # Never read or restart the tester's own system. Without files, no system update waits.
+    env["STATUS_DISPLAY_SYSTEM_UPDATE_FIXTURE"] = "/nonexistent"
     if env_overrides is not None:
         env.update(env_overrides)
     command = [str(binary), *arguments]

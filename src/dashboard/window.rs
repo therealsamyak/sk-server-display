@@ -14,7 +14,10 @@ use crate::config::StatusConfigFile;
 use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
     config::ConfigWatch,
-    dashboard::{format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusView},
+    dashboard::{
+        format::DisplayFormats, release_check::StatusReleaseCheck,
+        system_update_check::StatusSystemUpdateCheck, view::StatusView,
+    },
     metrics::StatusBoard,
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
     wallpaper::StatusCarousel,
@@ -36,6 +39,7 @@ pub struct StatusDisplayApp {
     board: Entity<StatusBoard>,
     carousel: Entity<StatusCarousel>,
     release_check: Entity<StatusReleaseCheck>,
+    system_update_check: Entity<StatusSystemUpdateCheck>,
     settings: StatusWindowSettings,
     selector: DisplaySelector,
     fullscreen: bool,
@@ -153,6 +157,8 @@ impl StatusDisplayApp {
             Self {
                 board,
                 carousel,
+                system_update_check: cx
+                    .new(|cx| StatusSystemUpdateCheck::new(config.updates.system, cx)),
                 release_check: cx.new(|_| StatusReleaseCheck::new(config.updates)),
                 selector: settings.display.unwrap_or(config.window.display),
                 fullscreen: config.window.fullscreen && !settings.windowed,

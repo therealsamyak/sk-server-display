@@ -109,10 +109,12 @@ pub(crate) struct PowerConfig {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct UpdatesConfig {
-    /// `false`: no update checks and no version button.
+    /// `false`: no checks for new versions of this app and no version button.
     pub check: bool,
     /// Offer release candidates in the update check.
     pub release_candidates: bool,
+    /// Check for updates of the operating system and show their button.
+    pub system: bool,
 }
 
 impl Default for UpdatesConfig {
@@ -120,6 +122,7 @@ impl Default for UpdatesConfig {
         Self {
             check: true,
             release_candidates: false,
+            system: true,
         }
     }
 }

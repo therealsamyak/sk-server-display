@@ -216,7 +216,12 @@ fn every_table_can_have_only_some_of_its_keys() {
 
     let config = parse("[window]\nhide_app_icon = true\n[updates]\nrelease_candidates = true");
     assert_eq!(config.window.display, DisplaySelector::Last);
-    assert!(config.window.fullscreen && config.updates.check && config.t3_code.enabled);
+    assert!(
+        config.window.fullscreen
+            && config.updates.check
+            && config.updates.system
+            && config.t3_code.enabled
+    );
 
     let config = parse("[[wallpapers.images]]\nid = 'lake'\npath = 'lake.jpg'");
     let image = &config.wallpapers.images[0];

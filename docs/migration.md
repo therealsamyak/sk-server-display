@@ -134,13 +134,14 @@ appearance = "glass"
 Ask the user about these points. The defaults need no key.
 
 - **AI Usage** is new after 0.2.2. The card shows the Codex and Claude Code usage on this computer. To hide it and stop its reads, set `enabled = false` in `[ai_usage]`.
+- The **System update** button is new. It shows only while the [operating system has an update](system-updates.md). To hide it, set `system = false` in `[updates]`.
 - The **T3 Code** button is new. It shows only on a computer with T3 Code. To hide it, set `enabled = false` in `[t3_code]`.
 - The time for `all` was always 60 minutes. It is now the same as for `favorites`.
 - `display` and `fullscreen` in `[window]` can replace the options `--display` and `--windowed` in a shortcut or service. The options still work, and win over the file.
 - **Fullscreen** and **Windowed** in **Settings** are now saved. **F11** is not.
 - The open app applies each edit of the file by itself. **Refresh** and **Reload** are now in **Settings** > **Advanced**, and **R** still works.
 - `stay_signed_in` now also works on Linux.
-- `host = []` now shows no computer, `show_btop = false` now also works with `source = "local"`, and `check = false` in `[updates]` stops the update checks.
+- `host = []` now shows no computer, `show_btop = false` now also works with `source = "local"`, and `check = false` in `[updates]` stops the checks for new versions of this app.
 
 ## 4. Sign-ins
 

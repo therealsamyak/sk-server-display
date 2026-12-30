@@ -34,6 +34,8 @@ use battery::{mac_battery_label, mac_ups_discharging};
 use display_command::run_display_power_command;
 #[cfg(target_os = "linux")]
 use display_command::run_display_query_command;
+#[cfg(target_os = "linux")]
+pub(in crate::platform) use display_command::run_helper_with_deadline;
 
 const IDLE_INHIBITION_REASON: &str = "Stay awake is enabled in Server Status Display";
 const PRESENCE_INHIBITION_REASON: &str = "Camera sleep is enabled in Server Status Display";

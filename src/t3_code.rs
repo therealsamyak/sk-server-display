@@ -27,6 +27,8 @@ use image::{Frame, ImageFormat};
 use serde_json::{Value, json};
 
 use chrome::{ChromeProcess, find_headless_chrome, start_headless_chrome};
+#[cfg(target_os = "linux")]
+pub(crate) use desktop_app::find_program;
 use desktop_app::{find_t3_command, open_t3_server, running_t3_server};
 
 /// Page function that reports to [`T3Screen`]. See `t3_code_page.js`.

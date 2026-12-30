@@ -123,11 +123,6 @@ pub(super) fn control_button_height(s: Scale) -> Pixels {
     px(44.).max(s(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.))
 }
 
-/// Space above the content at the top right for Settings, and T3 Code below it.
-fn permanent_controls_space(s: Scale, t3_code: bool) -> Pixels {
-    (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * if t3_code { 2. } else { 1. }
-}
-
 /// Scale and theme used by the top controls and modal actions.
 #[derive(Clone, Copy)]
 pub(super) struct StatusControls<'a> {
@@ -195,6 +190,14 @@ impl StatusControls<'_> {
 }
 
 impl StatusView {
+    /// Space for Settings and the shown T3 Code and System update buttons above
+    /// the content at the top right.
+    fn permanent_controls_space(&self, s: Scale, cx: &App) -> Pixels {
+        let shown = [self.shows_t3_code_button(), self.system_update_waits(cx)];
+        let buttons = 1 + shown.into_iter().filter(|shown| *shown).count();
+        (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * buttons as f32
+    }
+
     /// A computer without agent sessions or a usage proxy shows no usage card
     /// until the user opens it.
     fn hides_empty_usage(&self, feed: &StatusFeed) -> bool {
@@ -448,11 +451,7 @@ impl StatusView {
             .items_start()
             .gap(s(32.))
             .child(clock)
-            .child(
-                notices
-                    .items_end()
-                    .pt(permanent_controls_space(s, self.shows_t3_code_button())),
-            );
+            .child(notices.items_end().pt(self.permanent_controls_space(s, cx)));
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
@@ -583,10 +582,7 @@ impl StatusView {
             .p(s(SCREEN_PADDING))
             .children(left_area)
             .child(div().flex_1())
-            .children(
-                right_area
-                    .map(|area| area.pt(permanent_controls_space(s, self.shows_t3_code_button()))),
-            )
+            .children(right_area.map(|area| area.pt(self.permanent_controls_space(s, cx))))
     }
 }
 

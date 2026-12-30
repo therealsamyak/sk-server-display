@@ -18,8 +18,9 @@
 # keep_awake = false
 
 # [updates]
-# check = true # false: no update checks and no version button.
+# check = true # New versions of this app. false: no checks and no version button.
 # release_candidates = false
+# system = true # Updates of the operating system. false: no checks and no System update button.
 
 # The T3 Code button also needs T3 Code on this computer.
 # [t3_code]

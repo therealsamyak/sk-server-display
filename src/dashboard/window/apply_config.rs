@@ -186,6 +186,9 @@ impl StatusDisplayApp {
         self.release_check.update(cx, |check, cx| {
             check.apply_updates_config(new.updates.clone(), cx);
         });
+        self.system_update_check.update(cx, |check, cx| {
+            check.set_system_update_checks(new.updates.system, cx);
+        });
 
         // Only a changed key moves the window. It keeps what the user chose
         // with F11 or the display button for this run.

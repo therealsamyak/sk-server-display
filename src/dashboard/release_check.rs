@@ -41,7 +41,8 @@ impl StatusReleaseCheck {
 
     /// Apply the saved choice. A change drops the old result and checks again.
     pub(super) fn apply_updates_config(&mut self, updates: UpdatesConfig, cx: &mut Context<Self>) {
-        if self.updates == updates {
+        let release_keys = |updates: &UpdatesConfig| (updates.check, updates.release_candidates);
+        if release_keys(&self.updates) == release_keys(&updates) {
             return;
         }
         *self = Self::new(updates);

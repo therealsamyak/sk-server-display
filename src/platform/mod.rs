@@ -8,6 +8,7 @@ mod presence;
 pub(crate) mod release;
 #[cfg(not(target_os = "linux"))]
 pub(crate) mod reload;
+mod system_update;
 pub(crate) mod update;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
@@ -21,4 +22,8 @@ pub(crate) use power::{
     stay_signed_in_supported,
 };
 pub(crate) use presence::{PresenceCameraChoice, StatusPresence, TimeOfDay};
+pub(crate) use system_update::{
+    SystemRestartError, SystemUpdateNotice, check_available_update, check_waiting_restart,
+    open_system_update_screen, restart_for_system_update,
+};
 pub(crate) use window_front::keep_window_in_front;

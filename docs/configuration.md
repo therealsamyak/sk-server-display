@@ -58,7 +58,7 @@ The open app looks at the file about once per second and applies each save, with
 - `host = []` shows no computer. Without `host`, the app shows this one.
 - `[ai_usage]` with `enabled = false` hides the AI Usage card and stops all its reads.
 - The **T3 Code** button needs a running T3 Code server, or the desktop app and the `t3` command. `[t3_code]` with `enabled = false` hides it.
-- `[updates]` with `check = false` stops the update checks and hides the version button.
+- `[updates]` with `check = false` stops the checks for new versions of this app and hides the version button. With `system = false`, the dashboard does not check for [updates of the operating system](system-updates.md).
 
 ## Scrutiny
 
