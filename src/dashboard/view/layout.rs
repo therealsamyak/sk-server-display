@@ -122,11 +122,6 @@ pub(super) fn control_button_height(s: Scale) -> Pixels {
     px(44.).max(s(1.25 * CONTROL_TEXT_SIZE + 2. * CONTROL_VERTICAL_PADDING) + px(2.))
 }
 
-/// Space for Settings and T3 Code above the content at the top right.
-fn permanent_controls_space(s: Scale) -> Pixels {
-    (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * 2.
-}
-
 /// Scale and theme used by the top controls and modal actions.
 #[derive(Clone, Copy)]
 pub(super) struct StatusControls<'a> {
@@ -194,6 +189,13 @@ impl StatusControls<'_> {
 }
 
 impl StatusView {
+    /// Space for Settings, T3 Code and a shown System update button above
+    /// the content at the top right.
+    fn permanent_controls_space(&self, s: Scale, cx: &App) -> Pixels {
+        let buttons = if self.system_update_waits(cx) { 3. } else { 2. };
+        (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * buttons
+    }
+
     /// A computer without agent sessions or a usage proxy shows no usage card
     /// until the user opens it.
     fn hides_empty_usage(&self, index: usize, feed: &StatusFeed) -> bool {
@@ -454,7 +456,7 @@ impl StatusView {
             .items_start()
             .gap(s(32.))
             .child(clock)
-            .child(notices.items_end().pt(permanent_controls_space(s)));
+            .child(notices.items_end().pt(self.permanent_controls_space(s, cx)));
         let mut host_panels = Vec::new();
         let mut service_panels = Vec::new();
         let mut side_panels = Vec::new();
@@ -592,7 +594,7 @@ impl StatusView {
             .p(s(SCREEN_PADDING))
             .children(left_area)
             .child(div().flex_1())
-            .children(right_area.map(|area| area.pt(permanent_controls_space(s))))
+            .children(right_area.map(|area| area.pt(self.permanent_controls_space(s, cx))))
     }
 }
 

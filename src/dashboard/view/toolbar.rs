@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
+    App, Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
     font, point, prelude::*, px, relative,
 };
 
@@ -32,9 +32,11 @@ const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
 const T3_CODE_LABEL: &str = "T3 Code";
+const SYSTEM_UPDATE_LABEL: &str = "System update";
 
-/// Every label of the toolbar buttons. All buttons are as wide as the widest one,
-/// so a state change never shifts the toolbar.
+/// Every label of the toolbar buttons that can show at any time. All buttons are as
+/// wide as the widest one, so a change of these labels never shifts the toolbar. A
+/// waiting system update can widen them.
 const BUTTON_LABELS: &[&str] = &[
     keep_awake_label(IdlePowerState::Off).0,
     #[cfg(target_os = "linux")]
@@ -70,7 +72,13 @@ struct ToolbarFit {
 }
 
 /// The centered display selector uses half its width on each side of the window.
-fn fit_toolbar(s: Scale, display_label: &str, window: &Window, theme: StatusTheme) -> ToolbarFit {
+fn fit_toolbar(
+    s: Scale,
+    display_label: &str,
+    system_update_waits: bool,
+    window: &Window,
+    theme: StatusTheme,
+) -> ToolbarFit {
     let text_width = |label: &str| {
         let run = TextRun {
             len: label.len(),
@@ -88,7 +96,9 @@ fn fit_toolbar(s: Scale, display_label: &str, window: &Window, theme: StatusThem
     };
     let button = BUTTON_LABELS
         .iter()
-        .map(|label| text_width(label))
+        .copied()
+        .chain(system_update_waits.then_some(SYSTEM_UPDATE_LABEL))
+        .map(text_width)
         .max()
         .unwrap_or_default()
         + s(2. * CONTROL_HORIZONTAL_PADDING);
@@ -137,7 +147,13 @@ impl StatusView {
         let ToolbarFit {
             scale,
             button_width,
-        } = fit_toolbar(s, &self.settings.display_label, window, theme);
+        } = fit_toolbar(
+            s,
+            &self.settings.display_label,
+            self.system_update_waits(cx),
+            window,
+            theme,
+        );
         let control_scale = |value| s(value) * scale;
         let controls = StatusControls {
             s: &control_scale,
@@ -269,7 +285,14 @@ impl StatusView {
             }))
     }
 
-    /// Settings with T3 Code below it. Both stay visible without the pointer.
+    /// Whether the System update button shows.
+    pub(super) fn system_update_waits(&self, cx: &App) -> bool {
+        let check = self.settings.system_update_check.read(cx);
+        check.system_update_notice().is_some()
+    }
+
+    /// Settings, with T3 Code and a waiting system update below it. They stay
+    /// visible without the pointer.
     fn permanent_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
         div()
             .relative()
@@ -281,17 +304,28 @@ impl StatusView {
             ))
             // A wallpaper preview hides the T3 Code window.
             .when(self.preview.is_none(), |column| {
+                let gap = (controls.s)(TOOLBAR_CONTROL_GAP);
                 column.child(
-                    controls
-                        .control_button(
+                    div()
+                        .absolute()
+                        .top(relative(1.))
+                        .mt(gap)
+                        .left_0()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .child(controls.control_button(
                             "open-t3-code",
                             T3_CODE_LABEL,
                             cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
-                        )
-                        .absolute()
-                        .top(relative(1.))
-                        .mt((controls.s)(TOOLBAR_CONTROL_GAP))
-                        .left_0(),
+                        ))
+                        .when(self.system_update_waits(cx), |column| {
+                            column.child(controls.control_button(
+                                "open-system-update",
+                                SYSTEM_UPDATE_LABEL,
+                                cx.listener(|view, _, _, cx| view.open_system_update_dialog(cx)),
+                            ))
+                        }),
                 )
             })
     }

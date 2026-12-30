@@ -10,7 +10,10 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHand
 #[cfg(target_os = "linux")]
 use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
-    dashboard::{format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusView},
+    dashboard::{
+        format::DisplayFormats, release_check::StatusReleaseCheck,
+        system_update_check::StatusSystemUpdateCheck, view::StatusView,
+    },
     metrics::{StatusBoard, StatusConfig, StatusConfigFile},
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
     wallpaper::{StatusCarousel, find_style_wallpapers},
@@ -32,6 +35,7 @@ pub struct StatusDisplayApp {
     board: Entity<StatusBoard>,
     carousel: Entity<StatusCarousel>,
     release_check: Entity<StatusReleaseCheck>,
+    system_update_check: Entity<StatusSystemUpdateCheck>,
     config: StatusConfig,
     settings: StatusWindowSettings,
     selector: DisplaySelector,
@@ -142,6 +146,7 @@ impl StatusDisplayApp {
                 board,
                 carousel,
                 release_check: cx.new(|_| StatusReleaseCheck::new(release_candidates)),
+                system_update_check: cx.new(StatusSystemUpdateCheck::start_system_update_checks),
                 config,
                 selector: settings.selector,
                 fullscreen: settings.start_fullscreen,

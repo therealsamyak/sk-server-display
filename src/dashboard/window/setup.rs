@@ -143,6 +143,7 @@ impl StatusDisplayApp {
         let presence = self.presence.clone();
         let carousel = self.carousel.clone();
         let release_check = self.release_check.clone();
+        let system_update_check = self.system_update_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
         let hide_app_icon = HIDE_APP_ICON_TEXT.is_some() && carousel.read(cx).state.hide_app_icon;
@@ -162,6 +163,7 @@ impl StatusDisplayApp {
                 StatusView::new(
                     StatusViewSettings {
                         release_check,
+                        system_update_check,
                         display_label: label,
                         display_count,
                         layer_fullscreen,

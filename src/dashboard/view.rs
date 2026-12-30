@@ -38,6 +38,7 @@ use super::{
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
+    system_update_check::StatusSystemUpdateCheck,
     t3_code::{T3CodeFiles, T3CodeSession, bind_t3_code_keys},
     theme::{Scale, StatusLayout, StatusTheme},
     window::StatusDisplayApp,
@@ -85,6 +86,8 @@ pub(crate) fn bind_status_keys(cx: &mut App) {
 pub struct StatusViewSettings {
     /// One background release check shared by each status window.
     pub(super) release_check: Entity<StatusReleaseCheck>,
+    /// One repeated system update check shared by each status window.
+    pub(super) system_update_check: Entity<StatusSystemUpdateCheck>,
     /// Display description, such as `Display 1 of 2 (primary)`.
     pub display_label: String,
     /// Number of connected displays. With one, there is no other to select.
@@ -174,6 +177,7 @@ impl StatusView {
         let subscriptions = vec![
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
+            cx.observe(&settings.system_update_check, |_, _, cx| cx.notify()),
         ];
         let mut view = Self {
             board,

@@ -263,7 +263,7 @@ pub(super) fn find_t3_command() -> Result<PathBuf> {
 }
 
 /// Finds a program in PATH, and then in `folders`.
-pub(super) fn find_program(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)

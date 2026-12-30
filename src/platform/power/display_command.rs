@@ -13,19 +13,32 @@ pub(super) fn run_display_query_command(program: &str, args: &[&str]) -> anyhow:
 
 const DISPLAY_HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Runs a helper program with a deadline.
-///
-/// The helper runs in its own process group. When it does not finish in time,
-/// or a process that it started keeps its output open, the whole group is
-/// killed and the helper is reaped. One hung helper then never stalls later
-/// display commands, and no reader thread or pipe stays behind.
+/// Runs a helper program with a deadline and requires its success.
 fn run_display_helper(
     program: &str,
     args: &[&str],
     capture: bool,
     timeout: Duration,
 ) -> anyhow::Result<Vec<u8>> {
-    use anyhow::{Context as _, bail, ensure};
+    let (status, output) = run_helper_with_deadline(program, args, capture, timeout)?;
+    anyhow::ensure!(status.success(), "{program} failed with {status}");
+    Ok(output)
+}
+
+/// Runs a helper program with a deadline. Returns its exit status and, with
+/// `capture`, its standard output.
+///
+/// The helper runs in its own process group. When it does not finish in time,
+/// or a process that it started keeps its output open, the whole group is
+/// killed and the helper is reaped. One hung helper then never stalls later
+/// display commands, and no reader thread or pipe stays behind.
+pub(in crate::platform) fn run_helper_with_deadline(
+    program: &str,
+    args: &[&str],
+    capture: bool,
+    timeout: Duration,
+) -> anyhow::Result<(std::process::ExitStatus, Vec<u8>)> {
+    use anyhow::{Context as _, bail};
     use rustix::process::{Pid, Signal, kill_process_group};
     use std::{
         io::Read as _,
@@ -87,8 +100,7 @@ fn run_display_helper(
         std::thread::sleep(Duration::from_millis(50));
     };
     if !capture {
-        ensure!(status.success(), "{program} failed with {status}");
-        return Ok(Vec::new());
+        return Ok((status, Vec::new()));
     }
     // A process that the helper started can keep the pipe open after the
     // helper exits. Wait for the output only until the deadline.
@@ -100,8 +112,8 @@ fn run_display_helper(
             bail!("{program} did not finish");
         }
     };
-    ensure!(status.success(), "{program} failed with {status}");
-    read.with_context(|| format!("could not read the output of {program}"))
+    let output = read.with_context(|| format!("could not read the output of {program}"))?;
+    Ok((status, output))
 }
 
 #[cfg(test)]
