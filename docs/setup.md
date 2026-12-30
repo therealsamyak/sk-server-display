@@ -46,4 +46,4 @@ Presets contain no images. Save each image in the `preset_wallpapers` folder und
 
 1. Start the app, or press **R** in the open app. A card that fails shows the reason.
 2. If you use T3 Code, run `server-status-display --check-t3-usage`.
-3. To start with the computer, add the app to the autostart settings of the OS.
+3. To start with the computer, add the app to the autostart settings of the OS. See [System updates](system-updates.md#start-the-dashboard-after-a-restart).
