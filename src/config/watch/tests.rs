@@ -52,8 +52,7 @@ impl Dashboard {
         self.reads += 1;
         let mut file = self.carousel.config_file.clone();
         let result = file.load_status_config();
-        let mistake = result.as_ref().err().map(|error| format!("{error:#}"));
-        if !self.watch.accepts(mistake.as_deref()) {
+        if !self.watch.accepts(result.as_ref().err()) {
             return;
         }
         let notice = match result {
@@ -275,4 +274,28 @@ fn an_edit_behind_a_link_applies() {
     std::os::unix::fs::symlink(&other, &dashboard.path).unwrap();
     dashboard.look_for(2);
     assert_eq!(dashboard.host(), "Attic");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_is_read_again_after_its_access_is_repaired() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut dashboard = Dashboard::start(HOST);
+    let set_mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::write(&dashboard.path, HOST.replace("Office", "Workshop")).unwrap();
+    set_mode(&dashboard.path, 0o000);
+    if fs::read(&dashboard.path).is_ok() {
+        return; // The root user can read every file.
+    }
+    dashboard.look_for(6);
+    assert_eq!((dashboard.applied, dashboard.notices.len()), (0, 1));
+    set_mode(&dashboard.path, 0o600);
+    dashboard.look_for(2);
+    assert_eq!(dashboard.applied, 1);
+    dashboard.reads = 0;
+    dashboard.look_for(4);
+    assert_eq!(dashboard.reads, 0);
 }

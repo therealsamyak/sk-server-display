@@ -648,8 +648,8 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
                     interval_minutes: default_interval_minutes(),
                 });
             },
-            "interval_minutes = 30\n",
-            "interval_minutes = 30\n\n[[wallpapers.slideshows]]\nname = \"Day\"\nitems = [\"plain\"]\ninterval_minutes = 60\n",
+            "# The end\n",
+            "# The end\n\n[[wallpapers.slideshows]]\nname = \"Day\"\nitems = [\"plain\"]\ninterval_minutes = 60\n",
         ),
         (
             |config| {
@@ -661,8 +661,8 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
         ),
         (
             |config| config.power.keep_awake = true,
-            "interval_minutes = 30\n",
-            "interval_minutes = 30\n\n[power]\nkeep_awake = true\n",
+            "# The end\n",
+            "# The end\n\n[power]\nkeep_awake = true\n",
         ),
     ] {
         assert!(FULL.contains(old), "{old}");
@@ -674,6 +674,40 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
             expected.replace('\n', "\r\n")
         );
     }
+}
+
+#[test]
+fn comments_stay_when_a_table_loses_its_only_key() {
+    let text = "[wallpapers]\n# presets = \"wallpapers\"\nplay = \"all\" # my note\n";
+    let saved = save(text, |config| {
+        config.wallpapers.play = None;
+        config.wallpapers.show = Some(WallpaperId::from_text("hills"));
+    });
+    assert_eq!(
+        saved,
+        "[wallpapers]\n# presets = \"wallpapers\"\n# my note\nshow = \"hills\"\n"
+    );
+    let saved = save(text, |config| config.wallpapers.play = None);
+    assert_eq!(
+        saved,
+        "# presets = \"wallpapers\"\n# my note\n[wallpapers]\n"
+    );
+    let text = "[camera_sleep]\nenabled = true\n\n# In the office\n[camera_sleep.active_hours]\n\
+                start = \"08:00\" # early\nend = \"17:00\"\n";
+    let saved = save(text, |config| config.camera_sleep.active_hours = None);
+    assert_eq!(
+        saved,
+        "# In the office\n# early\n[camera_sleep]\nenabled = true\n"
+    );
+}
+
+#[test]
+fn a_new_table_goes_below_the_examples_at_the_end() {
+    let host = "[[host]]\nname = \"Office\"\nsource = \"local\"\n";
+    let text = format!("{host}# show_btop = true\n\n# [tailscale]\n# show_devices = true\n");
+    let saved = save(&text, |config| config.power.keep_awake = true);
+    assert_eq!(saved, format!("{text}\n[power]\nkeep_awake = true\n"));
+    parse(&saved.replace("# show_btop", "show_btop"));
 }
 
 #[test]

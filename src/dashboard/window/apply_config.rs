@@ -83,8 +83,7 @@ impl StatusDisplayApp {
             if app.carousel.read(cx).config != old {
                 return ConfigStep::LookAgain(Duration::ZERO);
             }
-            let mistake = result.as_ref().err().map(|error| format!("{error:#}"));
-            if app.config_watch.accepts(mistake.as_deref()) {
+            if app.config_watch.accepts(result.as_ref().err()) {
                 match result {
                     Ok(loaded) if loaded.config == old => app.show_config_notice(None, cx),
                     Ok(loaded) => app.apply_loaded_config(loaded, &old, cx),

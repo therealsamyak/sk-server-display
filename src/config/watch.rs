@@ -82,19 +82,32 @@ impl ConfigWatch {
     /// Whether the app can use the result of a read. Another program can be in
     /// the middle of a save, so a mistake or an empty file must be the same at
     /// the next look.
-    pub(crate) fn accepts(&mut self, mistake: Option<&str>) -> bool {
+    pub(crate) fn accepts(&mut self, error: Option<&anyhow::Error>) -> bool {
+        let mistake = error.map(|error| format!("{error:#}"));
         let empty = self.changed.is_some_and(FileFacts::is_empty_file);
         if mistake.is_some() || empty {
-            let result = mistake.unwrap_or_default();
+            let result = mistake.as_deref().unwrap_or_default();
             if self.unconfirmed.as_deref() != Some(result) {
                 self.unconfirmed = Some(result.to_owned());
                 return false;
             }
         }
-        self.used = self.changed.take();
-        self.unconfirmed = None;
+        // A lock or missing access can end without a change of the file, so
+        // read it again at each look.
+        if !error.is_some_and(is_unreadable) {
+            self.used = self.changed.take();
+            self.unconfirmed = None;
+        }
         true
     }
+}
+
+fn is_unreadable(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|error| !matches!(error.kind(), InvalidData | NotFound))
 }
 
 #[cfg(test)]

@@ -3,7 +3,9 @@
 
 use anyhow::{Context as _, ensure};
 use toml::Value as Setting;
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, RawString, Table, TableLike, Value,
+};
 
 use super::{StatusConfig, check::parse_status_config};
 
@@ -27,12 +29,24 @@ pub(super) fn edit_status_config(
     let settings =
         |config| toml::Table::try_from(config).context("cannot write these settings as TOML");
     let mut document: DocumentMut = text.parse().context("cannot edit the configuration")?;
-    edit_table(
+    let last_table = last_table_position(document.as_table());
+    let comments = edit_table(
         document.as_table_mut(),
         &settings(old)?,
         &settings(new)?,
         false,
     );
+    // A new table goes below the comments at the end of the file. Above them,
+    // a commented key of the table before it would change its table.
+    let end = document.trailing().as_str().unwrap_or("").to_owned();
+    let mut end = Some(add_comment_lines(&end, &comments)).filter(|end| has_comment(end));
+    if end.is_some() {
+        let mut position = 0;
+        for (_, item) in document.as_table_mut().iter_mut() {
+            move_end_above_new_table(item, last_table, &mut position, &mut end);
+        }
+        document.set_trailing(end.unwrap_or_default());
+    }
     let mut edited = document.to_string();
     // `toml_edit` ends its own lines with \n.
     if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
@@ -49,13 +63,58 @@ pub(super) fn edit_status_config(
     Ok(edited)
 }
 
-fn edit_table(target: &mut dyn TableLike, old: &toml::Table, new: &toml::Table, inline: bool) {
-    for key in old.keys().filter(|key| !new.contains_key(*key)) {
-        if !inline {
-            keep_comments(target, key);
+/// `toml_edit` writes a new table after the one that it visits before it, so
+/// this is the highest position of the tables in the file.
+fn last_table_position(table: &Table) -> isize {
+    let below = |item: &Item| match item {
+        Item::Table(table) => last_table_position(table),
+        Item::ArrayOfTables(tables) => tables.iter().map(last_table_position).max().unwrap_or(0),
+        _ => 0,
+    };
+    let last = table.iter().map(|(_, item)| below(item)).max();
+    table.position().unwrap_or(0).max(last.unwrap_or(0))
+}
+
+/// Moves `end`, the comments at the end of the file, above the first new table
+/// after the `last` one of the file.
+fn move_end_above_new_table(
+    item: &mut Item,
+    last: isize,
+    position: &mut isize,
+    end: &mut Option<String>,
+) {
+    let mut visit = |table: &mut Table| {
+        match table.position() {
+            Some(own) => *position = own,
+            None if table.is_implicit() || table.is_dotted() => {}
+            None if *position == last => {
+                if let Some(end) = end.take() {
+                    let line = if end.ends_with('\n') { "" } else { "\n" };
+                    table.decor_mut().set_prefix(format!("{end}{line}\n"));
+                }
+            }
+            None => {}
         }
-        target.remove(key);
+        for (_, item) in table.iter_mut() {
+            move_end_above_new_table(item, last, position, end);
+        }
+    };
+    match item {
+        Item::Table(table) => visit(table),
+        Item::ArrayOfTables(tables) => tables.iter_mut().for_each(visit),
+        _ => {}
     }
+}
+
+/// Changes the keys of `target`. Returns the comments of removed keys that
+/// have no other key in the table to stay with.
+fn edit_table(
+    target: &mut dyn TableLike,
+    old: &toml::Table,
+    new: &toml::Table,
+    inline: bool,
+) -> Vec<String> {
+    let mut comments = Vec::new();
     for (key, value) in new {
         if old.get(key) == Some(value) {
             continue;
@@ -65,9 +124,16 @@ fn edit_table(target: &mut dyn TableLike, old: &toml::Table, new: &toml::Table, 
         match (target.get_mut(key), value) {
             (Some(item), Setting::Table(new)) if item.is_table_like() => {
                 let inline = inline || item.is_inline_table();
-                if let Some(table) = item.as_table_like_mut() {
-                    let old = old.and_then(Setting::as_table).unwrap_or(&empty);
-                    edit_table(table, old, new, inline);
+                let old = old.and_then(Setting::as_table).unwrap_or(&empty);
+                let below = item
+                    .as_table_like_mut()
+                    .map(|table| edit_table(table, old, new, inline))
+                    .unwrap_or_default();
+                match item.as_table_mut() {
+                    Some(table) if !table.is_implicit() && !table.is_dotted() => {
+                        add_comments_above(table, &below);
+                    }
+                    _ => comments.extend(below),
                 }
             }
             (Some(item), Setting::Array(new)) if item.is_array_of_tables() || item.is_array() => {
@@ -99,6 +165,14 @@ fn edit_table(target: &mut dyn TableLike, old: &toml::Table, new: &toml::Table, 
             }
         }
     }
+    // The new keys are there now, so the comments can stay with one of them.
+    for key in old.keys().filter(|key| !new.contains_key(*key)) {
+        if !inline {
+            comments.extend(keep_comments(target, key));
+        }
+        target.remove(key);
+    }
+    comments
 }
 
 /// A table with only the keys that differ from `old`.
@@ -135,7 +209,10 @@ fn edit_array(item: &mut Item, old: &[Setting], new: &[Setting]) {
             let Some(new) = new.as_table() else { continue };
             let old = old.get(index).and_then(Setting::as_table).unwrap_or(&empty);
             match tables.get_mut(index) {
-                Some(table) => edit_table(table, old, new, false),
+                Some(table) => {
+                    let comments = edit_table(table, old, new, false);
+                    add_comments_above(table, &comments);
+                }
                 None => tables.push(new_table(&empty, new)),
             }
         }
@@ -240,24 +317,70 @@ fn array_line_start(array: &Array) -> Option<String> {
     Some(prefix[line_start..].to_owned())
 }
 
-/// Moves the comments of a key that goes away to the key before or after it.
-fn keep_comments(table: &mut dyn TableLike, key: &str) {
-    let Some((name, item)) = table.get_key_value(key) else {
-        return;
-    };
-    let text = |raw: Option<&toml_edit::RawString>| {
-        raw.and_then(|raw| raw.as_str()).unwrap_or("").to_owned()
-    };
-    let before = text(name.leaf_decor().prefix());
-    let after = item
-        .as_value()
-        .map_or(String::new(), |value| text(value.decor().suffix()));
-    if !has_comment(&before) && !has_comment(&after) {
-        return;
+/// `text` with each comment on its own line below it.
+fn add_comment_lines(text: &str, comments: &[String]) -> String {
+    if comments.is_empty() {
+        return text.to_owned();
     }
-    let mut comments: Vec<_> = before.trim_end().lines().map(str::to_owned).collect();
-    if has_comment(&after) {
-        comments.push(after.trim().to_owned());
+    let line = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{text}{line}{}\n", comments.join("\n"))
+}
+
+fn add_comments_above(table: &mut Table, comments: &[String]) {
+    if !comments.is_empty() {
+        let above = raw_text(table.decor().prefix());
+        table
+            .decor_mut()
+            .set_prefix(add_comment_lines(&above, comments));
+    }
+}
+
+fn raw_text(raw: Option<&RawString>) -> String {
+    raw.and_then(|raw| raw.as_str()).unwrap_or("").to_owned()
+}
+
+/// The comment lines above a key or table and the comment after its value.
+fn comments_of(name: &Key, item: &Item) -> Vec<String> {
+    let mut text = raw_text(name.leaf_decor().prefix());
+    if let Some(value) = item.as_value() {
+        text += "\n";
+        text += &raw_text(value.decor().suffix());
+    }
+    if let Some(table) = item.as_table() {
+        text += &raw_text(table.decor().prefix());
+    }
+    let mut comments: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| has_comment(line))
+        .map(str::to_owned)
+        .collect();
+    if let Some(table) = item.as_table() {
+        for (name, item) in table.iter() {
+            comments.extend(
+                table
+                    .key(name)
+                    .map(|key| comments_of(key, item))
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    comments
+}
+
+/// Moves the comments of a key that goes away to the key before or after it.
+/// Returns them if there is none.
+fn keep_comments(table: &mut dyn TableLike, key: &str) -> Vec<String> {
+    let Some((name, item)) = table.get_key_value(key) else {
+        return Vec::new();
+    };
+    let comments = comments_of(name, item);
+    if comments.is_empty() {
+        return comments;
     }
     let keys: Vec<_> = table
         .iter()
@@ -265,18 +388,21 @@ fn keep_comments(table: &mut dyn TableLike, key: &str) {
         .map(|(key, _)| key.to_owned())
         .collect();
     let Some(index) = keys.iter().position(|name| name == key) else {
-        return;
+        return comments;
     };
     if let Some(previous) = index
         .checked_sub(1)
         .and_then(|index| table.get_mut(&keys[index])?.as_value_mut())
     {
-        let suffix = text(previous.decor().suffix());
+        let suffix = raw_text(previous.decor().suffix());
         let suffix = format!("{}\n{}", suffix.trim_end(), comments.join("\n"));
         previous.decor_mut().set_suffix(suffix);
     } else if let Some(mut next) = keys.get(index + 1).and_then(|key| table.key_mut(key)) {
-        let prefix = text(next.leaf_decor().prefix());
+        let prefix = raw_text(next.leaf_decor().prefix());
         let prefix = format!("{}\n{prefix}", comments.join("\n"));
         next.leaf_decor_mut().set_prefix(prefix);
+    } else {
+        return comments;
     }
+    Vec::new()
 }
