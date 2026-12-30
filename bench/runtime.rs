@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     io::{BufRead as _, BufReader},
-    os::unix::process::ExitStatusExt as _,
     path::Path,
     process::Stdio,
     sync::mpsc,
@@ -12,12 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use serde::Serialize;
 
-use super::{
-    App, RunArgs,
-    procfs::{self, ProcessStats},
-    rounded,
-    session::{Process, Session},
-};
+use super::{App, RunArgs, process::Process, rounded, session::Session, stats::ProcessStats};
 
 const MILESTONES: [&str; 3] = [
     "first view built",
@@ -36,7 +30,6 @@ pub(super) fn run(out: &Path, args: &RunArgs) -> Result<()> {
             app.key
         );
     }
-    let ticks = procfs::clock_ticks()?;
     let session = Session::start(args.width, args.height)?;
     for run in 0..args.startup_runs.get() {
         for offset in 0..args.apps.len() {
@@ -64,7 +57,7 @@ pub(super) fn run(out: &Path, args: &RunArgs) -> Result<()> {
     for run in 0..args.steady_runs.get() {
         for app in &args.apps {
             let screenshot = (run == 0).then_some(out);
-            let steady = measure_steady(app, args, &session, ticks, screenshot)?;
+            let steady = measure_steady(app, args, &session, screenshot)?;
             println!(
                 "steady {} run {}: {}",
                 app.key,
@@ -79,7 +72,6 @@ pub(super) fn run(out: &Path, args: &RunArgs) -> Result<()> {
             thread::sleep(Duration::from_secs(2));
         }
     }
-    drop(session);
 
     for (key, result) in &mut results {
         result.finish();
@@ -184,9 +176,11 @@ fn measure_startup(
         milestones.entry(name).or_insert(milestone);
     }
     let outcome = if let Some(status) = status {
-        let exit_code = status
-            .code()
-            .or_else(|| status.signal().map(|signal| -signal));
+        let exit_code = status.code();
+        #[cfg(unix)]
+        let exit_code = exit_code.or_else(|| {
+            std::os::unix::process::ExitStatusExt::signal(&status).map(|signal| -signal)
+        });
         StartupOutcome::Exited {
             exit_code: exit_code.context("missing app exit code or signal")?,
         }
@@ -213,7 +207,7 @@ struct Steady {
     gpu_percent: f64,
     rss_mib_mean: f64,
     rss_mib_max: f64,
-    pss_mib_mean: f64,
+    footprint_mib_mean: f64,
     threads: u32,
 }
 
@@ -225,7 +219,7 @@ impl Steady {
             ("gpu_percent", self.gpu_percent),
             ("rss_mib_mean", self.rss_mib_mean),
             ("rss_mib_max", self.rss_mib_max),
-            ("pss_mib_mean", self.pss_mib_mean),
+            ("footprint_mib_mean", self.footprint_mib_mean),
             ("threads", f64::from(self.threads)),
         ]
     }
@@ -235,32 +229,31 @@ fn measure_steady(
     app: &App,
     args: &RunArgs,
     session: &Session,
-    ticks: f64,
     screenshot: Option<&Path>,
 ) -> Result<Steady> {
     let running = start_app(app, &args.config, session, false)?;
-    let stats = ProcessStats::new(running.child.id());
+    let stats = ProcessStats::new(&running.child)?;
     thread::sleep(args.warmup);
-    let [own_start, child_start] = stats.cpu_ticks()?;
+    let [own_start, child_start] = stats.cpu_seconds()?;
     let gpu_start = stats.gpu_busy_ns()?;
     let start = Instant::now();
     let mut rss_sum = 0.0;
     let mut rss_max = 0;
-    let mut pss_sum = 0.0;
+    let mut footprint_sum = 0.0;
     let mut count = 0.0;
     let (threads, elapsed) = loop {
         thread::sleep(Duration::from_secs(5).min(args.window.saturating_sub(start.elapsed())));
         let memory = stats.memory()?;
         rss_sum += f64::from(memory.rss_kib);
         rss_max = rss_max.max(memory.rss_kib);
-        pss_sum += f64::from(memory.pss_kib);
+        footprint_sum += f64::from(memory.footprint_kib);
         count += 1.0;
         let elapsed = start.elapsed();
         if elapsed >= args.window {
             break (memory.threads, elapsed.as_secs_f64());
         }
     };
-    let [own_end, child_end] = stats.cpu_ticks()?;
+    let [own_end, child_end] = stats.cpu_seconds()?;
     let gpu_end = stats.gpu_busy_ns()?;
     if let Some(out) = screenshot
         && let Err(error) = session.screenshot(out, &app.key)
@@ -271,12 +264,12 @@ fn measure_steady(
         );
     }
     Ok(Steady {
-        cpu_percent: rounded((own_end - own_start) / ticks / elapsed * 100.0, 100.0),
-        child_cpu_percent: rounded((child_end - child_start) / ticks / elapsed * 100.0, 100.0),
+        cpu_percent: rounded((own_end - own_start) / elapsed * 100.0, 100.0),
+        child_cpu_percent: rounded((child_end - child_start) / elapsed * 100.0, 100.0),
         gpu_percent: rounded((gpu_end - gpu_start) / 1e9 / elapsed * 100.0, 1000.0),
         rss_mib_mean: rounded(rss_sum / count / 1024.0, 10.0),
         rss_mib_max: rounded(f64::from(rss_max) / 1024.0, 10.0),
-        pss_mib_mean: rounded(pss_sum / count / 1024.0, 10.0),
+        footprint_mib_mean: rounded(footprint_sum / count / 1024.0, 10.0),
         threads,
     })
 }

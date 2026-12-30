@@ -8,12 +8,12 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 mod build;
-#[cfg(target_os = "linux")]
-mod procfs;
-#[cfg(target_os = "linux")]
+mod process;
 mod runtime;
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "linux", path = "session.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "desktop.rs")]
 mod session;
+mod stats;
 
 #[derive(Parser)]
 #[command(
@@ -32,7 +32,8 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Time startup and measure steady-state use in a nested KWin session (Linux).
+    /// Time startup and measure steady-state use. Linux uses a nested KWin
+    /// session, and Windows and macOS use the current desktop.
     Run {
         #[arg(long)]
         out: PathBuf,
@@ -48,10 +49,12 @@ struct RunArgs {
     /// LABEL=BINARY. Repeat to compare builds.
     #[arg(long = "app", required = true, value_parser = parse_app)]
     apps: Vec<App>,
-    #[arg(long, default_value_t = 1920)]
-    width: u32,
-    #[arg(long, default_value_t = 1080)]
-    height: u32,
+    /// Width of the nested Linux display. Default: 1920.
+    #[arg(long)]
+    width: Option<u32>,
+    /// Height of the nested Linux display. Default: 1080.
+    #[arg(long)]
+    height: Option<u32>,
     #[arg(long, default_value = "10")]
     startup_runs: std::num::NonZeroUsize,
     #[arg(long, default_value = "3")]
@@ -63,13 +66,6 @@ struct RunArgs {
 }
 
 #[derive(Clone)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "only the Linux runtime benchmark reads the fields"
-    )
-)]
 struct App {
     key: String,
     binary: PathBuf,
@@ -113,25 +109,17 @@ fn main() -> Result<()> {
 
     match Cli::parse_from(args).command {
         Command::Build { out } => build::run(&output_directory(&out)?)?,
-        Command::Run { out, args } => run(&out, args)?,
+        Command::Run { out, args } => runtime::run(&output_directory(&out)?, &args)?,
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn run(out: &Path, args: RunArgs) -> Result<()> {
-    runtime::run(&output_directory(out)?, &args)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run(_out: &Path, _args: RunArgs) -> Result<()> {
-    anyhow::bail!("the runtime benchmark requires Linux, /proc, and KWin Wayland")
 }
 
 fn output_directory(out: &Path) -> Result<PathBuf> {
     fs::create_dir_all(out)
         .with_context(|| format!("could not create output directory {}", out.display()))?;
-    Ok(out.canonicalize()?)
+    // Unlike `canonicalize`, this adds no `\\?\` prefix on Windows. The GPUI
+    // build script cannot use a target directory with that prefix.
+    Ok(std::path::absolute(out)?)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
