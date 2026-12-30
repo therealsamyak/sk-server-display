@@ -16,7 +16,7 @@ from driver import DashboardCheckFailed, build_qa_input, send_qa_input, wait_for
 from session import start_app, start_nested_session, stop_process
 
 WIDTH = 1600
-# Settings and T3 Code, with a gap below each.
+# Settings and T3 Code, with a gap below each. `--system-update` adds the third button.
 CONTROLS_HEIGHT = 2 * (44 + 8)
 HEIGHT = 640 + CONTROLS_HEIGHT
 PADDING = 32
@@ -47,7 +47,9 @@ def usage_text(frame: Path, *, header_y: int, right: bool) -> tuple[str, int, in
     return " ".join(text.split()), top, bottom
 
 
-def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -> None:
+def check_corners(
+    binary: Path, scratch: Path, frames: Path, cases: list[str], system_update: bool,
+) -> None:
     helper = scratch / "qa-input"
     build_qa_input(helper)
     session = start_nested_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
@@ -62,9 +64,14 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                 'token_env = "SSD_QA_USAGE_TOKEN"\n',
                 encoding="utf-8",
             )
+            updates = scratch / "updates"
+            updates.mkdir()
+            if system_update:
+                (updates / "state").write_text("restart\n", encoding="utf-8")
             for corners in cases:
                 running = start_app(binary, config, session, env_overrides={
                     "STATUS_DISPLAY_QA_CORNERS": corners,
+                    "STATUS_DISPLAY_SYSTEM_UPDATE_FIXTURE": str(updates),
                     "SSD_QA_USAGE_TOKEN": "fixture-token",
                     "TZ": "UTC",
                 })
@@ -74,6 +81,12 @@ def check_corners(binary: Path, scratch: Path, frames: Path, cases: list[str]) -
                         session, frames / f"{corners}-compact.png",
                         "device fixture", "services", "usage", "7 days", weekday,
                     )
+                    if system_update:
+                        # The first check runs some seconds after the start, and moves the cards.
+                        wait_for_qa_frame(
+                            session, frames / f"{corners}-button.png", "system update",
+                            region=(WIDTH - 250, 20, 250, PADDING + CONTROLS_HEIGHT - 20),
+                        )
                     send_qa_input(helper, session, "type", "u")
                     frame = frames / f"{corners}-expanded.png"
                     words = wait_for_qa_frame(
@@ -118,11 +131,16 @@ def main() -> None:
     cases = ["".join(corner) for corner in permutations("0123", 3)
              if int(corner[0]) % 2 != int(corner[1]) % 2]
     parser.add_argument("--case", choices=cases)
+    parser.add_argument("--system-update", action="store_true", help="Also show the System update button.")
     args = parser.parse_args()
+    if args.system_update:
+        global CONTROLS_HEIGHT, HEIGHT
+        CONTROLS_HEIGHT = 3 * (44 + 8)
+        HEIGHT = 640 + CONTROLS_HEIGHT
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="usage-corners-") as scratch:
         check_corners(args.app.resolve(strict=True), Path(scratch), args.out,
-                      [args.case] if args.case else cases)
+                      [args.case] if args.case else cases, args.system_update)
 
 
 if __name__ == "__main__":
