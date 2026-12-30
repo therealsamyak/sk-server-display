@@ -126,8 +126,6 @@ fn accumulated_gpu_ns(registry: &str, pid: i32) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::accumulated_gpu_ns;
-
     #[test]
     fn sums_only_the_gpu_clients_of_the_process() {
         let registry = r#"
@@ -142,7 +140,7 @@ mod tests {
       "AppUsage" = ({"accumulatedGPUTime"=900})
     }
 "#;
-        assert_eq!(accumulated_gpu_ns(registry, 12), 42);
-        assert_eq!(accumulated_gpu_ns(registry, 1), 0);
+        assert_eq!(super::accumulated_gpu_ns(registry, 12), 42);
+        assert_eq!(super::accumulated_gpu_ns(registry, 1), 0);
     }
 }
