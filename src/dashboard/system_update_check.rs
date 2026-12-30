@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Task};
+use anyhow::anyhow;
+use futures_lite::future::race;
+use gpui::{AppContext as _, AsyncApp, Context, Task};
 
 use crate::platform::{SystemUpdateNotice, check_available_update, check_waiting_restart};
 
@@ -11,6 +13,11 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
 const RESTART_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// Restart checks for each check of available updates, which then runs every 6 hours.
 const RESTART_CHECKS_PER_UPDATE_CHECK: u32 = 12;
+
+/// The system service that answers a check can hang. The available updates can
+/// need a download of package lists.
+const RESTART_CHECK_LIMIT: Duration = Duration::from_secs(60);
+const UPDATE_CHECK_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 type SystemUpdateResult = anyhow::Result<Option<SystemUpdateNotice>>;
 
@@ -52,6 +59,26 @@ impl CheckedNotice {
     }
 }
 
+/// Ends a check that takes too long as a failed one.
+async fn limit_check(
+    check: Task<SystemUpdateResult>,
+    limit: Duration,
+    cx: &AsyncApp,
+) -> SystemUpdateResult {
+    let timer = cx.background_executor().timer(limit);
+    race(check, async {
+        timer.await;
+        Err(anyhow!("the system did not answer in time"))
+    })
+    .await
+}
+
+/// Checks for a waiting restart off the UI thread.
+pub(super) async fn check_restart_in_background(cx: &AsyncApp) -> SystemUpdateResult {
+    let check = cx.background_spawn(check_waiting_restart());
+    limit_check(check, RESTART_CHECK_LIMIT, cx).await
+}
+
 impl StatusSystemUpdateCheck {
     pub(super) fn new(enabled: bool, cx: &mut Context<Self>) -> Self {
         let mut state = Self::default();
@@ -75,7 +102,7 @@ impl StatusSystemUpdateCheck {
         cx.spawn(async move |state, cx| {
             cx.background_executor().timer(FIRST_CHECK_DELAY).await;
             for count in (0..RESTART_CHECKS_PER_UPDATE_CHECK).cycle() {
-                let restart = cx.background_spawn(check_waiting_restart()).await;
+                let restart = check_restart_in_background(cx).await;
                 if state
                     .update(cx, |state, cx| state.finish_restart_check(restart, cx))
                     .is_err()
@@ -83,7 +110,8 @@ impl StatusSystemUpdateCheck {
                     return;
                 }
                 if count == 0 {
-                    let available = cx.background_spawn(check_available_update()).await;
+                    let check = cx.background_spawn(check_available_update());
+                    let available = limit_check(check, UPDATE_CHECK_LIMIT, cx).await;
                     if state
                         .update(cx, |state, cx| {
                             if state.available_update.record_check(available) {
@@ -100,6 +128,11 @@ impl StatusSystemUpdateCheck {
         })
     }
 
+    /// Whether the user wants the checks and the button.
+    pub(super) fn checks_system_updates(&self) -> bool {
+        self.checks.is_some()
+    }
+
     /// A waiting restart comes before an available update.
     pub(super) fn system_update_notice(&self) -> Option<&SystemUpdateNotice> {
         let restart = self.waiting_restart.notice.as_ref();
@@ -112,7 +145,8 @@ impl StatusSystemUpdateCheck {
         result: SystemUpdateResult,
         cx: &mut Context<Self>,
     ) {
-        if self.waiting_restart.record_check(result) {
+        // A late result must not bring the button back.
+        if self.checks_system_updates() && self.waiting_restart.record_check(result) {
             cx.notify();
         }
     }

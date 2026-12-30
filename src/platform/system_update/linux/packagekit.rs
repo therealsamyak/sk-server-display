@@ -34,12 +34,13 @@ pub(super) async fn kernel_update_prepared(root: &Path) -> Result<bool> {
         .any(|id| is_kernel_package(split_package_id(id).0)))
 }
 
-/// Installs the prepared update during the next restart.
-pub(super) async fn trigger_prepared_update(bus: &Connection) -> zbus::Result<()> {
-    offline_updates(bus)
-        .await?
-        .call("Trigger", &("reboot",))
-        .await
+/// Installs the prepared update during the next restart. Returns whether
+/// another app had already asked for that.
+pub(super) async fn trigger_prepared_update(bus: &Connection) -> zbus::Result<bool> {
+    let offline = offline_updates(bus).await?;
+    let triggered = offline.get_property("UpdateTriggered").await?;
+    offline.call::<_, _, ()>("Trigger", &("reboot",)).await?;
+    Ok(triggered)
 }
 
 /// Takes back [`trigger_prepared_update`].

@@ -11,7 +11,7 @@ The dashboard does not download or install updates, and it does not ask for a pa
 - **Restart:** if an update waits for a restart, select **System update**, and then **Update and restart** or **Restart**. The dashboard first checks again that the restart is still needed.
 - **Open system updates:** if an update is not installed yet, this button opens the update screen of your system.
 
-Save open work before you restart. The dashboard never closes other apps by force, so they can ask about unsaved work, and you can cancel. The dashboard leaves fullscreen, so that you can see these questions. Press **F11** to go back.
+Save open work before you restart. The dashboard never closes other apps by force, so they can ask about unsaved work, and you can cancel. An update that installs during a restart then installs at the next one. The dashboard leaves fullscreen, so that you can see these questions. Press **F11** to go back.
 
 ## Start the dashboard after a restart
 

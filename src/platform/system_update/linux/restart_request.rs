@@ -54,7 +54,8 @@ pub(in super::super) async fn request_system_restart(
 }
 
 /// Tells PackageKit to install its prepared kernel during the next restart.
-/// Returns `None` if the update comes from another tool, such as ostree.
+/// Returns the bus to take that back. `None` if the update comes from another
+/// tool, such as ostree, or if another app had already asked for the install.
 async fn trigger_kernel_update() -> Result<Option<Connection>, SystemRestartError> {
     let failed = |error: anyhow::Error| SystemRestartError::Other(format!("{error:#}"));
     if !kernel_update_prepared(Path::new(ROOT))
@@ -66,10 +67,10 @@ async fn trigger_kernel_update() -> Result<Option<Connection>, SystemRestartErro
     let Some(system) = open_packagekit().await.map_err(failed)? else {
         return Ok(None);
     };
-    trigger_prepared_update(&system)
+    let already_triggered = trigger_prepared_update(&system)
         .await
         .map_err(restart_error)?;
-    Ok(Some(system))
+    Ok((!already_triggered).then_some(system))
 }
 
 async fn restart_desktop_or_computer() -> Result<(), SystemRestartError> {

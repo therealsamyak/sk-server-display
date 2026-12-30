@@ -179,7 +179,10 @@ impl StatusView {
             cx.observe(&settings.power, |_, _, cx| cx.notify()),
             cx.observe(&settings.release_check, Self::release_check_finished),
             cx.subscribe(&board, Self::usage_feed_updated),
-            cx.observe(&settings.system_update_check, |_, _, cx| cx.notify()),
+            cx.observe(
+                &settings.system_update_check,
+                Self::system_update_check_changed,
+            ),
         ];
         let mut view = Self {
             board,

@@ -1,12 +1,15 @@
 //! Dialog for a waiting system update, and its restart.
 
-use gpui::{AppContext as _, Context, Window};
+use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::{StatusUpdateDialog, UpdateDialogText};
 use crate::{
-    dashboard::view::{StatusView, ToggleFullscreen},
+    dashboard::{
+        system_update_check::{StatusSystemUpdateCheck, check_restart_in_background},
+        view::{StatusView, ToggleFullscreen},
+    },
     platform::{
-        SystemRestartError, SystemUpdateNotice, check_waiting_restart, open_system_update_screen,
+        SystemRestartError, SystemUpdateNotice, open_system_update_screen,
         restart_for_system_update,
     },
 };
@@ -70,12 +73,24 @@ fn restart_result_dialog(
     restart: Option<Result<(), SystemRestartError>>,
 ) -> StatusUpdateDialog {
     let (title, detail) = match (restart, state) {
-        (Some(Ok(())), _) => (
-            "Restart requested",
-            "Other apps can ask about unsaved work first. If you cancel the restart, the \
-             dashboard stays open. Press F11 for fullscreen."
-                .into(),
-        ),
+        (Some(Ok(())), state) => {
+            let installs = matches!(
+                state,
+                Ok(Some(SystemUpdateNotice::RestartWaiting { installs: true }))
+            );
+            let later = if installs {
+                " and the update installs at the next restart"
+            } else {
+                ""
+            };
+            (
+                "Restart requested",
+                format!(
+                    "Other apps can ask about unsaved work first. If you cancel the restart, the \
+                     dashboard stays open{later}. Press F11 for fullscreen."
+                ),
+            )
+        }
         (Some(Err(error)), _) => (RESTART_FAILED_TITLE, error.restart_error_text()),
         (None, Ok(Some(notice))) => return StatusUpdateDialog::SystemUpdate(notice.clone()),
         (None, Ok(None)) => (
@@ -100,6 +115,22 @@ impl StatusView {
             self.show_release_result = false;
             cx.notify();
         }
+    }
+
+    /// Closes the dialog for a waiting update if the user turned the checks off.
+    pub(in super::super) fn system_update_check_changed(
+        &mut self,
+        check: Entity<StatusSystemUpdateCheck>,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.update_dialog,
+            Some(StatusUpdateDialog::SystemUpdate(_))
+        ) && !check.read(cx).checks_system_updates()
+        {
+            self.close_update_dialog(cx);
+        }
+        cx.notify();
     }
 
     /// Shows the update screen of the system.
@@ -133,19 +164,16 @@ impl StatusView {
         // The next dialog can have other buttons. Do not start on its action.
         self.update_focus.dialog.focus(window, cx);
         cx.notify();
-        let restart = cx.background_spawn(async move {
-            let state = check_waiting_restart().await;
+        cx.spawn_in(window, async move |view, cx| {
+            let state = check_restart_in_background(cx).await;
             let confirmed = SystemUpdateNotice::RestartWaiting { installs };
             let restart = match &state {
                 Ok(Some(notice)) if *notice == confirmed => {
-                    Some(restart_for_system_update(installs).await)
+                    let restart = restart_for_system_update(installs);
+                    Some(cx.background_spawn(restart).await)
                 }
                 _ => None,
             };
-            (state, restart)
-        });
-        cx.spawn_in(window, async move |view, cx| {
-            let (state, restart) = restart.await;
             if let Some(Err(error)) = &restart {
                 log::warn!("could not restart for a system update: {error:?}");
             }
@@ -211,7 +239,11 @@ mod tests {
             _ => panic!("expected a result without an action"),
         };
         let ready = || Ok(Some(SystemUpdateNotice::RestartWaiting { installs: true }));
-        assert_eq!(notice(ready(), Some(Ok(()))).0, "Restart requested");
+        let (title, detail) = notice(ready(), Some(Ok(())));
+        assert_eq!(title, "Restart requested");
+        assert!(detail.contains("installs at the next restart"));
+        let installed = Ok(Some(SystemUpdateNotice::RestartWaiting { installs: false }));
+        assert!(!notice(installed, Some(Ok(()))).1.contains("installs"));
         let (title, detail) = notice(ready(), Some(Err(SystemRestartError::OtherUserSignedIn)));
         assert_eq!(title, RESTART_FAILED_TITLE);
         assert!(detail.contains("Another user"));
