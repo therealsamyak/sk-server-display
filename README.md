@@ -1,3 +1,5 @@
+[![Latest Release Deployment](https://github.com/therealsamyak/sk-server-display/actions/workflows/release.yml/badge.svg)](https://github.com/therealsamyak/sk-server-display/actions/workflows/release.yml)
+
 # Server Status Display
 
 Turn a spare screen into a dashboard for your clock, computers, services, disks and AI usage.
