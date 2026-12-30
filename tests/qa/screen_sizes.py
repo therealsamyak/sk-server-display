@@ -27,7 +27,7 @@ SCREENS = (
     "3440x1440@1",
     "1080x1920@1",
 )
-TOOLBAR_BUTTONS = 5
+TOOLBAR_BUTTONS = 4
 # Smallest comfortable touch target, in logical pixels. Borders can lose a pixel each to rounding.
 TOUCH_HEIGHT = 44
 
@@ -109,7 +109,16 @@ def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, screen
                 str(round((start + end) / 2 / density)), str(round((top + bottom) / 2 / density)),
             )
             time.sleep(1.5)
-            read_qa_frame(session, frames / f"{screen}-settings.png")
+            words = read_qa_frame(
+                session, frames / f"{screen}-settings.png", (0, 0, shot_width, round(130 * density)),
+            )
+            tab = next((word for word in words if word["text"].strip("|") == "Advanced"), None)
+            if tab is None:
+                raise DashboardCheckFailed(f"No Advanced tab at {screen}: {[word['text'] for word in words]}")
+            center = [int(tab[edge]) + int(tab[size]) / 2 for edge, size in (("left", "width"), ("top", "height"))]
+            send_qa_input(helper, session, "click", *(str(round(at / density)) for at in center))
+            time.sleep(1)
+            read_qa_frame(session, frames / f"{screen}-advanced.png")
             return f"button {widths[0] / density:.0f}x{(bottom - top) / density:.0f}, gap {gaps[0] / density:.0f}"
         finally:
             stop_process(running)

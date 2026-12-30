@@ -9,6 +9,7 @@ mod edit;
 mod file;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::{num::NonZeroU32, path::PathBuf};
 
@@ -26,7 +27,8 @@ pub(crate) use check::{
     check_image_name, is_reserved_image_id, metrics_url, slideshow_name_problem,
 };
 pub(crate) use edit::status_config_text;
-pub(crate) use file::{StatusConfigFile, default_status_config_path};
+pub(crate) use file::{ConfigNotice, StatusConfigFile, default_status_config_path};
+pub(crate) use watch::{ConfigStep, ConfigWatch, FileFacts};
 
 /// Shortest allowed time with no person, so one missed frame cannot sleep the display.
 pub(crate) const MIN_ABSENCE_TIMEOUT_SECONDS: u32 = 10;

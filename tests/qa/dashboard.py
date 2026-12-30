@@ -33,7 +33,8 @@ from driver import (
 
 WIDTH = 1920
 HEIGHT = 1080
-RELOAD_ERROR = "could not reload configuration"
+MISTAKE = "mistake in the configuration file"
+MISSING = "the configuration file is missing"
 
 
 def write_qa_profile(config: Path, name: str) -> None:
@@ -54,22 +55,22 @@ def check_profile_refresh(
         config.write_text('[ai_usage.proxy]\nurl = "invalid"\n', encoding="utf-8")
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
-            session, frames / "invalid-proxy.png", "configured display", RELOAD_ERROR,
+            session, frames / "invalid-proxy.png", "configured display", MISTAKE,
         )
         write_qa_profile(config, "Configured display")
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
-            session, frames / "valid-again.png", "configured display", absent=RELOAD_ERROR,
+            session, frames / "valid-again.png", "configured display", absent=MISTAKE,
         )
         config.unlink()
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
-            session, frames / "missing-config.png", "configured display", RELOAD_ERROR,
+            session, frames / "missing-config.png", "configured display", MISSING,
         )
         write_qa_profile(config, "Updated display")
         send_qa_input(helper, session, "type", "r")
         wait_for_qa_frame(
-            session, frames / "recovered-config.png", "updated display", absent=RELOAD_ERROR,
+            session, frames / "recovered-config.png", "updated display", absent=MISSING,
         )
     finally:
         stop_process(running)
@@ -88,7 +89,7 @@ def check_controls_with_expanded_card(
         card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
         send_qa_input(helper, session, "move", str(WIDTH - 1), "0")
         wait_for_qa_frame(
-            session, frames / "card-expanded-controls.png", "stay awake", "refresh", "quit",
+            session, frames / "card-expanded-controls.png", "stay awake", "quit",
             absent="usage", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         click_qa_word(helper, session, card, "btop")
@@ -98,15 +99,15 @@ def check_controls_with_expanded_card(
 
 
 def toolbar_label_centers(words: list[dict[str, str]], stay_awake: str) -> list[int]:
-    """Centers of Stay awake, Refresh, Quit and Settings. All buttons have the same
-    width, so the centers are one step apart, with the version before Quit."""
+    """Centers of Stay awake, Quit and Settings. All buttons have the same width,
+    so the centers are one step apart, with the version before Quit."""
     by_text = {"".join(filter(str.isalpha, word["text"].lower())): word for word in words}
     centers = []
-    for label in (stay_awake, "refresh", "quit", "settings"):
+    for label in (stay_awake, "quit", "settings"):
         first, last = by_text[label.split()[0]], by_text[label.split()[-1]]
         centers.append((int(first["left"]) + int(last["left"]) + int(last["width"])) // 2)
-    awake, refresh, quit_button, settings = centers
-    steps = (refresh - awake, (quit_button - refresh) // 2, settings - quit_button)
+    awake, quit_button, settings = centers
+    steps = ((quit_button - awake) // 2, settings - quit_button)
     if max(steps) - min(steps) > 5:
         raise DashboardCheckFailed(f"The toolbar buttons are not evenly spaced: {steps}")
     return centers
@@ -124,7 +125,7 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-        toolbar_labels = ("display", "stay awake", "refresh", "quit", "settings")
+        toolbar_labels = ("display", "stay awake", "quit", "settings")
         words = wait_for_qa_frame(
             session, frames / "idle-control.png", *toolbar_labels,
             region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
@@ -135,7 +136,7 @@ def check_unavailable_idle_inhibition(
             raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
         click_qa_word(helper, session, words, "stay")
         failed = wait_for_qa_frame(
-            session, frames / "idle-request-failed.png", "retry awake", "refresh", "quit", "settings",
+            session, frames / "idle-request-failed.png", "retry awake", "quit", "settings",
             absent="allow sleep", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         before = toolbar_label_centers(words, "stay awake")
@@ -273,7 +274,7 @@ def open_advanced_tab(
         )
         # Linux cannot hide its taskbar entry, so the page offers no switch for it.
         text = " ".join(word["text"].lower() for word in words)
-        if "dock" in text or "taskbar" in text:
+        if "app icon" in text or "taskbar" in text:
             raise DashboardCheckFailed("The Advanced page offers to hide the app icon on Linux")
     except BaseException:
         stop_process(running)
@@ -383,15 +384,15 @@ def check_release_candidate_updates(
             wait_for_qa_frame(session, frames / "updates-restart.png", "updated display")
             send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
             words = wait_for_qa_frame(
-                session, frames / "updates-toolbar.png", "refresh", "quit",
+                session, frames / "updates-toolbar.png", "stay awake", "quit",
                 region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
             )
-            # Text recognition misses the colored version button between Refresh and Quit.
-            refresh, quit_button = (
-                next(word for word in words if text in word["text"].lower()) for text in ("refresh", "quit")
+            # Text recognition misses the colored version button between Stay awake and Quit.
+            awake, quit_button = (
+                next(word for word in words if text in word["text"].lower()) for text in ("awake", "quit")
             )
-            version = (int(refresh["left"]) + int(refresh["width"]) + int(quit_button["left"])) // 2
-            send_qa_input(helper, session, "click", str(version), refresh["top"])
+            version = (int(awake["left"]) + int(awake["width"]) + int(quit_button["left"])) // 2
+            send_qa_input(helper, session, "click", str(version), awake["top"])
             wait_for_qa_frame(session, frames / "updates-offer.png", "99.0.0-rc1")
             if set(requests) != {"/releases?per_page=20"}:
                 raise DashboardCheckFailed(f"The app did not restore the choice: {requests}")

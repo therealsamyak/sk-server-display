@@ -1,13 +1,18 @@
 //! Loads `config.toml`, and saves changes from the app into its newest version.
 
 use std::{
+    fmt,
     io::{self, Write as _},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context as _, bail, ensure};
 
-use super::{StatusConfig, check::parse_status_config, edit::edit_status_config};
+use super::{
+    StatusConfig,
+    check::{ConfigProblem, parse_status_config},
+    edit::edit_status_config,
+};
 
 /// How often a save starts again after another program changed the file.
 const SAVE_ATTEMPTS: usize = 5;
@@ -122,15 +127,10 @@ impl StatusConfigFile {
         }
     }
 
-    /// Each line of the error has the file, line, column, key and problem.
     fn parse(&self, text: &str) -> anyhow::Result<StatusConfig> {
         parse_status_config(text).map_err(|problems| {
-            let path = self.path.as_deref().unwrap_or(Path::new("config.toml"));
-            let lines: Vec<_> = problems
-                .iter()
-                .map(|problem| format!("{}:{problem}", path.display()))
-                .collect();
-            anyhow::anyhow!("{}", lines.join("\n"))
+            let path = self.path.clone().unwrap_or("config.toml".into());
+            ConfigMistakes { path, problems }.into()
         })
     }
 
@@ -164,6 +164,64 @@ impl StatusConfigFile {
             }
         }
         Ok(())
+    }
+}
+
+/// All problems of one file, from top to bottom.
+#[derive(Debug)]
+struct ConfigMistakes {
+    path: PathBuf,
+    problems: Vec<ConfigProblem>,
+}
+
+impl fmt::Display for ConfigMistakes {
+    /// Each line has the file, line, column, key and problem.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, problem) in self.problems.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "\n" };
+            write!(f, "{separator}{}:{problem}", self.path.display())?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConfigMistakes {}
+
+/// Short text on the dashboard while the app cannot use the file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConfigNotice {
+    pub(crate) title: String,
+    pub(crate) detail: String,
+}
+
+impl ConfigNotice {
+    pub(crate) fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(mistakes) = error.downcast_ref::<ConfigMistakes>()
+            && let Some(first) = mistakes.problems.first()
+        {
+            return Self {
+                title: match mistakes.problems.len() {
+                    1 => "Mistake in the configuration file".into(),
+                    count => format!("{count} mistakes in the configuration file"),
+                },
+                detail: first.short_text(),
+            };
+        }
+        let file_error = error.chain().find_map(|cause| cause.downcast_ref());
+        match file_error.map(|error: &io::Error| (error.kind(), error)) {
+            Some((io::ErrorKind::NotFound, _)) => Self {
+                title: "The configuration file is missing".into(),
+                detail: "The dashboard keeps the last settings.".into(),
+            },
+            Some((_, error)) => Self {
+                title: "Cannot read the configuration file".into(),
+                detail: error.to_string(),
+            },
+            None => Self {
+                title: "Cannot use the configuration file".into(),
+                detail: "The log has the reason.".into(),
+            },
+        }
     }
 }
 

@@ -187,7 +187,6 @@ impl StatusView {
             || self.btop.is_some()
             || self.t3_code.as_ref().is_some_and(|t3_code| t3_code.open)
             || self.update_dialog.is_some()
-            || self.refresh_controls_hovered
     }
 
     /// Advance after the slide interval once the next wallpaper is ready.

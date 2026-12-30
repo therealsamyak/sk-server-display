@@ -101,6 +101,24 @@ impl StatusPicker {
             .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
     }
 
+    /// Shows a sleep time or active hours that changed in the file.
+    pub(super) fn show_changed_camera_sleep(
+        &mut self,
+        old: &CameraSleepConfig,
+        new: &CameraSleepConfig,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new.absence_timeout_seconds != old.absence_timeout_seconds {
+            self.presence_validation = None;
+            self.reset_presence_timeout(window, cx);
+        }
+        if new.active_hours != old.active_hours {
+            self.active_hours_validation = None;
+            self.reset_active_hours(window, cx);
+        }
+    }
+
     fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
         let seconds = self
             .presence

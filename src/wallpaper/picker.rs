@@ -17,7 +17,7 @@ use std::{
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, RenderImage, ScrollHandle,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
 
 use crate::{
@@ -78,6 +78,10 @@ pub enum StatusPickerEvent {
     SaveReleaseCandidates { enabled: bool },
     /// Switch between fullscreen and a normal window.
     ToggleFullscreen,
+    /// Read the configuration file again and poll all cards.
+    Refresh,
+    /// Start the dashboard again.
+    Reload,
     /// Close the picker.
     Cancel,
 }
@@ -102,6 +106,7 @@ pub struct StatusPicker {
     active: WallpaperId,
     presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
     thumbnails: HashMap<WallpaperId, WallpaperThumbnail>,
+    thumbnail_loader: Task<()>,
     import: Option<import::WallpaperImportForm>,
     wallpapers: WallpapersConfig,
     page: PickerPage,
@@ -170,6 +175,7 @@ impl StatusPicker {
             presets,
             import: None,
             thumbnails: HashMap::new(),
+            thumbnail_loader: Task::ready(()),
             wallpapers: config.wallpapers.clone(),
             page,
             playlist: PlaylistChoice::Favorites,
@@ -231,6 +237,55 @@ impl StatusPicker {
                 });
         }
         cx.notify();
+    }
+
+    /// Shows settings that changed in the file. Text that the user types in
+    /// another field stays.
+    pub(crate) fn show_changed_settings(
+        &mut self,
+        old: &StatusConfig,
+        new: &StatusConfig,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_icon_hidden = new.window.hide_app_icon;
+        self.updates = new.updates.clone();
+        self.show_changed_camera_sleep(&old.camera_sleep, &new.camera_sleep, window, cx);
+        cx.notify();
+    }
+
+    /// Shows wallpapers and slideshows that changed in the file.
+    pub(crate) fn show_changed_wallpapers(
+        &mut self,
+        active: WallpaperId,
+        presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
+        wallpapers: WallpapersConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.thumbnails.keys().map(|&id| {
+            let path = self.wallpaper_path(id).map(Path::to_owned);
+            (id, path)
+        });
+        let old_paths: Vec<_> = shown.collect();
+        let interval = self.wallpapers.slideshow_interval(&self.playlist);
+        self.active = active;
+        self.presets = presets;
+        self.show_saved_wallpapers(wallpapers, cx);
+        if self.wallpapers.slideshow_interval(&self.playlist) != interval {
+            self.reset_interval(window, cx);
+        }
+        for (id, path) in old_paths {
+            if self.wallpaper_path(id) != path.as_deref()
+                && let Some(WallpaperThumbnail::Ready(image)) = self.thumbnails.remove(&id)
+            {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        self.load_thumbnails(cx);
+        if self.page == PickerPage::Presets && self.presets.is_none() {
+            self.set_page(PickerPage::Styles, window, cx);
+        }
     }
 
     /// Shows a slideshow persistence error above the current picker page.

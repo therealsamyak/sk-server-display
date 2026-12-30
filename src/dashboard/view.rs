@@ -136,10 +136,8 @@ pub struct StatusView {
     front_task: Option<Task<()>>,
     toolbar_hovered: bool,
     toolbar_bounds: Option<Bounds<Pixels>>,
-    refresh_controls_hovered: bool,
     battery: Entity<LocalBatteryStatus>,
     first_frame_requested: bool,
-    refresh_failed: bool,
     show_release_result: bool,
     update_dialog: Option<StatusUpdateDialog>,
     update_focus: UpdateDialogFocus,
@@ -206,10 +204,8 @@ impl StatusView {
             front_task: None,
             toolbar_hovered: false,
             toolbar_bounds: None,
-            refresh_controls_hovered: false,
             battery,
             first_frame_requested: false,
-            refresh_failed: false,
             show_release_result: false,
             update_dialog: StatusUpdateDialog::relaunch_progress(cx),
             update_focus: UpdateDialogFocus::new(cx),
@@ -240,7 +236,6 @@ impl StatusView {
                 if !window.is_window_active() {
                     view.pointer_pressed = false;
                     view.swipe = None;
-                    view.refresh_controls_hovered = false;
                 }
                 cx.notify();
             }),
@@ -278,7 +273,6 @@ impl StatusView {
         self.swipe_consumed = false;
         self.toolbar_hovered = false;
         self.toolbar_bounds = None;
-        self.refresh_controls_hovered = false;
         for (feed, details) in self.details.feed_sessions_mut() {
             details._btop = Self::subscribe_status_btop(feed, &details.panel, window, cx);
         }
@@ -341,6 +335,7 @@ impl StatusView {
     /// Apply a validated profile after the board took its feeds.
     pub fn apply_status_profile(
         &mut self,
+        old: &StatusConfig,
         wallpapers_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -351,14 +346,21 @@ impl StatusView {
             self.incoming_panels = None;
             self.reload_wallpapers(window, cx);
         }
+        self.show_config_in_picker(old, wallpapers_changed, window, cx);
         self.update_t3_code_button(cx);
-        self.refresh_failed = false;
         cx.notify();
     }
 
-    /// Indicate that refreshing the configuration failed.
-    pub fn show_refresh_error(&mut self, cx: &mut Context<Self>) {
-        self.refresh_failed = true;
+    /// Draw the notice about the configuration file again. An open picker
+    /// covers the dashboard, so it shows the notice too.
+    pub fn config_notice_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.picker {
+            let notice = self.carousel.read(cx).config_notice.clone();
+            let error = notice.map(|notice| format!("{}. {}", notice.title, notice.detail));
+            picker
+                .view
+                .update(cx, |picker, cx| picker.set_save_error(error, cx));
+        }
         cx.notify();
     }
 
@@ -434,9 +436,6 @@ impl Render for StatusView {
         }
         let show_window_controls =
             self.preview.is_some() || !modal && !self.automatic_slide_in_motion();
-        if !show_window_controls {
-            self.refresh_controls_hovered = false;
-        }
         let root = div()
             .id("status-root")
             .when(self.picker.is_none() || self.preview.is_some(), |root| {

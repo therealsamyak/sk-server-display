@@ -11,7 +11,8 @@ use rand::{Rng, seq::SliceRandom as _};
 
 use crate::{
     config::{
-        CameraSleepConfig, ImportedWallpaper, StatusConfig, StatusConfigFile, WallpapersConfig,
+        CameraSleepConfig, ConfigNotice, ImportedWallpaper, StatusConfig, StatusConfigFile,
+        WallpapersConfig,
     },
     wallpaper::style::StatusStyle,
 };
@@ -29,6 +30,8 @@ pub struct StatusCarousel {
     /// The settings that the app applied. The file can have newer ones.
     pub config: StatusConfig,
     pub config_file: StatusConfigFile,
+    /// Why the app cannot use the file as it is now.
+    pub config_notice: Option<ConfigNotice>,
     pub presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
     pub current: WallpaperId,
     pub last_switch: Instant,
@@ -50,6 +53,7 @@ impl StatusCarousel {
         let mut carousel = Self {
             config,
             config_file,
+            config_notice: None,
             presets: presets.map(Arc::new),
             current: WallpaperId::PLAIN,
             last_switch: Instant::now(),

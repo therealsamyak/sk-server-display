@@ -28,6 +28,7 @@ def start_app(
     *,
     env_overrides: dict[str, str] | None = None,
     arguments: tuple[str, ...] = (),
+    log: Path | None = None,
 ) -> subprocess.Popen:
     env = session.session_env()
     env["RUST_LOG"] = "info"
@@ -38,13 +39,10 @@ def start_app(
     command = [str(binary), *arguments]
     if config is not None:
         command.extend(("--config", str(config)))
-    return subprocess.Popen(
-        command,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    with open(log or os.devnull, "wb") as output:
+        return subprocess.Popen(
+            command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=output,
+        )
 
 
 @dataclass

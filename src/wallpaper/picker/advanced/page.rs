@@ -16,16 +16,14 @@ use super::{
     presence_camera_labels, presence_camera_selected,
 };
 use crate::config::{ActiveHours, CameraSleepConfig};
-use crate::platform::{
-    AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported,
-};
+use crate::platform::{AppIconText, HIDE_APP_ICON_TEXT, PresenceCameraChoice, stay_signed_in_supported};
 
 /// Fits both timeout inputs and Save side by side before the columns stack.
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
 
 impl StatusPicker {
-    /// Advanced page: Sleep, Updates, and the app icon switch where the platform
-    /// supports it.
+    /// Advanced page: Sleep, Updates, the app icon switch where the platform
+    /// supports it, and Refresh and Reload.
     pub(in super::super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
         let content = div()
             .id("advanced-page")
@@ -44,7 +42,8 @@ impl StatusPicker {
                     .when(self.updates.check, |page| {
                         page.child(self.updates_section(cx))
                     })
-                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx))),
+                    .children(HIDE_APP_ICON_TEXT.map(|text| self.app_icon_section(text, cx)))
+                    .child(Self::refresh_section(cx)),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
     }
@@ -194,6 +193,36 @@ impl StatusPicker {
             ))
             .child(settings_help(
                 "Offers new versions early, before their final release. They can have more problems.",
+            ))
+    }
+
+    /// Refresh and Reload, in case the dashboard misses a change.
+    fn refresh_section(cx: &mut Context<Self>) -> Div {
+        let row = |id, label, help, event: fn() -> StatusPickerEvent| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(settings_help(help).min_w_0())
+                .child(
+                    button(id, label, ButtonTone::Normal)
+                        .min_w(px(84.))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event()))),
+                )
+        };
+        settings_card("Refresh and reload")
+            .child(row(
+                "refresh-dashboard",
+                "Refresh",
+                "Reads the configuration file and all cards again.",
+                || StatusPickerEvent::Refresh,
+            ))
+            .child(row(
+                "reload-app",
+                "Reload",
+                "Starts the dashboard again.",
+                || StatusPickerEvent::Reload,
             ))
     }
 

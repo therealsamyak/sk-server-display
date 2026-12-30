@@ -13,6 +13,7 @@ use crate::config::StatusConfigFile;
 #[cfg(target_os = "linux")]
 use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
+    config::ConfigWatch,
     dashboard::{format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusView},
     metrics::StatusBoard,
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
@@ -49,6 +50,8 @@ pub struct StatusDisplayApp {
     reconcile_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     refresh_queued: bool,
+    config_watch: ConfigWatch,
+    _config_watch_task: Task<()>,
     wallpaper_browse_task: Option<Task<()>>,
     _display_subscription: Subscription,
     #[cfg(target_os = "linux")]
@@ -162,6 +165,8 @@ impl StatusDisplayApp {
                 reconcile_task: None,
                 refresh_task: None,
                 refresh_queued: false,
+                config_watch: ConfigWatch::default(),
+                _config_watch_task: Self::watch_config_file(cx),
                 wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
                 #[cfg(target_os = "linux")]

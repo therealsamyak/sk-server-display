@@ -3,12 +3,12 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, deferred, div,
-    font, point, prelude::*, px, relative,
+    Bounds, Context, Div, HoverListenerMode, Pixels, Stateful, TextRun, Window, div, font, point,
+    prelude::*, px, relative,
 };
 
 use super::{
-    IdlePowerState, NextStatusDisplay, QuitStatusDisplay, RefreshStatus, StatusView,
+    IdlePowerState, NextStatusDisplay, QuitStatusDisplay, StatusView,
     layout::{
         CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, SCREEN_PADDING, StatusControls,
         TOOLBAR_CONTROL_GAP, control_button_height,
@@ -25,8 +25,6 @@ use crate::{
 
 const TOOLBAR_HOVER_MARGIN: f32 = 12.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
-const REFRESH_LABEL: &str = "Refresh";
-const RELOAD_LABEL: &str = "Reload";
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
 const QUIT_LABEL: &str = "Quit";
@@ -41,16 +39,14 @@ const BUTTON_LABELS: &[&str] = &[
     keep_awake_label(IdlePowerState::Pending).0,
     keep_awake_label(IdlePowerState::Active).0,
     keep_awake_label(IdlePowerState::Failed).0,
-    REFRESH_LABEL,
-    RELOAD_LABEL,
     VERSION_LABEL,
     UPDATE_LABEL,
     QUIT_LABEL,
     SETTINGS_LABEL,
     T3_CODE_LABEL,
 ];
-/// Buttons in the row: Stay awake, Refresh, the version, Quit and Settings.
-const BUTTON_COUNT: usize = 5;
+/// Buttons in the row: Stay awake, the version, Quit and Settings.
+const BUTTON_COUNT: usize = 4;
 
 /// Short button label, and its description for screen readers.
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
@@ -133,7 +129,7 @@ impl StatusView {
         let margin = s(TOOLBAR_HOVER_MARGIN);
         let old_bounds = self.toolbar_bounds;
         let view = cx.weak_entity();
-        let visible = self.toolbar_hovered || self.refresh_controls_hovered;
+        let visible = self.toolbar_hovered;
         let ToolbarFit {
             scale,
             button_width,
@@ -204,9 +200,8 @@ impl StatusView {
                             cx.notify();
                         }
                     }))
-                    // The redraw also updates the hover state of the Refresh controls.
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        if this.toolbar_hovered || this.refresh_controls_hovered {
+                        if this.toolbar_hovered {
                             this.toolbar_hovered = false;
                             cx.notify();
                         }
@@ -316,7 +311,6 @@ impl StatusView {
                     )
                     .aria_label(awake_description),
             )
-            .child(self.refresh_controls(controls, cx))
             .when(
                 self.settings.release_check.read(cx).checks_for_updates(),
                 |row| row.child(self.version_control(controls, cx)),
@@ -437,59 +431,6 @@ impl StatusView {
                 button
                     .border_color(controls.theme.info().opacity(0.65))
                     .text_color(controls.theme.info())
-            })
-    }
-
-    /// Show a matching button below Refresh and keep it visible across the gap.
-    fn refresh_controls(&self, buttons: StatusControls, cx: &Context<Self>) -> Div {
-        let gap = (buttons.s)(TOOLBAR_CONTROL_GAP);
-        div()
-            .relative()
-            .flex_none()
-            .child(buttons.control_button(
-                "control-refresh",
-                REFRESH_LABEL,
-                cx.listener(|view, _, window, cx| view.refresh(&RefreshStatus, window, cx)),
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(relative(if self.refresh_controls_hovered {
-                        2.
-                    } else {
-                        1.
-                    }))
-                    .child(
-                        div()
-                            .id("refresh-controls-hover")
-                            .absolute()
-                            .inset_0()
-                            .when(self.refresh_controls_hovered, |area| area.bottom(-gap))
-                            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-                            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                                if view.refresh_controls_hovered != *hovered {
-                                    view.refresh_controls_hovered = *hovered;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .when(self.refresh_controls_hovered, |controls| {
-                controls.child(deferred(
-                    buttons
-                        .control_button(
-                            "reload-app",
-                            RELOAD_LABEL,
-                            cx.listener(|view, _, _, cx| view.reload_app(cx)),
-                        )
-                        .absolute()
-                        .top(relative(1.))
-                        .mt(gap)
-                        .left_0(),
-                ))
             })
     }
 }

@@ -53,10 +53,10 @@ impl StatusPicker {
             })
     }
 
-    pub(super) fn load_thumbnails(&self, cx: &mut Context<Self>) {
+    pub(super) fn load_thumbnails(&mut self, cx: &mut Context<Self>) {
         // Re-evaluate after each decode so a new search or playlist takes priority
         // without keeping several full-size source images in memory.
-        cx.spawn(async move |picker, cx| {
+        self.thumbnail_loader = cx.spawn(async move |picker, cx| {
             while let Ok(Some((style, path))) =
                 picker.read_with(cx, |picker, _| picker.next_thumbnail())
             {
@@ -83,8 +83,7 @@ impl StatusPicker {
                     return;
                 }
             }
-        })
-        .detach();
+        });
     }
 
     fn scroll_gallery(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {

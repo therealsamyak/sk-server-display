@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +34,7 @@ class KumaFixture:
     def __init__(self) -> None:
         self.services: dict[str, list[dict[str, object]]] = {}
         self.fails = False
+        self.requests: Counter[str] = Counter()
 
     def set_outages(self, outages: dict[str, float | None]) -> None:
         self.services = {name: self.checks(outage) for name, outage in outages.items()}
@@ -57,6 +59,7 @@ class KumaFixture:
         return beats
 
     def response(self, path: str) -> dict[str, object] | None:
+        self.requests[path] += 1
         if self.fails and path.startswith("/api/status-page"):
             return None
         if path == "/api/status-page/fixture":
@@ -244,7 +247,8 @@ def wait_for_timer(session: NestedSession, frame: Path, name: str, *digits: str)
 def row_frames(session: NestedSession, frame: Path, name: tuple[int, int], count: int) -> set[bytes]:
     """Different looks of a row in `count` screenshots."""
     looks = set()
-    for _ in range(count):
+    for index in range(count):
+        time.sleep(index % 3 * 0.2)  # Else each screenshot can hit the same half of a second.
         read_qa_frame(session, frame)
         looks.add(row_crop(frame, name, "-colorspace", "Gray", "-depth", "8", "gray:-"))
     return looks

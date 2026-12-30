@@ -1,0 +1,278 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use super::*;
+use crate::{
+    config::{ConfigNotice, StatusConfig, StatusConfigFile},
+    wallpaper::StatusCarousel,
+};
+
+const HOST: &str = "[[host]]\nname = 'Office'\nsource = 'local'\n";
+
+/// A dashboard without a window: the settings in use, and what it did.
+struct Dashboard {
+    _folder: tempfile::TempDir,
+    path: PathBuf,
+    carousel: StatusCarousel,
+    watch: ConfigWatch,
+    reads: usize,
+    applied: usize,
+    notices: Vec<ConfigNotice>,
+}
+
+impl Dashboard {
+    fn start(text: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        let mut file = StatusConfigFile::at_default_path(path.clone());
+        let config = file.load_status_config().unwrap();
+        let mut dashboard = Self {
+            _folder: folder,
+            path,
+            carousel: StatusCarousel::new(config, file, None),
+            watch: ConfigWatch::default(),
+            reads: 0,
+            applied: 0,
+            notices: Vec::new(),
+        };
+        dashboard.look_for(4);
+        assert_eq!((dashboard.reads, dashboard.applied), (1, 0));
+        dashboard.reads = 0;
+        dashboard
+    }
+
+    /// One look, as the app does it.
+    fn look(&mut self) {
+        if self.watch.look_at(FileFacts::of(&self.path)) != ConfigStep::Read {
+            return;
+        }
+        self.reads += 1;
+        let mut file = self.carousel.config_file.clone();
+        let result = file.load_status_config();
+        let mistake = result.as_ref().err().map(|error| format!("{error:#}"));
+        if !self.watch.accepts(mistake.as_deref()) {
+            return;
+        }
+        let notice = match result {
+            Ok(config) => {
+                if config != self.carousel.config {
+                    self.applied += 1;
+                    self.carousel.replace_config(config, file, None);
+                }
+                None
+            }
+            Err(error) => Some(ConfigNotice::from_error(&error)),
+        };
+        if notice != self.carousel.config_notice {
+            self.notices.extend(notice.clone());
+            self.carousel.config_notice = notice;
+        }
+    }
+
+    fn look_for(&mut self, looks: usize) {
+        for _ in 0..looks {
+            self.look();
+        }
+    }
+
+    fn host(&self) -> &str {
+        &self.carousel.config.hosts.as_ref().unwrap()[0].name
+    }
+
+    fn save_keep_awake(&mut self) -> anyhow::Result<()> {
+        self.carousel.change_config(&|config| {
+            config.power.keep_awake = true;
+            Ok(())
+        })
+    }
+}
+
+fn edit(path: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains(old));
+    fs::write(path, text.replace(old, new)).unwrap();
+}
+
+#[test]
+fn a_quiet_file_is_never_read_again() {
+    let mut dashboard = Dashboard::start(HOST);
+    dashboard.look_for(100);
+    assert_eq!(dashboard.reads, 0);
+}
+
+#[test]
+fn an_edit_applies_once_after_it_settled() {
+    let mut dashboard = Dashboard::start(HOST);
+    edit(&dashboard.path, "Office", "Studio");
+    let step = dashboard.watch.look_at(FileFacts::of(&dashboard.path));
+    assert_eq!(step, ConfigStep::LookAgain(SETTLE_TIME));
+    dashboard.look();
+    assert_eq!((dashboard.host(), dashboard.applied), ("Studio", 1));
+    dashboard.look_for(10);
+    assert_eq!((dashboard.reads, dashboard.applied), (1, 1));
+}
+
+#[test]
+fn several_saves_in_a_row_apply_as_one() {
+    let mut dashboard = Dashboard::start(HOST);
+    for name in ["Studio 1", "Studio 22", "Studio 333"] {
+        fs::write(&dashboard.path, HOST.replace("Office", name)).unwrap();
+        dashboard.look();
+    }
+    assert_eq!(dashboard.reads, 0);
+    dashboard.look_for(3);
+    assert_eq!((dashboard.host(), dashboard.applied), ("Studio 333", 1));
+}
+
+#[test]
+fn a_replaced_file_applies_even_with_the_same_time_and_length() {
+    let mut dashboard = Dashboard::start(HOST);
+    let time = fs::metadata(&dashboard.path).unwrap().modified().unwrap();
+    let new = dashboard.path.with_extension("new");
+    fs::write(&new, HOST.replace("Office", "Studio")).unwrap();
+    if cfg!(unix) {
+        let file = fs::File::options().write(true).open(&new).unwrap();
+        file.set_modified(time).unwrap();
+    }
+    fs::rename(&new, &dashboard.path).unwrap();
+    dashboard.look_for(2);
+    assert_eq!((dashboard.host(), dashboard.applied), ("Studio", 1));
+}
+
+#[test]
+fn a_half_written_file_changes_nothing() {
+    let mut dashboard = Dashboard::start(HOST);
+    // The program emptied the file, or wrote only a part of a line.
+    for part in ["", "[[host]]\nname = 'Stu"] {
+        fs::write(&dashboard.path, part).unwrap();
+        dashboard.look_for(2);
+        assert_eq!(dashboard.reads, 1);
+        fs::write(&dashboard.path, HOST.replace("Office", "Studio")).unwrap();
+        dashboard.look_for(5);
+        assert_eq!((dashboard.host(), dashboard.applied), ("Studio", 1));
+        assert!(dashboard.notices.is_empty());
+        dashboard = Dashboard::start(HOST);
+    }
+}
+
+#[test]
+fn a_file_that_stays_empty_means_the_defaults() {
+    let mut dashboard = Dashboard::start(HOST);
+    fs::write(&dashboard.path, "").unwrap();
+    dashboard.look_for(3);
+    assert_eq!(dashboard.carousel.config, StatusConfig::default());
+}
+
+#[test]
+fn a_briefly_missing_file_changes_nothing() {
+    let mut dashboard = Dashboard::start(HOST);
+    let away = dashboard.path.with_extension("away");
+    fs::rename(&dashboard.path, &away).unwrap();
+    dashboard.look_for(2);
+    fs::rename(&away, &dashboard.path).unwrap();
+    dashboard.look_for(5);
+    assert!(dashboard.notices.is_empty());
+    assert_eq!(dashboard.applied, 0);
+}
+
+#[test]
+fn a_deleted_file_keeps_the_settings_until_it_is_back() {
+    let mut dashboard = Dashboard::start(HOST);
+    fs::remove_file(&dashboard.path).unwrap();
+    dashboard.look_for(20);
+    assert_eq!(dashboard.notices.len(), 1);
+    assert_eq!(
+        dashboard.notices[0].title,
+        "The configuration file is missing"
+    );
+    assert_eq!(dashboard.host(), "Office");
+    fs::write(&dashboard.path, HOST.replace("Office", "Studio")).unwrap();
+    dashboard.look_for(2);
+    assert_eq!(dashboard.carousel.config_notice, None);
+    assert_eq!(dashboard.host(), "Studio");
+}
+
+#[test]
+fn the_same_mistake_shows_once_and_goes_away() {
+    let mut dashboard = Dashboard::start(HOST);
+    let wrong = format!("{HOST}[power]\nkeep_awake = 'hunter2'\n");
+    fs::write(&dashboard.path, &wrong).unwrap();
+    dashboard.look_for(20);
+    // Another save with the same mistake.
+    fs::write(&dashboard.path, format!("{wrong}# later\n")).unwrap();
+    dashboard.look_for(20);
+    let [notice] = dashboard.notices.as_slice() else {
+        panic!("{:?}", dashboard.notices);
+    };
+    assert_eq!(notice.title, "Mistake in the configuration file");
+    assert_eq!(
+        notice.detail,
+        "Line 5, power.keep_awake: invalid type: string, expected true or false"
+    );
+    assert_eq!((dashboard.host(), dashboard.applied), ("Office", 0));
+
+    fs::write(&dashboard.path, format!("{wrong}[window]\nscreen = 1\n")).unwrap();
+    dashboard.look_for(5);
+    assert_eq!(
+        dashboard.notices[1].title,
+        "2 mistakes in the configuration file"
+    );
+    fs::write(&dashboard.path, HOST).unwrap();
+    dashboard.look_for(2);
+    assert_eq!(dashboard.carousel.config_notice, None);
+}
+
+#[test]
+fn a_save_by_the_app_applies_nothing_again() {
+    let mut dashboard = Dashboard::start(HOST);
+    dashboard.save_keep_awake().unwrap();
+    dashboard.look_for(20);
+    assert_eq!((dashboard.reads, dashboard.applied), (1, 0));
+    assert!(dashboard.notices.is_empty());
+}
+
+#[test]
+fn an_edit_and_a_choice_in_settings_both_stay() {
+    // The edit comes before the choice, and then after it.
+    for edit_first in [true, false] {
+        let mut dashboard = Dashboard::start(HOST);
+        let path = dashboard.path.clone();
+        if edit_first {
+            edit(&path, "Office", "Studio");
+        }
+        dashboard.save_keep_awake().unwrap();
+        if !edit_first {
+            edit(&path, "Office", "Studio");
+        }
+        assert_eq!(dashboard.host(), "Office");
+        dashboard.look_for(3);
+        assert_eq!(dashboard.host(), "Studio");
+        assert!(dashboard.carousel.config.power.keep_awake);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Studio") && text.contains("keep_awake = true"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_behind_a_link_applies() {
+    let mut dashboard = Dashboard::start(HOST);
+    let target = dashboard.path.with_extension("target");
+    fs::rename(&dashboard.path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &dashboard.path).unwrap();
+    dashboard.look_for(3);
+    assert_eq!(dashboard.applied, 0);
+    edit(&target, "Office", "Studio");
+    dashboard.look_for(2);
+    assert_eq!(dashboard.host(), "Studio");
+    // The link points to another file.
+    let other = dashboard.path.with_extension("other");
+    fs::write(&other, HOST.replace("Office", "Attic")).unwrap();
+    fs::remove_file(&dashboard.path).unwrap();
+    std::os::unix::fs::symlink(&other, &dashboard.path).unwrap();
+    dashboard.look_for(2);
+    assert_eq!(dashboard.host(), "Attic");
+}

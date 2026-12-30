@@ -326,7 +326,7 @@ fn problems_name_the_place_the_key_and_the_allowed_values() {
         ),
         (
             "[power]\nkeep_awake = 'yes'",
-            "2:14: power.keep_awake: invalid type: string, expected a boolean",
+            "2:14: power.keep_awake: invalid type: string, expected true or false",
         ),
         (
             "[ai_usage]\nproxy = 'https://example.com'",
@@ -426,7 +426,7 @@ fn problems_name_the_place_the_key_and_the_allowed_values() {
         ),
         (
             "[[wallpapers.images]]\nid = 1\npath = 'a.jpg'",
-            "2:6: wallpapers.images[0].id: invalid type: integer `1`",
+            "2:6: wallpapers.images[0].id: invalid type: integer, expected",
         ),
     ] {
         let found = problems(text);
@@ -453,11 +453,16 @@ fn problems_do_not_show_a_pasted_secret() {
         "[ai_usage.t3]\ntime_zone = 'UTC'\nservers = ['https://name:hunter2@example.com']",
         "[uptime_kuma]\nurl = 'http://example.com?key=hunter2'\nstatus_page = 'home'",
         "[window]\ndisplay = 'hunter2'",
+        "[power]\nkeep_awake = 90210",
         "host = 'hunter2'",
     ] {
         let found = problems(text);
         assert!(!found.is_empty(), "{text}");
-        assert!(!found.concat().contains("hunter2"), "{text}\n{found:?}");
+        let shown = found.concat();
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("90210"),
+            "{text}\n{found:?}"
+        );
     }
 }
 

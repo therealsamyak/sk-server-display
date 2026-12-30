@@ -372,12 +372,11 @@ impl StatusView {
             alert_row(s, theme, theme.warn(), title.into(), detail.into()).into_any_element()
         };
         let mut alerts: Vec<_> = [
-            self.refresh_failed.then(|| {
-                warn(
-                    "Could not reload configuration",
-                    "Check the configuration file, then select Refresh again.",
-                )
-            }),
+            self.carousel
+                .read(cx)
+                .config_notice
+                .as_ref()
+                .map(|notice| warn(&notice.title, &notice.detail)),
             (self.preview.is_none() && self.carousel.read(cx).playback_art_unavailable()).then(
                 || {
                     warn(

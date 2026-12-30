@@ -8,11 +8,11 @@ use gpui::{
 };
 
 use super::{
-    StatusView, ToggleFullscreen,
+    RefreshStatus, StatusView, ToggleFullscreen,
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
-use crate::config::ImportedWallpaper;
+use crate::config::{ImportedWallpaper, StatusConfig};
 use crate::dashboard::theme::{StatusLayout, StatusTheme};
 use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
@@ -87,13 +87,33 @@ impl StatusWallpaper {
 impl StatusView {
     /// Request fresh wallpaper images after the presets or wallpaper settings change.
     pub(super) fn reload_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_some() {
-            self.close_picker(window, cx);
+        if let Some(picker) = &mut self.picker {
+            picker.original_style = self.carousel.read(cx).current;
         }
         self.wallpaper.requested = None;
         self.wallpaper.ready = None;
         self.wallpaper.task = None;
         self.warm_slideshow(window, cx);
+    }
+
+    /// Show an edit of the configuration file in the open picker.
+    pub(super) fn show_config_in_picker(
+        &self,
+        old: &StatusConfig,
+        wallpapers_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.picker else { return };
+        let carousel = self.carousel.read(cx);
+        let config = carousel.config.clone();
+        let wallpapers = wallpapers_changed.then(|| (carousel.current, carousel.presets.clone()));
+        picker.view.update(cx, |picker, cx| {
+            picker.show_changed_settings(old, &config, window, cx);
+            if let Some((active, presets)) = wallpapers {
+                picker.show_changed_wallpapers(active, presets, config.wallpapers, window, cx);
+            }
+        });
     }
 
     /// Wallpaper tap area behind each side column and window margin.
@@ -397,7 +417,7 @@ impl StatusView {
             original_style: active,
             _events: subscription,
         });
-        cx.notify();
+        self.config_notice_changed(cx);
     }
 
     pub(super) fn reattach_picker_events(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -458,6 +478,14 @@ impl StatusView {
                 // The window changes for this run even if the save fails.
                 self.toggle_fullscreen(&ToggleFullscreen, window, cx);
                 result
+            }
+            StatusPickerEvent::Refresh => {
+                self.refresh(&RefreshStatus, window, cx);
+                return;
+            }
+            StatusPickerEvent::Reload => {
+                self.reload_app(cx);
+                return;
             }
             StatusPickerEvent::Cancel => {
                 self.close_picker(window, cx);

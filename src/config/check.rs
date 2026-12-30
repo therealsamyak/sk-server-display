@@ -41,6 +41,15 @@ impl ConfigProblem {
             message,
         }
     }
+
+    /// Line, key and message, without the column.
+    pub(super) fn short_text(&self) -> String {
+        let separator = if self.key.is_empty() { "" } else { ", " };
+        format!(
+            "Line {}{separator}{}: {}",
+            self.line, self.key, self.message
+        )
+    }
 }
 
 impl fmt::Display for ConfigProblem {
@@ -123,20 +132,23 @@ fn read_tables(text: &str, original: &Table) -> Result<StatusConfig, Vec<ConfigP
     }
 }
 
-/// Serde's message in the words of the documentation. It leaves out a text of
+/// Serde's message in the words of the documentation. It leaves out a value of
 /// the wrong type, because that can be a pasted token or a URL with a password.
 fn plain_message(message: &str) -> String {
-    let message = match message.split_once(", expected struct ") {
-        Some((found, _)) => &format!("{found}, expected a table"),
-        None => message,
-    };
-    for kind in ["invalid type: string", "invalid value: string"] {
-        if let Some((_, expected)) = message
-            .strip_prefix(kind)
-            .and_then(|rest| rest.rsplit_once(", expected "))
-        {
-            return format!("{kind}, expected {expected}");
-        }
+    let wrong_value =
+        message.starts_with("invalid type: ") || message.starts_with("invalid value: string");
+    if wrong_value && let Some((found, expected)) = message.rsplit_once(", expected ") {
+        let found = found
+            .split(['`', '"'])
+            .next()
+            .unwrap_or_default()
+            .trim_end();
+        let expected = match expected {
+            "a boolean" => "true or false",
+            table if table.starts_with("struct ") => "a table",
+            other => other,
+        };
+        return format!("{found}, expected {expected}");
     }
     if let Some((value, allowed)) = message
         .strip_prefix("unknown variant ")
