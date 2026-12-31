@@ -78,6 +78,10 @@ path = "../photo.png"
     for private in ["Private note", "t3.example.com", "usb-camera"] {
         assert!(!exported.contains(private), "{exported}");
     }
+    let exported_config = load_profile(&portable.join(PROFILE_CONFIG_NAME));
+    assert!(exported_config.camera_sleep.enabled);
+    assert!(exported_config.camera_sleep.stay_signed_in);
+    assert_eq!(exported_config.camera_sleep.camera, None);
     let restored = root.join("restored").join(PROFILE_CONFIG_NAME);
     import_profile(&portable, &restored).unwrap();
     fs::remove_file(art).unwrap();
@@ -88,9 +92,10 @@ path = "../photo.png"
     let restored_art = &restored.wallpapers.images[0].path;
     assert!(restored_art.starts_with(root.join("restored")));
     assert!(image::open(restored_art).is_ok());
-    // Camera access needs consent on the new device. The times are kept.
-    original.camera_sleep.enabled = false;
-    original.camera_sleep.stay_signed_in = false;
+    assert!(restored.camera_sleep.enabled);
+    assert!(restored.camera_sleep.stay_signed_in);
+    assert_eq!(restored.camera_sleep.camera, None);
+    // Camera IDs belong to one device. Other camera sleep settings stay.
     original.camera_sleep.camera = None;
     original.ai_usage.t3 = None;
     original.wallpapers.images[0].path = restored_art.clone();

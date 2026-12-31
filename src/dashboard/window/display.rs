@@ -1,6 +1,6 @@
-#[cfg(target_os = "linux")]
-use gpui::Task;
 use gpui::{App, Context, DisplayEvent, Subscription};
+#[cfg(target_os = "linux")]
+use gpui::{AppContext as _, Task};
 use std::time::Duration;
 
 use super::StatusDisplayApp;
@@ -9,7 +9,7 @@ use super::StatusWindowSettings;
 use crate::dashboard::quit_status_display;
 use crate::platform::StatusDisplays;
 #[cfg(target_os = "linux")]
-use crate::platform::wayland::{WaylandOutputLayout, WaylandOutputWatch};
+use crate::platform::wayland::{WaylandOutputLayout, WaylandOutputWatch, wayland_socket_path};
 
 /// Wait time after a display event before the window moves. Windows and
 /// macOS report one monitor change as several events.
@@ -42,19 +42,35 @@ impl StatusDisplayApp {
     pub(super) fn observe_wayland_layout(
         settings: &StatusWindowSettings,
         cx: &mut Context<Self>,
-    ) -> (Option<WaylandOutputLayout>, Option<Task<()>>) {
+    ) -> Option<Task<()>> {
         if settings.inherited_wayland_socket || cx.compositor_name() != "Wayland" {
-            return (None, None);
+            return None;
         }
-        let mut watch = match WaylandOutputWatch::connect(cx) {
-            Ok(watch) => watch,
+        let socket_path = match wayland_socket_path(cx) {
+            Ok(path) => path,
             Err(error) => {
-                log::debug!("cannot monitor the Wayland display layout: {error:#}");
-                return (None, None);
+                log::debug!("cannot resolve the Wayland socket path: {error:#}");
+                return None;
             }
         };
-        let layout = watch.layout();
-        let task = cx.spawn(async move |app, cx| {
+        let connect = cx.background_spawn(WaylandOutputWatch::connect_socket(socket_path));
+        Some(cx.spawn(async move |app, cx| {
+            let mut watch = match connect.await {
+                Ok(watch) => watch,
+                Err(error) => {
+                    log::debug!("cannot monitor the Wayland display layout: {error:#}");
+                    return;
+                }
+            };
+            let initial_layout = watch.layout();
+            if app
+                .update(cx, |app, cx| {
+                    app.apply_wayland_layout(initial_layout, cx);
+                })
+                .is_err()
+            {
+                return;
+            }
             loop {
                 let layout = match watch.next_layout().await {
                     Ok(layout) => layout,
@@ -65,18 +81,33 @@ impl StatusDisplayApp {
                 };
                 if app
                     .update(cx, |app, cx| {
-                        if app.wayland_layout.as_ref() != Some(&layout) {
-                            app.wayland_layout = Some(layout);
-                            app.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
-                        }
+                        app.apply_wayland_layout(layout, cx);
                     })
                     .is_err()
                 {
                     return;
                 }
             }
-        });
-        (Some(layout), Some(task))
+        }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_wayland_layout(&mut self, layout: WaylandOutputLayout, cx: &mut Context<Self>) {
+        let first_layout = self.wayland_layout.is_none();
+        if self.wayland_layout.as_ref() == Some(&layout) {
+            return;
+        }
+        self.wayland_layout = Some(layout);
+        if first_layout {
+            // Reconcile immediately on the first layout so startup enters
+            // layer-shell fullscreen or moves to the right monitor without the
+            // hotplug settle delay. The initial xdg toplevel may not have been
+            // configured fullscreen yet, so keep the requested fullscreen flag.
+            self.reconcile_task = None;
+            self.reconcile_status_display_with_fullscreen(false, cx);
+        } else {
+            self.schedule_display_reconcile(DISPLAY_CHANGE_SETTLE_DELAY, cx);
+        }
     }
 
     pub(super) fn status_displays(&self, cx: &App) -> StatusDisplays {
@@ -119,8 +150,21 @@ impl StatusDisplayApp {
         }
     }
 
+    /// Records a fullscreen toggle made on a normal (non-layer-shell) window.
+    pub(crate) fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.fullscreen = fullscreen;
+    }
+
     /// Opens or reopens the status window when the chosen display changed.
     pub(super) fn reconcile_status_display(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_status_display_with_fullscreen(true, cx);
+    }
+
+    fn reconcile_status_display_with_fullscreen(
+        &mut self,
+        sync_fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.wallpaper_browse_pending() {
             return;
         }
@@ -140,10 +184,21 @@ impl StatusDisplayApp {
             log::warn!("no display available for the status window");
             return;
         };
+        let effective_fullscreen = if sync_fullscreen {
+            self.window
+                .and_then(|old| {
+                    old.update(cx, |view, window, _| view.status_is_fullscreen(window))
+                        .ok()
+                })
+                .unwrap_or(self.fullscreen)
+        } else {
+            self.fullscreen
+        };
+        let wants_layer_fullscreen = effective_fullscreen && choice.layer_shell;
         if let Some(current) = &self.display
             && let Some(window) = self.window
             && current.id == choice.id
-            && current.layer_shell == choice.layer_shell
+            && self.layer_fullscreen == wants_layer_fullscreen
         {
             let size = choice.bounds.size;
             if window
@@ -155,18 +210,14 @@ impl StatusDisplayApp {
                 })
                 .is_ok()
             {
+                self.fullscreen = effective_fullscreen;
                 self.display = Some(choice);
                 return;
             }
         }
         log::info!("opening status window on {}", choice.label);
 
-        if let Some(old) = self.window
-            && let Ok(fullscreen) =
-                old.update(cx, |view, window, _| view.status_is_fullscreen(window))
-        {
-            self.fullscreen = fullscreen;
-        }
+        self.fullscreen = effective_fullscreen;
         let old = self.window;
         if self.open_status_window(&choice, cx) {
             self.display = Some(choice);

@@ -130,4 +130,4 @@ Run `--help` for all options. Release files have longer names, such as `server-s
 - `--config <file>` uses another configuration. This file must exist.
 - `--check-config` checks the configuration without opening the app.
 - `--display <last|auto|primary|number>` and `--windowed` win over `[window]` for one run.
-- `--export-profile <folder>` and `--import-profile <folder>` move a setup to another device, without credentials, comments or `[ai_usage.t3]`.
+- `--export-profile <folder>` and `--import-profile <folder>` move a setup to another device, without credentials, comments or `[ai_usage.t3]`. They clear the device-local camera ID and keep the other `[camera_sleep]` settings.
