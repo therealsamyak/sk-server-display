@@ -203,17 +203,24 @@ impl StatusPicker {
             .child(
                 div()
                     .id("styles-gallery")
+                    // Scrolled cards end here, and not at the search field.
+                    .mt_4()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.gallery_scroll)
-                    .child(wallpaper_grid(columns).flex_none().p_5().children(
-                        entries.into_iter().map(|style| {
-                            self.style_card(style, styles.contains(&style), adding, cx)
-                        }),
-                    )),
+                    .child(
+                        wallpaper_grid(columns)
+                            .flex_none()
+                            .px_5()
+                            .pt_1()
+                            .pb_5()
+                            .children(entries.into_iter().map(|style| {
+                                self.style_card(style, styles.contains(&style), adding, cx)
+                            })),
+                    ),
             )
     }
 }
