@@ -6,7 +6,7 @@ use super::StatusView;
 use crate::{
     dashboard::{
         btop::{BtopWindowClosed, BtopWindowView},
-        panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
+        panel::{FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
     },
     metrics::{FeedData, FeedExpansionGroup, FeedId, StatusCollector, StatusFeed},
     platform::LocalBatteryStatus,
@@ -26,7 +26,6 @@ impl StatusView {
     pub(super) fn update_feed_panels(&mut self, cx: &mut Context<Self>) {
         self.incoming = None;
         let board = self.parts.board.read(cx);
-        self.carded = CardedTailnetDevices::from_status_feeds(board.status_feeds());
         self.page
             .expanded
             .retain(|card| board.status_feed(card.feed).is_some());

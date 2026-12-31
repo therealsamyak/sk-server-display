@@ -185,8 +185,14 @@ impl StatusView {
     }
 
     fn card_height(&self, feed: &StatusFeed, cx: &App) -> f32 {
-        let (freshness, _) = self.parts.board.read(cx).feed_freshness(feed);
-        side_panel_height(feed, freshness, self.lists_failures(feed), &self.carded)
+        let board = self.parts.board.read(cx);
+        let (freshness, _) = board.feed_freshness(feed);
+        side_panel_height(
+            board.status_feeds(),
+            feed,
+            freshness,
+            self.lists_failures(feed),
+        )
     }
 
     /// A card with its own height. A click expands it, if it has more to show.

@@ -31,7 +31,6 @@ use self::{
 use super::{
     btop::BtopWindowView,
     format::status_clock_text_valid_for,
-    panel::CardedTailnetDevices,
     redraw::StatusRedrawTimer,
     t3_code::bind_t3_code_keys,
     theme::{Scale, StatusLayout, StatusTheme},
@@ -104,8 +103,6 @@ pub struct StatusView {
     last_pointer: Option<Point<Pixels>>,
     /// Feed whose expanded card comes into view with the next frame.
     reveal: Option<FeedId>,
-    /// Devices with a host card. The tailnet panel leaves them out.
-    carded: CardedTailnetDevices,
     battery: Entity<LocalBatteryStatus>,
     settings: Option<OpenSettings>,
     dialog: Option<StatusUpdateDialog>,
@@ -167,7 +164,6 @@ impl StatusView {
             gesture: Gesture::Idle,
             last_pointer: None,
             reveal: None,
-            carded: CardedTailnetDevices::default(),
             battery: cx.new(LocalBatteryStatus::new),
             settings: None,
             dialog: None,

@@ -14,7 +14,6 @@ pub const STATUS_SERIF_FONT_FAMILY: &str = "IBM Plex Serif";
 /// IBM Plex Mono: the panel text, so digits keep their columns.
 pub const STATUS_MONO_FONT_FAMILY: &str = "IBM Plex Mono";
 
-/// Registers the bundled status display fonts with the GPUI text system.
 pub fn load_status_fonts(cx: &App) {
     let fonts: [&[u8]; 6] = [
         include_bytes!("../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"),

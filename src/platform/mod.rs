@@ -25,8 +25,7 @@ pub(crate) use display_select::{DisplayChoice, StatusDisplays};
 #[cfg(target_os = "macos")]
 pub(crate) use macos_fullscreen::update_cover_level;
 pub(crate) use power::{
-    BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
-    stay_signed_in_supported,
+    BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower, stay_signed_in_supported,
 };
 pub(crate) use presence::{PresenceCameraChoice, StatusPresence, TimeOfDay};
 pub(crate) use system_update::{

@@ -24,38 +24,17 @@ type SystemUpdateResult = anyhow::Result<Option<SystemUpdateNotice>>;
 /// The system update that waits for the user, from the last successful checks.
 #[derive(Default)]
 pub(super) struct StatusSystemUpdateCheck {
-    waiting_restart: CheckedNotice,
-    available_update: CheckedNotice,
+    waiting_restart: Option<SystemUpdateNotice>,
+    available_update: Option<SystemUpdateNotice>,
     /// Repeats the checks. `None` while the feature is off.
-    checks: Option<Task<()>>,
+    checks: Option<Task<anyhow::Result<()>>>,
 }
 
-/// Last successful result of a check, and its last logged error.
-#[derive(Default)]
-struct CheckedNotice {
-    notice: Option<SystemUpdateNotice>,
-    logged_error: Option<String>,
-}
-
-impl CheckedNotice {
-    /// Returns whether the notice changed. A failed check keeps the notice.
-    fn record_check(&mut self, result: SystemUpdateResult) -> bool {
-        match result {
-            Ok(notice) => {
-                let changed = notice != self.notice;
-                self.notice = notice;
-                changed
-            }
-            Err(error) => {
-                // The checks repeat all day. Log the same error once.
-                let error = format!("{error:#}");
-                if self.logged_error.as_ref() != Some(&error) {
-                    log::warn!("could not check for system updates: {error}");
-                    self.logged_error = Some(error);
-                }
-                false
-            }
-        }
+/// A failed check keeps the last notice.
+fn record_check(notice: &mut Option<SystemUpdateNotice>, result: SystemUpdateResult) {
+    match result {
+        Ok(checked) => *notice = checked,
+        Err(error) => log::warn!("could not check for system updates: {error:#}"),
     }
 }
 
@@ -88,43 +67,32 @@ impl StatusSystemUpdateCheck {
 
     /// Starts the repeated checks, or ends them and hides their notice.
     pub(super) fn set_system_update_checks(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.checks.is_some() == enabled {
-            return;
+        if self.checks_system_updates() != enabled {
+            *self = Self {
+                checks: enabled.then(|| Self::repeat_system_update_checks(cx)),
+                ..Self::default()
+            };
+            cx.notify();
         }
-        *self = Self {
-            checks: enabled.then(|| Self::repeat_system_update_checks(cx)),
-            ..Self::default()
-        };
-        cx.notify();
     }
 
-    fn repeat_system_update_checks(cx: &mut Context<Self>) -> Task<()> {
+    fn repeat_system_update_checks(cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
         cx.spawn(async move |state, cx| {
             cx.background_executor().timer(FIRST_CHECK_DELAY).await;
             for count in (0..RESTART_CHECKS_PER_UPDATE_CHECK).cycle() {
                 let restart = check_restart_in_background(cx).await;
-                if state
-                    .update(cx, |state, cx| state.finish_restart_check(restart, cx))
-                    .is_err()
-                {
-                    return;
-                }
+                state.update(cx, |state, cx| state.finish_restart_check(restart, cx))?;
                 if count == 0 {
                     let check = cx.background_spawn(check_available_update());
                     let available = limit_check(check, UPDATE_CHECK_LIMIT, cx).await;
-                    if state
-                        .update(cx, |state, cx| {
-                            if state.available_update.record_check(available) {
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
+                    state.update(cx, |state, cx| {
+                        record_check(&mut state.available_update, available);
+                        cx.notify();
+                    })?;
                 }
                 cx.background_executor().timer(RESTART_CHECK_INTERVAL).await;
             }
+            Ok(())
         })
     }
 
@@ -135,18 +103,18 @@ impl StatusSystemUpdateCheck {
 
     /// A waiting restart comes before an available update.
     pub(super) fn system_update_notice(&self) -> Option<&SystemUpdateNotice> {
-        let restart = self.waiting_restart.notice.as_ref();
-        restart.or(self.available_update.notice.as_ref())
+        let restart = self.waiting_restart.as_ref();
+        restart.or(self.available_update.as_ref())
     }
 
-    /// Records a restart check, and draws the dashboard again after a change.
     pub(super) fn finish_restart_check(
         &mut self,
         result: SystemUpdateResult,
         cx: &mut Context<Self>,
     ) {
         // A late result must not bring the button back.
-        if self.checks_system_updates() && self.waiting_restart.record_check(result) {
+        if self.checks_system_updates() {
+            record_check(&mut self.waiting_restart, result);
             cx.notify();
         }
     }
@@ -157,38 +125,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_check_keeps_the_notice() {
-        let mut check = CheckedNotice::default();
-        let restart = || Some(SystemUpdateNotice::RestartWaiting { installs: true });
-        let failed = || Err(anyhow::anyhow!("access denied"));
-
-        assert!(check.record_check(Ok(restart())));
-        assert!(!check.record_check(Ok(restart())));
-        assert!(!check.record_check(failed()));
-        assert_eq!(check.notice, restart());
-
-        assert!(check.record_check(Ok(None)));
-        assert!(!check.record_check(failed()));
-        assert_eq!(check.notice, None);
-        assert_eq!(check.logged_error.as_deref(), Some("access denied"));
-    }
-
-    #[test]
-    fn waiting_restart_comes_before_an_available_update() {
-        let mut check = StatusSystemUpdateCheck::default();
-        assert_eq!(check.system_update_notice(), None);
+    fn failed_check_keeps_the_notice_and_a_restart_comes_first() {
         let available = SystemUpdateNotice::Available {
             titles: vec!["linux 1 → 2".into()],
             has_update_screen: true,
         };
-        check
-            .available_update
-            .record_check(Ok(Some(available.clone())));
-        assert_eq!(check.system_update_notice(), Some(&available));
         let restart = SystemUpdateNotice::RestartWaiting { installs: false };
-        check
-            .waiting_restart
-            .record_check(Ok(Some(restart.clone())));
+        let mut check = StatusSystemUpdateCheck::default();
+        record_check(&mut check.available_update, Ok(Some(available.clone())));
+        assert_eq!(check.system_update_notice(), Some(&available));
+        record_check(&mut check.waiting_restart, Ok(Some(restart.clone())));
+        record_check(&mut check.waiting_restart, Err(anyhow!("access denied")));
         assert_eq!(check.system_update_notice(), Some(&restart));
+        record_check(&mut check.waiting_restart, Ok(None));
+        assert_eq!(check.system_update_notice(), Some(&available));
     }
 }

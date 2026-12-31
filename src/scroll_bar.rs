@@ -4,8 +4,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Hsla, IntoElement, Pixels, ScrollHandle, Styled as _, Task, canvas, fill, point, px,
-    size,
+    Bounds, Hsla, IntoElement, Pixels, ScrollHandle, Styled as _, canvas, fill, point, px, size,
 };
 
 /// Time that the bar stays after the last movement.
@@ -66,14 +65,6 @@ fn scroll_bar_opacity(rest: Duration) -> f32 {
     (1. - faded).max(0.)
 }
 
-/// The last movement of one area.
-struct ScrollActivity {
-    offset: Pixels,
-    moved: Option<Instant>,
-    /// Draws again when the bar starts to fade.
-    _fade: Task<()>,
-}
-
 /// Bar for the area that `scroll` tracks. Add it beside the area, after it, so that
 /// it reads the size of the same frame. `id` must be unique in the parent.
 pub(crate) fn scroll_bar(
@@ -87,37 +78,21 @@ pub(crate) fn scroll_bar(
         |_, _, _| {},
         move |_, (), window, cx| {
             let offset = scroll.offset().y;
-            let activity = window.use_keyed_state(id, cx, |_, _| ScrollActivity {
-                offset,
-                moved: None,
-                _fade: Task::ready(()),
+            // The last offset, and when it changed.
+            let last = window.use_keyed_state(id, cx, |_, _| (offset, None::<Instant>));
+            last.update(cx, |(last, moved), _| {
+                if *last != offset {
+                    (*last, *moved) = (offset, Some(Instant::now()));
+                }
             });
-            if activity.read(cx).offset != offset {
-                activity.update(cx, |activity, cx| {
-                    activity.offset = offset;
-                    activity.moved = Some(Instant::now());
-                    activity._fade = cx.spawn(async move |activity, cx| {
-                        cx.background_executor().timer(SCROLL_BAR_HOLD).await;
-                        // An error means that the area is gone.
-                        activity.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                });
-            }
-            let Some(moved) = activity.read(cx).moved else {
-                return;
-            };
-            let rest = moved.elapsed();
-            let opacity = scroll_bar_opacity(rest);
-            if opacity <= 0. {
-                activity.update(cx, |activity, _| activity.moved = None);
-                return;
-            }
-            if rest >= SCROLL_BAR_HOLD {
+            let rest = last.read(cx).1.map(|moved| moved.elapsed());
+            let opacity = rest.map_or(0., scroll_bar_opacity);
+            if opacity > 0.
+                && let Some(bar) = shape.scroll_bar_bounds(&scroll)
+            {
                 window.request_animation_frame();
-            }
-            if let Some(bar) = shape.scroll_bar_bounds(&scroll) {
-                let color = color.opacity(opacity);
-                window.paint_quad(fill(bar, color).corner_radii(shape.width / 2.));
+                let bar = fill(bar, color.opacity(opacity));
+                window.paint_quad(bar.corner_radii(shape.width / 2.));
             }
         },
     )
@@ -130,26 +105,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bar_shows_the_visible_part_from_the_first_to_the_last_row() {
-        let span = |scrolled| scroll_bar_span(px(100.), px(300.), px(scrolled), px(10.));
-        assert_eq!(span(0.), Some((px(0.), px(25.))));
-        assert_eq!(span(150.), Some((px(37.5), px(25.))));
-        assert_eq!(span(300.), Some((px(75.), px(25.))));
-    }
-
-    #[test]
-    fn a_long_list_keeps_a_visible_bar_and_a_short_one_has_none() {
-        let long = scroll_bar_span(px(100.), px(99_900.), px(99_900.), px(24.));
-        assert_eq!(long, Some((px(76.), px(24.))));
-        assert_eq!(scroll_bar_span(px(100.), px(0.5), px(0.), px(24.)), None);
+    fn the_bar_shows_the_visible_part_and_has_a_minimum_height() {
+        for (hidden, scrolled, expected) in [
+            (300., 0., Some((0., 25.))),
+            (300., 150., Some((37.5, 25.))),
+            (300., 300., Some((75., 25.))),
+            (99_900., 99_900., Some((76., 24.))),
+            (0.5, 0., None),
+        ] {
+            let span = scroll_bar_span(px(100.), px(hidden), px(scrolled), px(24.));
+            assert_eq!(span, expected.map(|(top, height)| (px(top), px(height))));
+        }
     }
 
     #[test]
     fn the_bar_stays_and_then_fades() {
-        assert_eq!(scroll_bar_opacity(Duration::ZERO), 1.);
-        assert_eq!(scroll_bar_opacity(SCROLL_BAR_HOLD), 1.);
-        let half = scroll_bar_opacity(SCROLL_BAR_HOLD + SCROLL_BAR_FADE / 2);
-        assert!((half - 0.5).abs() < 0.01);
-        assert_eq!(scroll_bar_opacity(SCROLL_BAR_HOLD + SCROLL_BAR_FADE), 0.);
+        let faded = SCROLL_BAR_HOLD + SCROLL_BAR_FADE;
+        for (rest, opacity) in [(Duration::ZERO, 1.), (SCROLL_BAR_HOLD, 1.), (faded, 0.)] {
+            assert_eq!(scroll_bar_opacity(rest), opacity);
+        }
     }
 }

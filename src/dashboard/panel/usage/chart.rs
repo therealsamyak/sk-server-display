@@ -1,19 +1,19 @@
 //! Smooth daily token lines, one filled series per provider.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, cmp::Reverse, rc::Rc};
 
 use gpui::{
-    Bounds, Div, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, WeakEntity,
-    Window, canvas, div, fill, point, prelude::*, px, relative, size,
+    Bounds, Div, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Window, canvas,
+    div, fill, point, prelude::*, px, relative, size,
 };
-use time::Duration;
+use time::{Duration, UtcOffset};
 
 use super::tokens;
 use crate::config::ClockFormat;
-use crate::dashboard::elements::{status_column, status_text};
+use crate::dashboard::elements::{colored, painted, status_column, status_text};
 use crate::dashboard::format::format_status_clock;
-use crate::dashboard::panel::{FeedPanelView, PANEL_LINE_HEIGHT};
-use crate::dashboard::theme::{Scale, StatusTheme};
+use crate::dashboard::panel::{FeedView, PANEL_LINE_HEIGHT};
+use crate::metrics::FeedFreshness;
 use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;
@@ -31,7 +31,6 @@ pub(super) const CHART_HEIGHT: f32 = PLOT_HEIGHT + AXIS_FOOTER;
 pub(super) const MIN_CHART_HEIGHT: f32 = MIN_PLOT_HEIGHT + AXIS_FOOTER;
 
 /// One provider with its name, line color and daily totals.
-#[derive(Clone)]
 pub(super) struct Series {
     pub name: &'static str,
     pub color: Hsla,
@@ -40,17 +39,11 @@ pub(super) struct Series {
 
 /// Round axis steps of 1, 2, 5 or 10 times a power of ten, starting at zero.
 fn axis_ticks(peak: u64) -> Vec<f64> {
-    if peak == 0 {
-        return vec![0.];
-    }
     let raw = (peak as f64 / TICK_COUNT).max(1.);
     let magnitude = 10f64.powf(raw.log10().floor());
-    let step = [1., 2., 5., 10.]
-        .into_iter()
-        .map(|factor| factor * magnitude)
-        .find(|step| *step >= raw * (1. - 1e-9))
-        .unwrap_or(10. * magnitude);
-    let count = (peak as f64 / step - 1e-9).ceil() as usize;
+    let fits = |factor: &f64| factor * magnitude >= raw * (1. - 1e-9);
+    let step = magnitude * [1., 2., 5.].into_iter().find(fits).unwrap_or(10.);
+    let count = (peak as f64 / step - 1e-9).ceil().max(0.) as usize;
     (0..=count).map(|index| index as f64 * step).collect()
 }
 
@@ -129,196 +122,143 @@ fn paint_series(
     }
 }
 
-/// Highest gridline of a chart, and its series with the largest first, so its
-/// fill stays behind the others.
-fn chart_layers(mut series: Vec<Series>) -> (Vec<f64>, Vec<Series>) {
-    let peak = series
-        .iter()
-        .flat_map(|series| series.days.iter().copied())
-        .max();
-    series.sort_by_key(|series| std::cmp::Reverse(series.days.iter().max().copied()));
-    (axis_ticks(peak.unwrap_or_default()), series)
+/// Put the largest series first, so its fill stays behind the others. Returns
+/// its highest bucket.
+fn sort_layers(series: &mut [Series]) -> u64 {
+    let peak = |series: &Series| series.days.iter().copied().max().unwrap_or(0);
+    series.sort_by_key(|series| Reverse(peak(series)));
+    series.first().map_or(0, peak)
 }
 
 /// Small graph for the header of the collapsed card.
-pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
-    let (_, layers) = chart_layers(series);
-    let peak = layers
-        .iter()
-        .flat_map(|series| series.days.iter().copied())
-        .max();
-    let top = peak.unwrap_or_default() as f64;
+pub(super) fn usage_sparkline(view: &FeedView, mut series: Vec<Series>) -> Div {
+    let s = view.s;
+    let top = sort_layers(&mut series) as f64;
     let width = s(1.5);
+    let lines = painted(move |bounds, window| {
+        for series in &series {
+            paint_series(bounds, series, top, width, window);
+        }
+    });
+    let stale = view.freshness == FeedFreshness::Stale;
     div()
         .flex_shrink(1000.)
         .min_w(s(48.))
         .w(relative(0.42))
         .max_w(s(168.))
         .h(s(26.))
-        .when(dim, |graph| graph.opacity(0.5))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, (), window, _| {
-                    for series in &layers {
-                        paint_series(bounds, series, top, width, window);
-                    }
-                },
-            )
-            .size_full(),
-        )
+        .when(stale, |graph| graph.opacity(0.5))
+        .child(lines.size_full())
 }
 
 fn bucket_label(data: &UsageSummary, index: usize, clock: ClockFormat) -> String {
-    if let Some(start) = data.hourly_start {
-        let at = start + Duration::hours(index as i64);
-        let offset = match &data.history {
-            UsageHistory::Proxy => Some(at.offset()),
-            UsageHistory::T3(zone) => jiff::Timestamp::from_second(at.unix_timestamp())
-                .ok()
-                .and_then(|timestamp| {
-                    time::UtcOffset::from_whole_seconds(zone.to_offset(timestamp).seconds()).ok()
-                }),
-            UsageHistory::Local | UsageHistory::NoSessions => {
-                time::UtcOffset::local_offset_at(at).ok()
-            }
-        };
-        return format_status_clock(at, offset.unwrap_or(at.offset()), clock);
-    }
-    let day = data.start + Duration::days(index as i64);
-    format!("{} {}", &day.month().to_string()[..3], day.day())
+    let Some(start) = data.hourly_start else {
+        let day = data.start + Duration::days(index as i64);
+        return format!("{} {}", &day.month().to_string()[..3], day.day());
+    };
+    let at = start + Duration::hours(index as i64);
+    let offset = match &data.history {
+        UsageHistory::Proxy => None,
+        UsageHistory::T3(zone) => jiff::Timestamp::from_second(at.unix_timestamp())
+            .ok()
+            .map(|timestamp| zone.to_offset(timestamp).seconds())
+            .and_then(|seconds| UtcOffset::from_whole_seconds(seconds).ok()),
+        UsageHistory::Local | UsageHistory::NoSessions => UtcOffset::local_offset_at(at).ok(),
+    };
+    format_status_clock(at, offset.unwrap_or(at.offset()), clock)
 }
 
 /// Totals of the day under the pointer, on the side of the line with more room.
-fn day_details(
-    s: Scale,
-    theme: StatusTheme,
-    series: &[Series],
-    data: &UsageSummary,
-    day: usize,
-    clock: ClockFormat,
-) -> Div {
+fn day_details(view: &FeedView, series: &[Series], data: &UsageSummary, day: usize) -> Div {
+    let (s, theme) = (view.s, view.theme);
     let last = data.days.len() - 1;
     let position = day as f32 / last.max(1) as f32;
-    let entry = |name: &'static str, count: u64| {
+    let total = (series.len() > 1).then_some(("Total", data.days[day]));
+    let entries = series.iter().map(|series| (series.name, series.days[day]));
+    let entries = entries.chain(total).map(|(name, count)| {
         div()
             .flex()
             .justify_between()
             .gap(s(16.))
-            .child(div().text_color(theme.muted()).child(name))
+            .child(colored(theme.muted(), name))
             .child(tokens(count))
+    });
+    let card = status_column().absolute().top(s(4.));
+    let card = if day * 2 <= last {
+        card.left(relative(position)).ml(s(10.))
+    } else {
+        card.right(relative(1. - position)).mr(s(10.))
     };
-
-    let mut background = theme.panel();
-    background.a = 1.;
-    status_column()
-        .absolute()
-        .top(s(4.))
-        .map(|card| {
-            if day * 2 <= last {
-                card.left(relative(position)).ml(s(10.))
-            } else {
-                card.right(relative(1. - position)).mr(s(10.))
-            }
-        })
-        .min_w(s(130.))
+    card.min_w(s(130.))
         .gap(s(3.))
         .px(s(10.))
         .py(s(8.))
         .rounded(s(8.))
         .border_1()
         .border_color(theme.panel_border())
-        .bg(background)
+        .bg(theme.panel().alpha(1.))
         .shadow_lg()
         .text_size(s(AXIS_LABEL_SIZE))
-        .child(
-            div()
-                .text_color(theme.muted())
-                .child(bucket_label(data, day, clock)),
-        )
-        .children(
-            series
-                .iter()
-                .map(|series| entry(series.name, series.days[day])),
-        )
-        .when(series.len() > 1, |card| {
-            card.child(entry("Total", data.days[day]))
-        })
-}
-
-fn select_usage_day(panel: &WeakEntity<FeedPanelView>, day: Option<usize>, cx: &mut gpui::App) {
-    let selected = panel.update(cx, |panel, cx| {
-        if panel.usage_day != day {
-            panel.usage_day = day;
-            cx.notify();
-        }
-    });
-    if let Err(error) = selected {
-        log::debug!("usage card already closed: {error:#}");
-    }
+        .child(colored(
+            theme.muted(),
+            bucket_label(data, day, view.formats.clock),
+        ))
+        .children(entries)
 }
 
 pub(super) fn daily_chart(
-    s: Scale,
-    theme: StatusTheme,
-    series: Vec<Series>,
+    view: &FeedView,
+    mut series: Vec<Series>,
     data: &UsageSummary,
     selected: Option<usize>,
-    panel: &WeakEntity<FeedPanelView>,
-    clock: ClockFormat,
 ) -> Div {
+    let (s, theme) = (view.s, view.theme);
     let last = data.days.len() - 1;
     let selected = selected.filter(|&day| day <= last);
-    let details = selected.map(|day| day_details(s, theme, &series, data, day, clock));
-    let (ticks, layers) = chart_layers(series);
+    let details = selected.map(|day| day_details(view, &series, data, day));
+    let ticks = axis_ticks(sort_layers(&mut series));
     let top = ticks.last().copied().unwrap_or_default();
     let axis_label = |text: String| status_text(s(AXIS_LABEL_SIZE), theme.muted()).child(text);
+    let tick_labels = ticks.iter().map(|tick| {
+        axis_label(tokens(*tick as u64))
+            .absolute()
+            .right_0()
+            .top(relative(vertical_fraction(*tick, top)))
+            .mt(s(-AXIS_LABEL_SIZE * PANEL_LINE_HEIGHT / 2.))
+    });
     let axis = div()
         .relative()
         .flex_none()
         .w(s(AXIS_WIDTH))
         .h_full()
-        .children(ticks.iter().map(|tick| {
-            axis_label(tokens(*tick as u64))
-                .absolute()
-                .right_0()
-                .top(relative(vertical_fraction(*tick, top)))
-                .mt(s(-AXIS_LABEL_SIZE * PANEL_LINE_HEIGHT / 2.))
-        }));
+        .children(tick_labels);
     let plot_bounds = Rc::new(Cell::new(Bounds::default()));
     let painted_bounds = plot_bounds.clone();
     let line_width = s(2.);
     let lines = canvas(
         move |bounds, _, _| painted_bounds.set(bounds),
         move |bounds, (), window, _| {
+            let Bounds { origin, size: plot } = bounds;
             for tick in &ticks {
-                let y = bounds.top() + bounds.size.height * vertical_fraction(*tick, top);
-                window.paint_quad(fill(
-                    Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.))),
-                    theme.track(),
-                ));
+                let y = origin.y + plot.height * vertical_fraction(*tick, top);
+                let line = Bounds::new(point(origin.x, y), size(plot.width, px(1.)));
+                window.paint_quad(fill(line, theme.track()));
             }
-            for series in &layers {
+            for series in &series {
                 paint_series(bounds, series, top, line_width, window);
             }
             if let Some(day) = selected {
-                let x = bounds.left() + bounds.size.width * (day as f32 / last.max(1) as f32);
-                window.paint_quad(fill(
-                    Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height)),
-                    theme.muted(),
-                ));
+                let x = origin.x + plot.width * (day as f32 / last.max(1) as f32);
+                let line = Bounds::new(point(x, origin.y), size(px(1.), plot.height));
+                window.paint_quad(fill(line, theme.muted()));
             }
         },
-    )
-    .size_full();
+    );
     let day_at = move |position: Point<Pixels>| {
         let bounds = plot_bounds.get();
-        (bounds.size.width > px(0.)).then(|| {
-            let across = ((position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
-            (across * last as f32).round() as usize
-        })
+        let across = (position.x - bounds.left()) / bounds.size.width.max(px(1.));
+        Some((across.clamp(0., 1.) * last as f32).round() as usize)
     };
-    let [moved, pressed, left] = std::array::from_fn(|_| panel.clone());
     let pressed_day = day_at.clone();
     let plot = div()
         .id("usage-chart")
@@ -326,23 +266,25 @@ pub(super) fn daily_chart(
         .flex_1()
         .min_w_0()
         .h_full()
-        .child(lines)
+        .child(lines.size_full())
         .children(details)
-        .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
-            select_usage_day(&moved, day_at(event.position), cx);
-        })
+        .on_mouse_move(view.on_panel(move |panel, event: &MouseMoveEvent, cx| {
+            panel.select_usage_day(day_at(event.position), cx);
+        }))
         // A tap on a touch screen can arrive without a pointer move.
-        .on_any_mouse_down(move |event: &MouseDownEvent, _, cx| {
-            select_usage_day(&pressed, pressed_day(event.position), cx);
-        })
-        .on_hover(move |hovered, _, cx| {
+        .on_any_mouse_down(view.on_panel(move |panel, event: &MouseDownEvent, cx| {
+            panel.select_usage_day(pressed_day(event.position), cx);
+        }))
+        .on_hover(view.on_panel(|panel, hovered, cx| {
             if !hovered {
-                select_usage_day(&left, None, cx);
+                panel.select_usage_day(None, cx);
             }
-        });
+        }));
     // A middle label needs a total near the middle of the plot.
     let middle = (last > 0 && (last.is_multiple_of(2) || last > 10)).then_some(last / 2);
     let labels = [Some(0), middle, (last > 0).then_some(last)];
+    let labels = labels.into_iter().flatten();
+    let labels = labels.map(|index| axis_label(bucket_label(data, index, view.formats.clock)));
     status_column()
         .flex_1()
         .min_h(s(MIN_CHART_HEIGHT))
@@ -362,12 +304,7 @@ pub(super) fn daily_chart(
                 .justify_between()
                 .flex_none()
                 .pl(s(AXIS_WIDTH + AXIS_GAP))
-                .children(
-                    labels
-                        .into_iter()
-                        .flatten()
-                        .map(|index| axis_label(bucket_label(data, index, clock))),
-                ),
+                .children(labels),
         )
 }
 
@@ -377,14 +314,17 @@ mod tests {
 
     #[test]
     fn axis_uses_round_steps_that_cover_the_peak() {
-        assert_eq!(axis_ticks(0), [0.]);
-        assert_eq!(axis_ticks(1), [0., 1.]);
-        assert_eq!(axis_ticks(2), [0., 1., 2.]);
-        assert_eq!(axis_ticks(4), [0., 1., 2., 3., 4.]);
-        assert_eq!(
-            axis_ticks(1_820_000),
-            [0., 500_000., 1_000_000., 1_500_000., 2_000_000.]
-        );
+        for (peak, ticks) in [
+            (0, &[0.][..]),
+            (1, &[0., 1.]),
+            (4, &[0., 1., 2., 3., 4.]),
+            (
+                1_820_000,
+                &[0., 500_000., 1_000_000., 1_500_000., 2_000_000.],
+            ),
+        ] {
+            assert_eq!(axis_ticks(peak), ticks);
+        }
     }
 
     #[test]
@@ -392,15 +332,12 @@ mod tests {
         let values = [0., 0., 9., 1., 1., 4., 5.];
         let slopes = monotone_slopes(&values);
         for index in 0..values.len() - 1 {
-            let (low, high) = (
-                values[index].min(values[index + 1]),
-                values[index].max(values[index + 1]),
-            );
-            for control in [
-                values[index] + slopes[index] / 3.,
-                values[index + 1] - slopes[index + 1] / 3.,
-            ] {
-                assert!((low..=high).contains(&control), "{index}: {control}");
+            let (from, to) = (values[index], values[index + 1]);
+            for control in [from + slopes[index] / 3., to - slopes[index + 1] / 3.] {
+                assert!(
+                    (from.min(to)..=from.max(to)).contains(&control),
+                    "{index}: {control}"
+                );
             }
         }
     }
