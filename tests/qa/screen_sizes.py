@@ -3,12 +3,13 @@
 import argparse
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from driver import DashboardCheckFailed, build_qa_input, read_qa_frame, send_qa_input
-from session import start_app, start_nested_session, stop_process
+from driver import DashboardCheckFailed, read_qa_frame
+from session import ScreenUnavailable, start_app, start_qa_session, stop_process
 
 # Physical pixels and scale factor.
 SCREENS = (
@@ -51,14 +52,17 @@ def filled_runs(line: bytes) -> list[tuple[int, int]]:
     return runs
 
 
-def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, screen: str) -> str:
+def check_screen(binary: Path, scratch: Path, frames: Path, screen: str) -> str:
     size, scale = screen.split("@")
     scale = float(scale)
     physical = [int(pixels) for pixels in size.split("x")]
-    width = round(physical[0] / scale)
+    if sys.platform != "linux":
+        # A real desktop keeps its scale. Use a mode with the same space for the dashboard.
+        physical, scale = [round(pixels / scale) for pixels in physical], 1
     config = scratch / "config.toml"
     config.write_text('[[host]]\nname = "Office"\nsource = "local"\n', encoding="utf-8")
-    session = start_nested_session(f"screen-{os.getpid()}", *physical)
+    session = start_qa_session(f"screen-{os.getpid()}", *physical)
+    width = round(session.width / scale)
     try:
         if scale != 1:
             session.set_display_scale(scale)
@@ -66,7 +70,7 @@ def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, screen
         try:
             time.sleep(2)
             # A tap in the corner shows the toolbar. The pointer stays off the buttons.
-            send_qa_input(helper, session, "click", str(width - 3), "3")
+            session.send_input("click", str(width - 3), "3")
             time.sleep(1)
             toolbar = frames / f"{screen}-toolbar.png"
             read_qa_frame(session, toolbar)
@@ -104,8 +108,8 @@ def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, screen
             if (bottom - top) / density < TOUCH_HEIGHT - 2:
                 raise DashboardCheckFailed(f"The buttons are too low for touch at {screen}: {bottom - top}")
             start, end = buttons[-1]
-            send_qa_input(
-                helper, session, "click",
+            session.send_input(
+                "click",
                 str(round((start + end) / 2 / density)), str(round((top + bottom) / 2 / density)),
             )
             time.sleep(1.5)
@@ -116,7 +120,7 @@ def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, screen
             if tab is None:
                 raise DashboardCheckFailed(f"No Advanced tab at {screen}: {[word['text'] for word in words]}")
             center = [int(tab[edge]) + int(tab[size]) / 2 for edge, size in (("left", "width"), ("top", "height"))]
-            send_qa_input(helper, session, "click", *(str(round(at / density)) for at in center))
+            session.send_input("click", *(str(round(at / density)) for at in center))
             time.sleep(1)
             read_qa_frame(session, frames / f"{screen}-advanced.png")
             return f"button {widths[0] / density:.0f}x{(bottom - top) / density:.0f}, gap {gaps[0] / density:.0f}"
@@ -135,10 +139,12 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="screen-sizes-") as directory:
         scratch = Path(directory)
-        helper = scratch / "qa-input"
-        build_qa_input(helper)
         for screen in [args.screen] if args.screen else SCREENS:
-            result = check_screen(args.app.resolve(strict=True), helper, scratch, args.out, screen)
+            try:
+                result = check_screen(args.app.resolve(strict=True), scratch, args.out, screen)
+            except ScreenUnavailable as error:
+                print(f"SKIP: {screen}: {error}.", flush=True)
+                continue
             print(f"PASS: {screen}: {result}", flush=True)
 
 

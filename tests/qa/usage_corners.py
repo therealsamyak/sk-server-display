@@ -12,12 +12,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agents import usage_proxy
-from driver import DashboardCheckFailed, build_qa_input, send_qa_input, wait_for_qa_frame
-from session import start_app, start_nested_session, stop_process
+from driver import DashboardCheckFailed, wait_for_qa_frame
+from session import start_app, start_qa_session, stop_process
 
 WIDTH = 1600
 # Settings and T3 Code, with a gap below each. `--system-update` adds the third button.
 CONTROLS_HEIGHT = 2 * (44 + 8)
+# A real desktop can need a taller display mode.
 HEIGHT = 640 + CONTROLS_HEIGHT
 PADDING = 32
 CARD_WIDTH = round(0.30 * (WIDTH - 2 * PADDING))
@@ -50,9 +51,10 @@ def usage_text(frame: Path, *, header_y: int, right: bool) -> tuple[str, int, in
 def check_corners(
     binary: Path, scratch: Path, frames: Path, cases: list[str], system_update: bool,
 ) -> None:
-    helper = scratch / "qa-input"
-    build_qa_input(helper)
-    session = start_nested_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
+    global WIDTH, HEIGHT, CARD_WIDTH
+    session = start_qa_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
+    WIDTH, HEIGHT = session.width, session.height
+    CARD_WIDTH = round(0.30 * (WIDTH - 2 * PADDING))
     try:
         now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
         with usage_proxy(now, deny_repeated_week=False, widest_totals=True) as (port, _, _, _):
@@ -87,7 +89,7 @@ def check_corners(
                             session, frames / f"{corners}-button.png", "system update",
                             region=(WIDTH - 250, 20, 250, PADDING + CONTROLS_HEIGHT - 20),
                         )
-                    send_qa_input(helper, session, "type", "u")
+                    session.send_input("type", "u")
                     frame = frames / f"{corners}-expanded.png"
                     words = wait_for_qa_frame(
                         session, frame, "cache write", "usage", "done", "device fixture", weekday,

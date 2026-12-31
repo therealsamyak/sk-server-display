@@ -6,8 +6,8 @@ from threading import Event, Thread
 import json
 from pathlib import Path
 
-from session import NestedSession, stop_process, start_app
-from driver import click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_frame
+from session import QaSession, stop_process, start_app
+from driver import click_qa_word, read_qa_frame, wait_for_qa_frame
 
 
 @contextmanager
@@ -108,7 +108,7 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
 
 
 def check_agent_usage(
-    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    binary: Path, session: QaSession, home: Path, frames: Path,
     size: tuple[int, int],
 ) -> None:
     sessions = home / "codex" / "sessions"
@@ -151,8 +151,8 @@ def check_agent_usage(
             # The collapsed card shows the proxy's selected range.
             words = wait_for_qa_frame(session, frames / "usage-card.png", "studio", "usage", "7 days")
             # KWin drops a click that arrives together with the pointer in a new window.
-            send_qa_input(helper, session, "move", str(size[0] // 2), str(size[1] // 2))
-            click_qa_word(helper, session, words, "Usage")
+            session.send_input("move", str(size[0] // 2), str(size[1] // 2))
+            click_qa_word(session, words, "Usage")
             card = (size[0] - 600, size[1] - 620, 600, 620)
             words = wait_for_qa_frame(
                 session, frames / "usage-proxy.png", "11m", "codex", "claude", "gemini", "other", "cache read", "done",
@@ -178,7 +178,7 @@ def check_agent_usage(
                 return words
 
             initial = control_top(words)
-            click_qa_word(helper, session, words, "30")
+            click_qa_word(session, words, "30")
             if not requested.wait(timeout=3):
                 raise AssertionError("Expected a monthly request")
             try:
@@ -192,28 +192,28 @@ def check_agent_usage(
             pending_text = " ".join(word["text"].lower() for word in pending)
             if "11m" not in pending_text or "offline" in pending_text or "connecting" in pending_text:
                 raise AssertionError("Expected a live weekly reading until the monthly reply")
-            click_qa_word(helper, session, words, "90")
+            click_qa_word(session, words, "90")
             words = wait_for_total("usage-proxy-quarter", "90m", absent="last 90 days")
-            click_qa_word(helper, session, words, "Past")
+            click_qa_word(session, words, "Past")
             words = wait_for_total("usage-proxy-hours", "24m", absent="past 24 hours")
-            click_qa_word(helper, session, words, "7")
+            click_qa_word(session, words, "7")
             wait_for_qa_frame(session, frames / "usage-denied.png", "denied access", absent="8.72m")
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             wait_for_qa_frame(session, frames / "usage-error-compact.png", "unavailable")
             # Removing the proxy from the profile selects local sessions on refresh.
             config.write_text('[[host]]\nname = "Office"\nsource = "local"\n', encoding="utf-8")
-            send_qa_input(helper, session, "type", "r")
+            session.send_input("type", "r")
             wait_for_qa_frame(session, frames / "usage-refresh.png", "office", "usage")
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             words = wait_for_qa_frame(
                 session, frames / "usage-local.png", "8.72m", "claude", "done",
                 absent="11m", region=card,
             )
             codex = next(word for word in words if word["text"].casefold() == "codex")
             chart_x = size[0] - 68
-            send_qa_input(helper, session, "move", str(chart_x), str(int(codex["top"]) + 75))
+            session.send_input("move", str(chart_x), str(int(codex["top"]) + 75))
             words = wait_for_qa_frame(session, frames / "usage-day.png", "total 1.84m", "8.72m", region=card)
-            send_qa_input(helper, session, "type", "r")
+            session.send_input("type", "r")
             words = wait_for_qa_frame(session, frames / "usage-recovered.png", "8.72m", "done", region=card)
             if requests != [
                 "/v1/usage", "/v1/usage?range=30d", "/v1/usage?range=90d",
@@ -224,15 +224,15 @@ def check_agent_usage(
                 day = now.date() - timedelta(days=days - 1)
                 return f"{day:%b} {day.day}".lower()
 
-            click_qa_word(helper, session, words, "90")
+            click_qa_word(session, words, "90")
             words = wait_for_qa_frame(session, frames / "usage-quarter.png", first_day(90), "done", region=card)
-            click_qa_word(helper, session, words, "Past")
+            click_qa_word(session, words, "Past")
             words = wait_for_qa_frame(
                 session, frames / "usage-hours.png", "1.84m", "done", absent=first_day(90), region=card,
             )
-            click_qa_word(helper, session, words, "30")
+            click_qa_word(session, words, "30")
             words = wait_for_qa_frame(session, frames / "usage-month-local.png", first_day(30), "done", region=card)
-            click_qa_word(helper, session, words, "Done")
+            click_qa_word(session, words, "Done")
             # Text recognition reads the graph beside the caption as letters, so leave it out.
             caption = (size[0] - 205, size[1] - 100, 170, 56)
             wait_for_qa_frame(
@@ -244,9 +244,9 @@ def check_agent_usage(
                 "CLAUDE_CONFIG_DIR": str(projects.parent), "TZ": "UTC",
             })
             wait_for_qa_frame(session, frames / "usage-restart.png", "30 days", region=caption)
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             wait_for_qa_frame(session, frames / "usage-key.png", "8.72m", first_day(30), "done", region=card)
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             wait_for_qa_frame(
                 session, frames / "usage-key-closed.png", "8.72m", "30 days", region=caption,
             )

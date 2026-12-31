@@ -20,6 +20,11 @@ const SAVE_ATTEMPTS: usize = 5;
 /// Default configuration file path, such as
 /// `%APPDATA%\server-status-display\config.toml` on Windows.
 pub(crate) fn default_status_config_path() -> Option<PathBuf> {
+    // Only Linux has a variable for this folder. Desktop QA needs one on each system.
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("STATUS_DISPLAY_CONFIG_HOME") {
+        return Some(PathBuf::from(folder).join("server-status-display/config.toml"));
+    }
     dirs::config_dir().map(|dir| dir.join("server-status-display").join("config.toml"))
 }
 

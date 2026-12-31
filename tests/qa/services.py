@@ -17,8 +17,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from agents import usage_proxy
-from driver import DashboardCheckFailed, build_qa_input, read_qa_frame, send_qa_input
-from session import NestedSession, start_app, start_nested_session, stop_process
+from driver import DashboardCheckFailed, read_qa_frame
+from session import QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -118,14 +118,14 @@ def write_profile(home: Path, port: int, placement: str, usage_port: int | None 
         + (f'[ai_usage.proxy]\nurl = "http://127.0.0.1:{usage_port}/v1/usage"\ntoken_env = "SSD_QA_USAGE_TOKEN"\n'
            if usage_port else "")
         + '[wallpapers]\nshow = "slate"\n'
-        f'[[wallpapers.images]]\nid = "slate"\npath = "{image}"\nplacement = "{placement}"\nappearance = "opaque"\n',
+        f'[[wallpapers.images]]\nid = "slate"\npath = "{image.as_posix()}"\nplacement = "{placement}"\nappearance = "opaque"\n',
         encoding="utf-8",
     )
     return {"XDG_CONFIG_HOME": str(home), "TZ": "UTC", "SSD_QA_USAGE_TOKEN": "fixture-token"}
 
 
 def wait_for_card(
-    session: NestedSession, frame: Path, *expected: str, absent: tuple[str, ...] = (),
+    session: QaSession, frame: Path, *expected: str, absent: tuple[str, ...] = (),
 ) -> dict[str, tuple[int, int]]:
     """Wait for all the expected words and return the position of each word."""
     deadline = time.monotonic() + POLL_TIMEOUT
@@ -139,7 +139,7 @@ def wait_for_card(
 
 
 def check_outage_and_recovery(
-    binary: Path, session: NestedSession, helper: Path, scratch: Path, frames: Path, placement: str,
+    binary: Path, session: QaSession, scratch: Path, frames: Path, placement: str,
 ) -> None:
     with (kuma_server() as (port, kuma),
           usage_proxy(datetime.now(timezone.utc), deny_repeated_week=False) as (usage_port, *_)):
@@ -149,9 +149,9 @@ def check_outage_and_recovery(
         try:
             names = ("bookshelf", "recipes", "gallery")
             before = wait_for_card(session, frames / f"{placement}-up.png", "services", "sda", "usage", absent=names)
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             usage = wait_for_card(session, frames / f"{placement}-usage.png", "services", "usage", "sda", "done")
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             wait_for_card(session, frames / f"{placement}-usage-closed.png", "services", "sda", absent=("done",))
             kuma.set_outages({"Bookshelf": None, "Recipes": 725, "Gallery": None})
             failing = wait_for_card(
@@ -162,26 +162,26 @@ def check_outage_and_recovery(
                 raise DashboardCheckFailed("The Services card did not grow")
             wait_for_timer(session, frames / f"{placement}-timer.png", "recipes", "012", "013")
             x, y = failing["recipes"]
-            send_qa_input(helper, session, "move", str(x + 5), str(y + 5))
+            session.send_input("move", str(x + 5), str(y + 5))
             time.sleep(0.3)
-            send_qa_input(helper, session, "click", str(x + 5), str(y + 5))
+            session.send_input("click", str(x + 5), str(y + 5))
             full = wait_for_card(session, frames / f"{placement}-full.png", *names, "done")
             x, y = full["done"]
-            send_qa_input(helper, session, "click", str(x + 5), str(y + 5))
+            session.send_input("click", str(x + 5), str(y + 5))
             closed = wait_for_card(
                 session, frames / f"{placement}-closed.png", "recipes", absent=("bookshelf", "gallery", "done"),
             )
             if abs(closed["services"][1] - failing["services"][1]) > 3:
                 raise DashboardCheckFailed("The card did not return to the failing services")
             # Another open card of the section takes the room of the failing services.
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             small = wait_for_card(
                 session, frames / f"{placement}-failing-usage.png", "services", "usage", "sda", "done", absent=names,
             )
             for label in ("services", "usage", "done", "sda"):
                 if abs(small[label][1] - usage[label][1]) > 3:
                     raise DashboardCheckFailed(f"{label} moved: AI Usage does not have its full height")
-            send_qa_input(helper, session, "type", "u")
+            session.send_input("type", "u")
             wait_for_timer(session, frames / f"{placement}-failing-again.png", "recipes", "012", "013")
             kuma.set_outages({"Bookshelf": None, "Recipes": None, "Gallery": None})
             after = wait_for_card(session, frames / f"{placement}-recovered.png", "services", absent=names)
@@ -192,7 +192,7 @@ def check_outage_and_recovery(
 
 
 def check_many_long_names(
-    binary: Path, session: NestedSession, scratch: Path, frames: Path, placement: str,
+    binary: Path, session: QaSession, scratch: Path, frames: Path, placement: str,
 ) -> None:
     with kuma_server() as (port, kuma):
         env = write_profile(scratch / f"many-{placement}", port, placement)
@@ -234,7 +234,7 @@ def read_timer(frame: Path, name: tuple[int, int]) -> str:
     return re.sub(r"\D", "", digits[1].replace("o", "0").replace("O", "0")) if digits else ""
 
 
-def wait_for_timer(session: NestedSession, frame: Path, name: str, *digits: str) -> tuple[int, int]:
+def wait_for_timer(session: QaSession, frame: Path, name: str, *digits: str) -> tuple[int, int]:
     deadline = time.monotonic() + POLL_TIMEOUT
     while time.monotonic() < deadline:
         found = wait_for_card(session, frame, name)
@@ -244,7 +244,7 @@ def wait_for_timer(session: NestedSession, frame: Path, name: str, *digits: str)
     raise DashboardCheckFailed(f"The timer does not show {digits} in {frame.name}: {read_timer(frame, found[name])!r}")
 
 
-def row_frames(session: NestedSession, frame: Path, name: tuple[int, int], count: int) -> set[bytes]:
+def row_frames(session: QaSession, frame: Path, name: tuple[int, int], count: int) -> set[bytes]:
     """Different looks of a row in `count` screenshots."""
     looks = set()
     for index in range(count):
@@ -254,7 +254,7 @@ def row_frames(session: NestedSession, frame: Path, name: tuple[int, int], count
     return looks
 
 
-def check_timer(binary: Path, session: NestedSession, scratch: Path, frames: Path) -> None:
+def check_timer(binary: Path, session: QaSession, scratch: Path, frames: Path) -> None:
     with kuma_server() as (port, kuma):
         env = write_profile(scratch / "timer", port, "bottom")
         kuma.set_outages({"Recipes": 12 * 60 + 25})
@@ -276,7 +276,7 @@ def check_timer(binary: Path, session: NestedSession, scratch: Path, frames: Pat
             stop_process(running)
 
 
-def check_stale_timer(binary: Path, session: NestedSession, scratch: Path, frames: Path) -> None:
+def check_stale_timer(binary: Path, session: QaSession, scratch: Path, frames: Path) -> None:
     with kuma_server() as (port, kuma):
         env = write_profile(scratch / "stale", port, "bottom")
         kuma.set_outages({"Recipes": 5_405})
@@ -303,9 +303,7 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="services-") as directory:
         scratch = Path(directory)
-        helper = scratch / "qa-input"
-        build_qa_input(helper)
-        session = start_nested_session(f"services-{os.getpid()}", WIDTH, HEIGHT)
+        session = start_qa_session(f"services-{os.getpid()}", WIDTH, HEIGHT)
         try:
             for case in [args.case] if args.case else cases:
                 if case == "many":
@@ -319,7 +317,7 @@ def main() -> None:
                     check_stale_timer(binary, session, scratch, args.out)
                     print("PASS: Stop the timer of a stale feed.", flush=True)
                 else:
-                    check_outage_and_recovery(binary, session, helper, scratch, args.out, case)
+                    check_outage_and_recovery(binary, session, scratch, args.out, case)
                     print(f"PASS: List a failing service, open all services and recover in {case}.", flush=True)
         finally:
             session.stop()

@@ -10,9 +10,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from driver import (
-    DashboardCheckFailed, build_qa_input, qa_word_left, read_qa_frame, send_qa_input, wait_for_qa_frame,
+    DashboardCheckFailed, qa_word_left, read_qa_frame, wait_for_qa_frame,
 )
-from session import NestedSession, start_app, start_nested_session, stop_process
+from session import QaSession, ScreenUnavailable, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -26,8 +26,8 @@ FIRST_CHECK = 7
 class SystemUpdateRun:
     """A dashboard with a stand-in for the updates of the system."""
 
-    def __init__(self, session: NestedSession, helper: Path, frames: Path, name: str, updates: Path) -> None:
-        self.session, self.helper, self.frames, self.name, self.updates = session, helper, frames, name, updates
+    def __init__(self, session: QaSession, frames: Path, name: str, updates: Path) -> None:
+        self.session, self.frames, self.name, self.updates = session, frames, name, updates
 
     def wait(self, step: str, *expected: str, **options) -> list[dict[str, str]]:
         return wait_for_qa_frame(self.session, self.frames / f"{self.name}-{step}.png", *expected, **options)
@@ -38,7 +38,7 @@ class SystemUpdateRun:
         return self.wait(step, *expected, region=(width // 2 - 260, height // 2 - 200, 520, 400))
 
     def key(self, name: str) -> None:
-        send_qa_input(self.helper, self.session, "key", name)
+        self.session.send_input("key", name)
         time.sleep(0.3)
 
     def click(self, words: list[dict[str, str]], text: str) -> None:
@@ -48,9 +48,9 @@ class SystemUpdateRun:
 
     def click_at(self, x: int, y: int) -> None:
         # KWin drops a click that arrives together with the pointer in a new window.
-        send_qa_input(self.helper, self.session, "move", str(x), str(y))
+        self.session.send_input("move", str(x), str(y))
         time.sleep(0.3)
-        send_qa_input(self.helper, self.session, "click", str(x), str(y))
+        self.session.send_input("click", str(x), str(y))
         time.sleep(0.3)
 
     def open_dialog(self, *expected: str) -> list[dict[str, str]]:
@@ -168,7 +168,7 @@ SCREENS = {"small": (800, 480), "large": (3840, 2160)}
 
 
 @contextmanager
-def dashboard_run(binary: Path, session: NestedSession, helper: Path, scratch: Path, frames: Path,
+def dashboard_run(binary: Path, session: QaSession, scratch: Path, frames: Path,
                   name: str, state: str | None):
     updates = scratch / name
     updates.mkdir()
@@ -180,17 +180,17 @@ def dashboard_run(binary: Path, session: NestedSession, helper: Path, scratch: P
         "STATUS_DISPLAY_SYSTEM_UPDATE_FIXTURE": str(updates),
     })
     try:
-        yield SystemUpdateRun(session, helper, frames, name, updates)
+        yield SystemUpdateRun(session, frames, name, updates)
     finally:
         stop_process(running)
 
 
-def check_screen(binary: Path, helper: Path, scratch: Path, frames: Path, name: str) -> None:
+def check_screen(binary: Path, scratch: Path, frames: Path, name: str) -> None:
     """The button is in the window, and the whole dialog fits."""
-    width, height = SCREENS[name]
-    session = start_nested_session(f"system-update-{name}-{os.getpid()}", width, height)
+    session = start_qa_session(f"system-update-{name}-{os.getpid()}", *SCREENS[name])
+    width, height = session.width, session.height
     try:
-        with dashboard_run(binary, session, helper, scratch, frames, name, CASES["available"][1]) as run:
+        with dashboard_run(binary, session, scratch, frames, name, CASES["available"][1]) as run:
             time.sleep(FIRST_CHECK)
             scale = min(max(width / 1600, 0.6), 2)
             x = round(width - (32 + 50) * scale)
@@ -219,21 +219,23 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="system-update-") as directory:
         scratch = Path(directory)
-        helper = scratch / "qa-input"
-        build_qa_input(helper)
         names = args.case or names
         for name in names:
             if name in SCREENS:
-                check_screen(binary, helper, scratch, args.out, name)
+                try:
+                    check_screen(binary, scratch, args.out, name)
+                except ScreenUnavailable as error:
+                    print(f"SKIP: {error}.", flush=True)
+                    continue
                 print(f"PASS: Fit the button and the dialog on a {name} screen.", flush=True)
         cases = [name for name in names if name in CASES]
         if not cases:
             return
-        session = start_nested_session(f"system-update-{os.getpid()}", WIDTH, HEIGHT)
+        session = start_qa_session(f"system-update-{os.getpid()}", WIDTH, HEIGHT)
         try:
             for name in cases:
                 check, state, text = CASES[name]
-                with dashboard_run(binary, session, helper, scratch, args.out, name, state) as run:
+                with dashboard_run(binary, session, scratch, args.out, name, state) as run:
                     check(run)
                 print(f"PASS: {text}", flush=True)
         finally:

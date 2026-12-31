@@ -1,0 +1,93 @@
+name: Desktop checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: Desktop on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The checks need the input emulation of KWin 6.
+          - name: Linux
+            os: ubuntu-26.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libegl1-mesa-dev \
+            kwin-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
+            qt6-base-dev kwayland-dev libei-dev pkg-config python3-gi gir1.2-glib-2.0 \
+            imagemagick tesseract-ocr
+
+      - name: Install the Windows tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install --no-progress -y tesseract imagemagick
+          "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
+          (Get-Item "C:\Program Files\ImageMagick-*").FullName >> $env:GITHUB_PATH
+
+      - name: Install the macOS tools
+        if: runner.os == 'macOS'
+        run: brew install imagemagick tesseract
+
+      - name: Cache the build
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: desktop-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build the app
+        run: cargo build --locked
+
+      - name: Run the desktop checks
+        shell: bash
+        run: |
+          python3 --version
+          exe=""
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
+          python3 tests/qa/run.py --app "target/debug/server-status-display$exe" --out desktop-screenshots
+
+      - name: Keep the screenshots of a failed check
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: desktop-screenshots-${{ matrix.name }}
+          path: desktop-screenshots
+          if-no-files-found: ignore

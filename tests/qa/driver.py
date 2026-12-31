@@ -1,14 +1,13 @@
-"""Input and OCR for the isolated KWin dashboard tests."""
+"""Screenshots and text recognition for the dashboard tests."""
 
 from __future__ import annotations
 
 import csv
-import shlex
 import subprocess
 import time
 from pathlib import Path
 
-from session import NestedSession
+from session import QaSession
 
 
 class DashboardCheckFailed(RuntimeError):
@@ -21,39 +20,11 @@ PICKER_REGION = (345, 106, 1230, 934)
 GALLERY_REGION = (345, 106, 1230, 330)
 
 
-def build_qa_input(output: Path) -> None:
-    flags = subprocess.check_output(
-        ["pkg-config", "--cflags", "--libs", "Qt6DBus", "libei-1.0", "wayland-client"],
-        text=True,
-    )
-    subprocess.run(
-        [
-            "c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I/usr/include/KWayland",
-            str(Path(__file__).with_name("input.cpp")),
-            "-o", str(output), *shlex.split(flags), "-lKWaylandClient",
-        ],
-        check=True,
-    )
-
-
-def send_qa_input(helper: Path, session: NestedSession, *arguments: str) -> None:
-    subprocess.run(
-        [str(helper), *arguments], env=session.session_env(), check=True, timeout=5,
-    )
-
-
 def read_qa_frame(
-    session: NestedSession, screenshot: Path, region: tuple[int, int, int, int] | None = None,
+    session: QaSession, screenshot: Path, region: tuple[int, int, int, int] | None = None,
 ) -> list[dict[str, str]]:
     screenshot.unlink(missing_ok=True)
-    subprocess.run(
-        ["spectacle", "-b", "-n", "-f", "-o", str(screenshot)],
-        env=session.session_env(),
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-    )
+    session.capture(screenshot)
     source = screenshot
     if region:
         left, top, width, height = region
@@ -64,14 +35,14 @@ def read_qa_frame(
                 "-colorspace", "Gray", "-negate", "-resize", "200%", str(source),
             ],
             check=True,
-            timeout=10,
+            timeout=20,
         )
     try:
         words = subprocess.check_output(
             ["tesseract", str(source), "stdout", "--psm", "6" if region == PICKER_REGION else "11", "tsv"],
-            text=True,
+            encoding="utf-8",
             stderr=subprocess.DEVNULL,
-            timeout=10,
+            timeout=20,
         )
     finally:
         if region:
@@ -89,7 +60,7 @@ def read_qa_frame(
 
 
 def wait_for_qa_frame(
-    session: NestedSession,
+    session: QaSession,
     screenshot: Path,
     *expected: str,
     absent: str = "",
@@ -114,16 +85,16 @@ def qa_word_left(words: list[dict[str, str]], text: str) -> int:
 
 
 def click_qa_word(
-    helper: Path, session: NestedSession, words: list[dict[str, str]], text: str,
+    session: QaSession, words: list[dict[str, str]], text: str,
 ) -> None:
     word = next(word for word in words if word["text"].strip(".").casefold() == text.casefold())
     x = int(word["left"]) + int(word["width"]) // 2
     y = int(word["top"]) + int(word["height"]) // 2
-    send_qa_input(helper, session, "click", str(x), str(y))
+    session.send_input("click", str(x), str(y))
 
 
 def click_settings_switch(
-    helper: Path, session: NestedSession, words: list[dict[str, str]], label: str,
+    session: QaSession, words: list[dict[str, str]], label: str,
 ) -> None:
     # The switch has no text. It ends the 640-pixel row that starts with its label.
     wanted = label.split()
@@ -131,6 +102,6 @@ def click_settings_switch(
         if [entry["text"] for entry in words[index:index + len(wanted)]] == wanted:
             x = int(word["left"]) + 640 - 22
             y = int(word["top"]) + int(word["height"]) // 2
-            send_qa_input(helper, session, "click", str(x), str(y))
+            session.send_input("click", str(x), str(y))
             return
     raise DashboardCheckFailed(f"The switch {label!r} is missing")
