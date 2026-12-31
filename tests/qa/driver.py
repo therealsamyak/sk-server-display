@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -18,6 +19,17 @@ class DashboardCheckFailed(RuntimeError):
 # enlarged, inverted copy for OCR.
 PICKER_REGION = (345, 106, 1230, 934)
 GALLERY_REGION = (345, 106, 1230, 330)
+
+
+def recognize_text(image: Path | bytes, page_mode: int, *options: str) -> str:
+    """Read the text of an image file, or of the bytes of an image."""
+    return subprocess.run(
+        ["tesseract", "stdin" if isinstance(image, bytes) else str(image), "stdout", "--psm", str(page_mode), *options],
+        input=image if isinstance(image, bytes) else None,
+        # More threads are slower for these small images, most of all when checks run at the same time.
+        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30,
+    ).stdout.decode()
 
 
 def read_qa_frame(
@@ -38,12 +50,7 @@ def read_qa_frame(
             timeout=20,
         )
     try:
-        words = subprocess.check_output(
-            ["tesseract", str(source), "stdout", "--psm", "6" if region == PICKER_REGION else "11", "tsv"],
-            encoding="utf-8",
-            stderr=subprocess.DEVNULL,
-            timeout=20,
-        )
+        words = recognize_text(source, 6 if region == PICKER_REGION else 11, "-c", "tessedit_create_tsv=1")
     finally:
         if region:
             source.unlink(missing_ok=True)

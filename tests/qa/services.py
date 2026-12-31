@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from agents import usage_proxy
-from driver import DashboardCheckFailed, read_qa_frame
+from driver import DashboardCheckFailed, read_qa_frame, recognize_text
 from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
@@ -148,6 +148,8 @@ def check_outage_and_recovery(
         running = start_app(binary, None, session, env_overrides=env)
         try:
             names = ("bookshelf", "recipes", "gallery")
+            wait_for_card(session, frames / f"{placement}-up.png", "services", "sda", "usage", absent=names)
+            time.sleep(1.5)  # The desktop moves a new window while it opens.
             before = wait_for_card(session, frames / f"{placement}-up.png", "services", "sda", "usage", absent=names)
             session.send_input("type", "u")
             usage = wait_for_card(session, frames / f"{placement}-usage.png", "services", "usage", "sda", "done")
@@ -227,11 +229,10 @@ def row_crop(frame: Path, name: tuple[int, int], *options: str) -> bytes:
 def read_timer(frame: Path, name: tuple[int, int]) -> str:
     """Digits of the timer in a row. The colon can be hidden, so it does not count."""
     image = row_crop(frame, name, "-colorspace", "Gray", "-negate", "-resize", "300%", "png:-")
-    text = subprocess.check_output(
-        ["tesseract", "stdin", "stdout", "--psm", "7"], input=image, stderr=subprocess.DEVNULL,
-    ).decode()
-    digits = re.search(r"[a-z]\s+([0-9oO]{1,2}\s?[:.]?\s?[0-9]{2})", text)
-    return re.sub(r"\D", "", digits[1].replace("o", "0").replace("O", "0")) if digits else ""
+    text = recognize_text(image, 7)
+    # A zero in this font has a dot, so it can look like one of these letters and signs.
+    digits = re.search(r"[a-z]\s+([0-9oO©®@]{1,2}\s?[:.]?\s?[0-9]{2})", text)
+    return re.sub(r"\D", "", re.sub("[oO©®@]+", "0", digits[1])) if digits else ""
 
 
 def wait_for_timer(session: QaSession, frame: Path, name: str, *digits: str) -> tuple[int, int]:

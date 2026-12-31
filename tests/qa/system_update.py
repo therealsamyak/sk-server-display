@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -130,7 +131,9 @@ def check_available(run: SystemUpdateRun) -> None:
 
 
 def check_no_screen(run: SystemUpdateRun) -> None:
-    words = run.open_dialog("system update available", "sample-kernel-1", "package manager", "close")
+    # Windows installs its updates without an action of the user.
+    advice = "by itself" if sys.platform == "win32" else "package manager"
+    words = run.open_dialog("system update available", "sample-kernel-1", advice, "close")
     if any(word["text"] == "Open" for word in words):
         raise DashboardCheckFailed("The dialog offers an update screen that the system does not have")
     run.key("tab")

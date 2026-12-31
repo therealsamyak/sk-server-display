@@ -164,6 +164,10 @@ def image_table(name: str, path: Path) -> str:
     return f'[[wallpapers.images]]\nid = "{name}"\npath = "{path.as_posix()}"\nplacement = "bottom"\nappearance = "opaque"\n'
 
 
+def is_green(red: int, green: int, blue: int) -> bool:
+    return green > max(red, blue) + 20
+
+
 def wait_until(ready, failure: str, timeout: float = 5) -> float:
     began = time.monotonic()
     while not ready():
@@ -281,12 +285,12 @@ def check_every_table(
             see("closed", "studio", absent="camera")
 
             settings.save(wallpapers='[wallpapers]\nshow = "green"\n' + image_table("green", green))
-            see_pixel("wallpapers", HEIGHT // 2, lambda red, green, _: green > red + 40)
+            see_pixel("wallpapers", HEIGHT // 2, is_green)
             # The desktop shows above a window, and the wallpaper there only in fullscreen.
             settings.save(window="[window]\nfullscreen = false\n")
-            see_pixel("window", HEIGHT // 20, lambda red, green, _: green <= red + 40)
+            see_pixel("window", HEIGHT // 20, lambda *color: not is_green(*color))
             settings.save(window="[window]\nfullscreen = true\n")
-            see_pixel("window-fullscreen", HEIGHT // 20, lambda red, green, _: green > red + 40)
+            see_pixel("window-fullscreen", HEIGHT // 20, is_green)
             # Scrutiny has a poll every five minutes. No edit may poll it again.
             if kuma.requests["/api/summary"] != 1:
                 raise DashboardCheckFailed(f"An edit polled the unchanged cards: {kuma.requests}")
