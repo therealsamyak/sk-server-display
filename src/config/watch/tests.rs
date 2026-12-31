@@ -5,7 +5,7 @@ use std::{
 
 use super::*;
 use crate::{
-    config::{ConfigNotice, StatusConfig, StatusConfigFile},
+    config::{ConfigNotice, StatusConfig, StatusConfigFile, tests::link_to_file},
     wallpaper::StatusCarousel,
 };
 
@@ -262,13 +262,14 @@ fn an_edit_and_a_choice_in_settings_both_stay() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn an_edit_behind_a_link_applies() {
     let mut dashboard = Dashboard::start(HOST);
     let target = dashboard.path.with_extension("target");
     fs::rename(&dashboard.path, &target).unwrap();
-    std::os::unix::fs::symlink(&target, &dashboard.path).unwrap();
+    if !link_to_file(&target, &dashboard.path) {
+        return;
+    }
     dashboard.look_for(3);
     assert_eq!(dashboard.applied, 0);
     edit(&target, "Office", "Studio");
@@ -278,28 +279,49 @@ fn an_edit_behind_a_link_applies() {
     let other = dashboard.path.with_extension("other");
     fs::write(&other, HOST.replace("Office", "Attic")).unwrap();
     fs::remove_file(&dashboard.path).unwrap();
-    std::os::unix::fs::symlink(&other, &dashboard.path).unwrap();
+    assert!(link_to_file(&other, &dashboard.path));
     dashboard.look_for(2);
     assert_eq!(dashboard.host(), "Attic");
 }
 
+/// Stops all reads of the file until the result drops.
 #[cfg(unix)]
-#[test]
-fn a_file_is_read_again_after_its_access_is_repaired() {
+fn block_reads(path: &Path) -> impl Drop + use<> {
     use std::os::unix::fs::PermissionsExt as _;
 
+    struct Blocked(PathBuf);
+    impl Drop for Blocked {
+        fn drop(&mut self) {
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    Blocked(path.to_owned())
+}
+
+/// Stops all reads of the file until the result drops, as a lock of another program does.
+#[cfg(windows)]
+fn block_reads(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn a_file_is_read_again_after_its_access_is_repaired() {
     let mut dashboard = Dashboard::start(HOST);
-    let set_mode = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     fs::write(&dashboard.path, HOST.replace("Office", "Workshop")).unwrap();
-    set_mode(&dashboard.path, 0o000);
+    let blocked = block_reads(&dashboard.path);
     if fs::read(&dashboard.path).is_ok() {
         return; // The root user can read every file.
     }
     dashboard.look_for(6);
     assert_eq!((dashboard.applied, dashboard.notices.len()), (0, 1));
-    set_mode(&dashboard.path, 0o600);
+    drop(blocked);
     dashboard.look_for(2);
     assert_eq!(dashboard.applied, 1);
     dashboard.reads = 0;
