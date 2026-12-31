@@ -128,7 +128,11 @@ impl StatusDisplayApp {
     ) {
         match (read, loaded) {
             (ConfigRead::Edit, Ok(loaded)) => {
-                self.config_watch.mark_used();
+                // The last look did not include a new presets folder, and an image
+                // there can change before the next look. So read once more.
+                if loaded.config.wallpapers.presets == old.wallpapers.presets {
+                    self.config_watch.mark_used();
+                }
                 self.apply_config(loaded, old, cx);
             }
             (ConfigRead::Refresh, Ok(loaded)) => {
