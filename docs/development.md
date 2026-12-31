@@ -25,11 +25,19 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-Each pull request to `main` runs these commands on Linux x86_64 and ARM64, Windows x86_64 and ARM64, and macOS Apple Silicon.
+GitHub Actions runs no checks. Its only workflow builds and publishes a release, so run the checks on your own computer before you merge. Before a release, also run these commands:
+
+```sh
+cargo fmt --manifest-path proofs/Cargo.toml -- --check
+sha256sum --check assets/models/SHA256SUMS
+cargo test --locked -p nokhwa-bindings-linux --lib # Linux only
+```
+
+Then run the [Kani proofs](../proofs/README.md).
 
 ### Desktop checks
 
-The desktop checks in `tests/qa` start a debug build, send real input, and read the screen. Each pull request to `main` also runs them on Linux, Windows and macOS.
+The desktop checks in `tests/qa` start a debug build, send real input, and read the screen.
 
 ```sh
 cargo build --locked
@@ -45,8 +53,6 @@ To run only some of them, add their names, such as `dashboard services`. All sys
 | macOS | Your real display | The Accessibility and Screen Recording permissions for your terminal |
 
 On Windows and macOS, the checks change the display mode and control the pointer and the keyboard. First set `STATUS_DISPLAY_QA_DESKTOP=1`. Do not use the computer until they end.
-
-The release workflow also runs the [Kani proofs](../proofs/README.md).
 
 ## Benchmark
 

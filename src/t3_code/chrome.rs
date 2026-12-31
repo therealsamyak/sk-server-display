@@ -199,7 +199,7 @@ mod tests {
         );
     }
 
-    /// Starts the browser of this computer, so CI without one skips it.
+    /// Starts the browser of this computer, so a computer without one skips it.
     #[test]
     fn installed_browser_replies_on_its_pipe() {
         let home = dirs::home_dir().unwrap_or_default().join(".t3");

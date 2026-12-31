@@ -82,7 +82,7 @@ def start_qa_session(name: str, width: int, height: int) -> QaSession:
         from kwin import start_kwin_session
 
         return start_kwin_session(name, width, height)
-    if not os.environ.get("CI") and os.environ.get("STATUS_DISPLAY_QA_DESKTOP") != "1":
+    if os.environ.get("STATUS_DISPLAY_QA_DESKTOP") != "1":
         sys.exit(
             "These checks take over the display, the pointer and the keyboard of this computer.\n"
             "Set STATUS_DISPLAY_QA_DESKTOP=1 to run them, and do not use the computer until they end.",
