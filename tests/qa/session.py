@@ -28,6 +28,11 @@ class LocalServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+def remove_alpha(screenshot: Path) -> None:
+    """Some systems add an alpha channel, which hides inverted text from the text recognition."""
+    subprocess.run(["magick", str(screenshot), "-alpha", "off", str(screenshot)], check=True, timeout=20)
+
+
 class ScreenUnavailable(Exception):
     """The computer has no display mode of at least the size that a check needs."""
 

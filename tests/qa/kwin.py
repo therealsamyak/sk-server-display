@@ -13,7 +13,7 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from session import stop_process
+from session import remove_alpha, stop_process
 
 
 @cache
@@ -66,6 +66,7 @@ class KWinSession:
         )
         if shot.returncode or not screenshot.exists():
             raise RuntimeError(f"Spectacle failed with {shot.returncode}: {shot.stderr}")
+        remove_alpha(screenshot)
 
     def before_app_start(self) -> None:
         pass

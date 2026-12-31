@@ -7,7 +7,6 @@ import os
 import subprocess
 import time
 from collections.abc import Iterator
-from itertools import chain
 from pathlib import Path
 
 from session import QaSession
@@ -82,6 +81,16 @@ def read_again(screenshot: Path, region: tuple[int, int, int, int] | None) -> It
     yield read_screenshot(screenshot, region, 150)
 
 
+def qa_readings(
+    session: QaSession, screenshot: Path, region: tuple[int, int, int, int] | None, waited: float,
+) -> Iterator[list[dict[str, str]]]:
+    """Read one frame, in more ways once the check has waited for some time."""
+    yield read_qa_frame(session, screenshot, region)
+    # By then, the frame is probably right, and the text is hard to read.
+    if waited > 4:
+        yield from read_again(screenshot, region)
+
+
 def wait_for_qa_frame(
     session: QaSession,
     screenshot: Path,
@@ -92,11 +101,7 @@ def wait_for_qa_frame(
 ) -> list[dict[str, str]]:
     started = time.monotonic()
     while time.monotonic() < started + 15:
-        readings = iter([read_qa_frame(session, screenshot, region)])
-        # By then, the frame is probably right, and the text is hard to read.
-        if time.monotonic() > started + 4:
-            readings = chain(readings, read_again(screenshot, region))
-        for words in readings:
+        for words in qa_readings(session, screenshot, region, time.monotonic() - started):
             text = " ".join(word["text"].lower() for word in words)
             if absent and absent in text:
                 break

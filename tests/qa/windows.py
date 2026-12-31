@@ -214,7 +214,8 @@ class WindowsSession:
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout
-        return "Server status display" in names
+        # A taskbar that groups its buttons shows the name of the program, not the title of the window.
+        return "server status display" in names.replace("-", " ").lower()
 
     @staticmethod
     def app_window(pid: int) -> int | None:

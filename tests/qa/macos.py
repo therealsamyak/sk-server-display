@@ -13,7 +13,7 @@ import time
 from ctypes import c_bool, c_double, c_int32, c_size_t, c_uint16, c_uint32, c_uint64, c_void_p
 from pathlib import Path
 
-from session import smallest_mode
+from session import remove_alpha, smallest_mode
 
 graphics = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
 foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -120,8 +120,7 @@ class MacSession:
 
     def capture(self, screenshot: Path) -> None:
         subprocess.run(["screencapture", "-x", "-m", "-t", "png", str(screenshot)], check=True, timeout=10)
-        # The image has an alpha channel, which hides inverted text from the text recognition.
-        subprocess.run(["magick", str(screenshot), "-alpha", "off", str(screenshot)], check=True, timeout=20)
+        remove_alpha(screenshot)
 
     def send_input(self, *arguments: str) -> None:
         action, *values = arguments

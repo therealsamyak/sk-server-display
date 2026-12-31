@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from driver import (
-    DashboardCheckFailed, read_qa_frame, wait_for_qa_frame,
+    DashboardCheckFailed, qa_readings, read_qa_frame, wait_for_qa_frame,
 )
 from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
@@ -82,11 +82,14 @@ def word_tops(words: list[dict[str, str]]) -> dict[str, int]:
 def wait_for_word_top(
     session: QaSession, screenshot: Path, label: str, expected: range, absent: str = "",
 ) -> dict[str, int]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        tops = word_tops(read_qa_frame(session, screenshot))
-        if tops.get(label, -1) in expected and (not absent or absent not in tops):
-            return tops
+    started = time.monotonic()
+    while time.monotonic() < started + 10:
+        for words in qa_readings(session, screenshot, None, time.monotonic() - started):
+            tops = word_tops(words)
+            if absent and absent in tops:
+                break
+            if tops.get(label, -1) in expected:
+                return tops
         time.sleep(0.15)
     raise DashboardCheckFailed(f"{label} not at {expected} in {screenshot.name}: {tops.get(label)}")
 
@@ -98,7 +101,7 @@ def near(top: int) -> range:
 def wait_for_open_window(session: QaSession, screenshot: Path, *expected: str) -> dict[str, int]:
     wait_for_qa_frame(session, screenshot, *expected)
     time.sleep(1)  # KWin moves a new window while it opens.
-    return word_tops(read_qa_frame(session, screenshot))
+    return word_tops(wait_for_qa_frame(session, screenshot, *expected))
 
 
 def enter_window(session: QaSession, y: int) -> None:
@@ -118,7 +121,7 @@ def check_overflowing_column(
     running = start_app(binary, None, session, env_overrides=env)
     try:
         rest = wait_for_open_window(
-            session, frames / "overflow-before.png", "alpha", "juliet", "40%", weekday,
+            session, frames / "overflow-before.png", "alpha", "charlie", "juliet", "40%", weekday,
         )
         if rest.get("victor", HEIGHT) in WHOLE_LAST_CARD:
             raise DashboardCheckFailed("Seven cards fit, so nothing can scroll")

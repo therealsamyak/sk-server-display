@@ -122,7 +122,9 @@ impl Session {
             .stderr(Stdio::null())
             .env_remove("DISPLAY")
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("XDG_RUNTIME_DIR", runtime.path());
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            // KWin cannot always tell that Spectacle may take screenshots.
+            .env("KWIN_SCREENSHOT_NO_PERMISSION_CHECKS", "1");
         let kwin = Process::spawn(&mut command)?;
         let mut session = Self { kwin, bus, runtime };
         let socket = session.runtime.path().join(SOCKET);

@@ -210,6 +210,8 @@ def check_hidden_app_icon(binary: Path, session: DesktopSession, home: Path, fra
         binary, session, home, frames, "icon", {"STATUS_DISPLAY_CAMERA_FIXTURE": ""},
     )
     try:
+        if not session.app_icon_shown(running):
+            raise DashboardCheckFailed("The check does not see the app icon")
         for hidden in (True, False):
             click_settings_switch(session, words, "Hide app icon")
             wait_for_qa_setting(config, "window", "hide_app_icon", hidden, "The app icon choice was not saved")
