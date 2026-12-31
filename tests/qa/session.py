@@ -46,7 +46,7 @@ class QaSession(Protocol):
     def capture(self, screenshot: Path) -> None: ...
 
     def app_started(self, process: subprocess.Popen) -> None:
-        """Give the keyboard focus to a new app, if the desktop does not do that."""
+        """Wait until a new app has its final position and the keyboard focus, if the desktop does not do that."""
 
     def stop(self) -> None: ...
 

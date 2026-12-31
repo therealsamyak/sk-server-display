@@ -170,6 +170,7 @@ class WindowsSession:
         while time.monotonic() < deadline and process.poll() is None:
             if window := self.app_window(process.pid):
                 user32.SetForegroundWindow(window)
+                time.sleep(0.5)  # Windows moves a new window while it opens.
                 return
             time.sleep(0.05)
 

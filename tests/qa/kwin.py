@@ -128,6 +128,8 @@ def start_kwin_session(socket: str, width: int, height: int) -> KWinSession:
         # KWin saves display settings. Keep them out of the tester's own desktop.
         kwin_config = TemporaryDirectory(prefix="qa-kwin-config-", ignore_cleanup_errors=True)
         env["XDG_CONFIG_HOME"] = kwin_config.name
+        # Without animations, a new window has its position at once.
+        (Path(kwin_config.name) / "kdeglobals").write_text("[KDE]\nAnimationDurationFactor=0\n")
         # Some distributions let only installed programs send input and take screenshots.
         env["KWIN_WAYLAND_NO_PERMISSION_CHECKS"] = env["KWIN_SCREENSHOT_NO_PERMISSION_CHECKS"] = "1"
         kwin = subprocess.Popen(

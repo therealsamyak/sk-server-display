@@ -82,7 +82,7 @@ class MacSession:
         foundation.CFRelease(self.mode_list)
 
     def app_started(self, process: subprocess.Popen) -> None:
-        pass
+        time.sleep(2)  # macOS moves a new window into its fullscreen space.
 
     def awake_requests(self, process: subprocess.Popen) -> set[str]:
         """Read the power assertions of the app."""

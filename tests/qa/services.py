@@ -148,8 +148,6 @@ def check_outage_and_recovery(
         running = start_app(binary, None, session, env_overrides=env)
         try:
             names = ("bookshelf", "recipes", "gallery")
-            wait_for_card(session, frames / f"{placement}-up.png", "services", "sda", "usage", absent=names)
-            time.sleep(1.5)  # The desktop moves a new window while it opens.
             before = wait_for_card(session, frames / f"{placement}-up.png", "services", "sda", "usage", absent=names)
             session.send_input("type", "u")
             usage = wait_for_card(session, frames / f"{placement}-usage.png", "services", "usage", "sda", "done")
