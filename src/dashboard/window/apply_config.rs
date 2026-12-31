@@ -11,7 +11,9 @@ use gpui::{AppContext as _, AsyncApp, Context, WeakEntity};
 
 use super::StatusDisplayApp;
 use crate::{
-    config::{ConfigNotice, ConfigStep, ConfigWatch, StatusConfig, StatusConfigFile, WatchedFiles},
+    config::{
+        ConfigNotice, ConfigWatch, LOOK_INTERVAL, StatusConfig, StatusConfigFile, WatchedFiles,
+    },
     dashboard::{
         format::DisplayFormats,
         release_check::StatusReleaseCheck,
@@ -21,9 +23,6 @@ use crate::{
     platform::set_app_icon_hidden,
     wallpaper::{StatusStyleName, find_style_wallpapers},
 };
-
-/// Time between a read of the files and the next look at them.
-const LOOK_AFTER_READ: Duration = Duration::from_secs(1);
 
 /// A valid configuration, and what the app builds from it off the UI thread.
 pub(crate) struct LoadedConfig {
@@ -90,14 +89,10 @@ impl StatusDisplayApp {
                     async move { WatchedFiles::look_at_files(&path, presets.as_deref()) },
                 )
                 .await;
-            let delay = match app.update(cx, |app, _| app.config_watch.look_at(files))? {
-                ConfigStep::LookAgain(delay) => delay,
-                ConfigStep::Read => {
-                    Self::use_config_file(app, ConfigRead::Edit, cx).await?;
-                    LOOK_AFTER_READ
-                }
-            };
-            cx.background_executor().timer(delay).await;
+            if app.update(cx, |app, _| app.config_watch.must_read(files))? {
+                Self::use_config_file(app, ConfigRead::Edit, cx).await?;
+            }
+            cx.background_executor().timer(LOOK_INTERVAL).await;
         }
     }
 
@@ -117,9 +112,7 @@ impl StatusDisplayApp {
             .await;
         app.update(cx, |app, cx| {
             let current = app.parts.carousel.read(cx).config == old;
-            if current
-                && (read != ConfigRead::Edit || app.config_watch.accepts(loaded.as_ref().err()))
-            {
+            if current {
                 app.use_loaded_config(read, loaded, &old, cx);
             }
             current
@@ -134,7 +127,10 @@ impl StatusDisplayApp {
         cx: &mut Context<Self>,
     ) {
         match (read, loaded) {
-            (ConfigRead::Edit, Ok(loaded)) => self.apply_config(loaded, old, cx),
+            (ConfigRead::Edit, Ok(loaded)) => {
+                self.config_watch.mark_used();
+                self.apply_config(loaded, old, cx);
+            }
             (ConfigRead::Refresh, Ok(loaded)) => {
                 self.apply_config(loaded, old, cx);
                 self.parts.board.update(cx, StatusBoard::refresh_all_feeds);

@@ -5,12 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, ensure};
+use anyhow::{Context as _, bail, ensure};
 use clap::{Args, Parser};
 use gpui::{App, Application, QuitMode};
 
 use crate::{
-    config::{StatusConfigFile, T3UsageConfig, default_status_config_path},
+    config::{StatusConfigFile, T3UsageConfig, UsageSource, default_status_config_path},
     dashboard::{LoadedConfig, StatusDisplayApp, StatusWindowSettings, bind_status_keys},
     metrics::{agent_usage, build_status_feeds},
     platform::{DisplaySelector, update::handle_app_update_worker},
@@ -160,8 +160,14 @@ fn check_config(path: Option<PathBuf>) {
 }
 
 fn t3_usage_config(config: Option<PathBuf>) -> anyhow::Result<T3UsageConfig> {
-    let config = StatusConfigFile::new(config).load_status_config()?;
-    config.ai_usage.t3.context("Configure [ai_usage.t3] first.")
+    match StatusConfigFile::new(config)
+        .load_status_config()?
+        .ai_usage
+        .source
+    {
+        UsageSource::T3(usage) => Ok(usage),
+        UsageSource::Local | UsageSource::Proxy(_) => bail!("Configure [ai_usage.t3] first."),
+    }
 }
 
 fn pair_t3_usage(config: Option<PathBuf>, server: usize) -> anyhow::Result<()> {
