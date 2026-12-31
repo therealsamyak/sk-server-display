@@ -192,8 +192,9 @@ impl StatusDisplayApp {
 
         self.board.update(cx, |board, cx| {
             board.apply_status_feeds(feeds, cx);
-            // A kept feed also keeps its range.
-            board.show_usage_range(new.ai_usage.range, cx);
+            if new.ai_usage.range != old.ai_usage.range {
+                board.refresh_usage(cx);
+            }
         });
         if new.power != old.power {
             self.power.update(cx, |power, cx| {

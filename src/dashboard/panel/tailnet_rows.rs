@@ -13,7 +13,7 @@ impl CardedTailnetDevices {
         Self {
             has_local_card: feeds
                 .iter()
-                .any(|feed| matches!(feed.spec.collector, StatusCollector::Local(_))),
+                .any(|feed| matches!(feed.spec.collector, StatusCollector::Local)),
             named_devices: feeds
                 .iter()
                 .filter_map(|feed| feed.spec.collector.tailnet_device_name().map(str::to_owned))

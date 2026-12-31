@@ -9,8 +9,8 @@ use crate::dashboard::format::DisplayFormats;
 use crate::dashboard::redraw::StatusRedrawTimer;
 use crate::dashboard::theme::{Scale, StatusLayout};
 use crate::metrics::{
-    DetailWatchGuard, FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed,
-    StatusFeedUpdated,
+    DetailWatchGuard, FeedData, FeedFreshness, FeedId, HostDetail, StatusBoard, StatusCollector,
+    StatusFeed, StatusFeedUpdated,
 };
 use crate::platform::{BatteryLabelChanged, LocalBatteryStatus};
 use crate::wallpaper::StatusStyle;
@@ -78,7 +78,7 @@ impl FeedPanelView {
             let board = board.read(cx);
             if let Some(shown) = &this.last_live_summary
                 && let Some(feed) = board.status_feed(this.feed)
-                && board.feed_freshness(feed).0 == FeedFreshness::Live
+                && feed.feed_freshness().0 == FeedFreshness::Live
                 && let Some(FeedData::Host(host)) = feed.latest_reading()
                 && *shown == HostSummary::from_metrics(host)
             {
@@ -127,7 +127,9 @@ impl FeedPanelView {
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let cores = board.update(cx, |board, cx| board.watch_cores(feed, cx));
+        let cores = board.update(cx, |board, cx| {
+            board.watch_host_detail(feed, HostDetail::Cores, cx)
+        });
         let mut panel = Self::new(board, feed, style, None, cx);
         panel._cores = cores;
         panel.detail_scroll = Some(ScrollHandle::new());
@@ -184,7 +186,7 @@ impl Render for FeedPanelView {
             let Some(feed) = board.status_feed(self.feed) else {
                 return div();
             };
-            let (freshness, next_change) = board.feed_freshness(feed);
+            let (freshness, next_change) = feed.feed_freshness();
             if let Some(change) = next_change {
                 self.redraw.redraw_after(change);
             }
@@ -207,7 +209,7 @@ impl Render for FeedPanelView {
                 _ => None,
             };
             match &feed.spec.collector {
-                StatusCollector::Glances(_) | StatusCollector::Local(_) => {
+                StatusCollector::Glances(_) | StatusCollector::Local => {
                     let battery = self
                         .battery
                         .as_ref()
@@ -223,7 +225,9 @@ impl Render for FeedPanelView {
                     let carded = CardedTailnetDevices::from_status_feeds(board.status_feeds());
                     tailnet_panel(s, &view, &carded)
                 }
-                StatusCollector::Usage(usage) => usage_panel(s, &view, usage.range, self.usage_day),
+                StatusCollector::Usage(_) => {
+                    usage_panel(s, &view, board.usage_range(cx), self.usage_day)
+                }
             }
         };
         self.redraw.schedule_status_redraw(cx);

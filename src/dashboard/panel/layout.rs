@@ -63,7 +63,7 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
             2. + 2. * USAGE_FRAME_PADDING + TITLE_ROW_HEIGHT + USAGE_FRAME_GAP + USAGE_DETAIL_HEIGHT
         }
         (
-            collector @ (StatusCollector::Local(_) | StatusCollector::Glances(_)),
+            collector @ (StatusCollector::Local | StatusCollector::Glances(_)),
             Some(FeedData::Host(host)),
         ) => {
             let core_rows = host
@@ -77,7 +77,7 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
             } else {
                 0.
             };
-            let battery_height = if matches!(collector, StatusCollector::Local(_)) {
+            let battery_height = if matches!(collector, StatusCollector::Local) {
                 HOST_DETAIL_GAP + HOST_LABEL_SIZE * PANEL_LINE_HEIGHT
             } else {
                 0.

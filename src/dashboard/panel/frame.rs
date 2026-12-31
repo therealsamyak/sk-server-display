@@ -25,7 +25,7 @@ pub(super) fn feed_panel(
 ) -> Div {
     let history = if compact && view.freshness != FeedFreshness::Offline {
         view.feed.service_summary().map(|states| {
-            service_summary_strip(s, StatusTheme(view.style.palette), states, view.dim())
+            service_summary_strip(s, StatusTheme(view.style.palette), &states, view.dim())
         })
     } else {
         None
@@ -77,9 +77,7 @@ pub(super) fn summary_panel(
     let open_btop = view
         .close_details
         .as_ref()
-        .filter(|_| {
-            spec.collector.shows_host_btop() && matches!(view.reading(), Some(FeedData::Host(_)))
-        })
+        .filter(|_| spec.show_btop && matches!(view.reading(), Some(FeedData::Host(_))))
         .map(|panel| {
             let button = panel_button(s, "open-btop", TITLE_ROW_HEIGHT);
             outlined_panel_button(button, theme, s(kind.radius))

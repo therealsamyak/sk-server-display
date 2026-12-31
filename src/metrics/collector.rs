@@ -1,49 +1,84 @@
-//! Status collector: one source of readings for one status feed.
+//! Status collectors: what each feed reads, as plain data from the configuration.
 
-use crate::{
-    metrics::agent_usage::UsageCollector,
-    metrics::collectors::glances::GlancesCollector,
-    metrics::collectors::kuma::KumaCollector,
-    metrics::collectors::local::LocalCollector,
-    metrics::collectors::scrutiny::ScrutinyCollector,
-    metrics::collectors::tailscale::{TailnetHostCollector, TailscaleStatusReader},
-    metrics::model::{FeedData, HostPresence},
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
-/// Extra host samples that only an open view needs, such as processes for btop.
-/// The view holds a [`DetailWatchGuard`]. Cloning a poll worker alone never
-/// activates the samples.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct DetailWatch(std::sync::Arc<()>);
+use anyhow::Context as _;
 
-/// Keeps the samples of a [`DetailWatch`] active until it drops.
-pub(crate) type DetailWatchGuard = std::sync::Weak<()>;
+use crate::config::{HostConfig, HostSource, StatusConfig, metrics_url};
 
-impl DetailWatch {
-    pub fn active(&self) -> bool {
-        std::sync::Arc::weak_count(&self.0) != 0
-    }
+use super::{
+    agent_usage::{UsageRange, UsageReader, UsageSource},
+    collectors::{
+        MetricsServer,
+        glances::{GlancesSource, GlancesState},
+        kuma::KumaSource,
+        local::LocalSampler,
+        scrutiny::ScrutinySource,
+        tailscale::{TailnetHost, read_tailnet_devices},
+    },
+    model::{FeedData, HostPresence},
+};
 
-    pub fn subscribe(&self) -> DetailWatchGuard {
-        std::sync::Arc::downgrade(&self.0)
-    }
-}
+const HOST_POLL_INTERVAL: Duration = Duration::from_secs(2);
+pub const TAILNET_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// Kuma heartbeats arrive about once a minute.
+const SERVICE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Scrutiny collects SMART data about once an hour.
+const DISK_POLL_INTERVAL: Duration = Duration::from_secs(300);
+const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Status collector: Glances, this machine, Uptime Kuma, Scrutiny, the
-/// tailnet, one tailnet host, or coding agent usage.
-#[derive(Clone, Debug)]
+/// Request limit of a host, below its poll interval.
+const HOST_TIMEOUT: Duration = Duration::from_millis(1500);
+const SERVICE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Source of one feed. After a configuration change, a feed with an equal source
+/// keeps its readings.
+#[derive(Clone, Debug, PartialEq)]
 pub enum StatusCollector {
-    Glances(GlancesCollector),
-    Local(LocalCollector),
-    Kuma(KumaCollector),
-    Scrutiny(ScrutinyCollector),
-    Tailscale(TailscaleStatusReader),
-    TailnetHost(TailnetHostCollector),
-    Usage(UsageCollector),
+    Local,
+    Glances(GlancesSource),
+    Kuma(KumaSource),
+    Scrutiny(ScrutinySource),
+    /// The Tailscale command.
+    Tailscale(String),
+    TailnetHost(TailnetHost),
+    Usage(UsageSource),
 }
 
-/// Feed expansion group: Devices or Services. Each group holds at most one
-/// expanded card, independent of the other group.
+/// What the polls of one feed remember. Each source uses only its own part.
+#[derive(Default)]
+pub struct CollectorState {
+    local: Option<LocalSampler>,
+    glances: GlancesState,
+    pub(super) usage: UsageReader,
+}
+
+impl CollectorState {
+    pub(super) fn lock(state: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// How much of a host an open view needs. Each step includes the ones before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub enum HostDetail {
+    #[default]
+    Summary,
+    Cores,
+    Processes,
+}
+
+/// What the views need from the next reading.
+#[derive(Clone, Copy, Default)]
+pub struct ReadingRequest {
+    pub host_detail: HostDetail,
+    pub usage_range: UsageRange,
+}
+
+/// Group of expandable cards. Each group holds at most one expanded card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedExpansionGroup {
     Devices,
@@ -51,187 +86,171 @@ pub enum FeedExpansionGroup {
 }
 
 impl StatusCollector {
-    /// Expansion group of an expandable feed card. Other feeds give none.
+    /// Group of an expandable card. Other cards give none.
     pub fn feed_expansion_group(&self) -> Option<FeedExpansionGroup> {
         match self {
-            Self::Local(_) | Self::Glances(_) => Some(FeedExpansionGroup::Devices),
+            Self::Local | Self::Glances(_) => Some(FeedExpansionGroup::Devices),
             Self::Kuma(_) | Self::Usage(_) => Some(FeedExpansionGroup::Services),
             Self::Scrutiny(_) | Self::Tailscale(_) | Self::TailnetHost(_) => None,
         }
     }
 
-    /// Reports whether the feed offers a btop process view.
-    pub fn shows_host_btop(&self) -> bool {
-        self.process_watch().is_some()
-    }
-
-    /// Reads the processes of the host until the guard drops.
-    pub fn watch_processes(&self) -> Option<DetailWatchGuard> {
-        self.process_watch().map(DetailWatch::subscribe)
-    }
-
-    /// Core usage of a host that needs one more request for it. This machine
-    /// always reads its cores.
-    pub fn core_watch(&self) -> Option<&DetailWatch> {
-        match self {
-            Self::Glances(host) => Some(&host.cores),
-            _ => None,
-        }
-    }
-
-    fn process_watch(&self) -> Option<&DetailWatch> {
-        match self {
-            Self::Local(host) if host.show_btop => Some(&host.processes),
-            Self::Glances(host) if host.show_btop => Some(&host.processes),
-            _ => None,
-        }
-    }
-
-    /// `true` for collectors that fill a host card in the host column.
     pub fn is_host_collector(&self) -> bool {
-        matches!(
-            self,
-            Self::Glances(_) | Self::Local(_) | Self::TailnetHost(_)
-        )
+        matches!(self, Self::Local | Self::Glances(_) | Self::TailnetHost(_))
     }
 
-    /// Return the Tailscale device referenced by a host card, if configured.
+    /// Tailscale device that a host card stands for.
     pub fn tailnet_device_name(&self) -> Option<&str> {
-        match self {
-            Self::Glances(glances) => glances.presence.as_ref().map(|host| host.name.as_str()),
-            Self::TailnetHost(host) => Some(&host.name),
-            Self::Local(_)
+        let host = match self {
+            Self::Glances(glances) => glances.fallback.as_ref()?,
+            Self::TailnetHost(host) => host,
+            Self::Local
             | Self::Kuma(_)
             | Self::Scrutiny(_)
             | Self::Tailscale(_)
-            | Self::Usage(_) => None,
-        }
+            | Self::Usage(_) => return None,
+        };
+        Some(&host.name)
     }
 
-    /// Whether both collectors read the same source with the same settings, so a
-    /// feed can keep its readings. `show_btop` only changes the view.
-    pub fn reads_same_source(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Local(_), Self::Local(_)) => true,
-            (Self::Glances(a), Self::Glances(b)) => a.reads_same_glances(b),
-            (Self::Kuma(a), Self::Kuma(b)) => {
-                a.base_url == b.base_url
-                    && a.status_page == b.status_page
-                    && has_same_http_settings(&a.agent, &b.agent)
-            }
-            (Self::Scrutiny(a), Self::Scrutiny(b)) => {
-                a.base_url == b.base_url
-                    && a.raid == b.raid
-                    && has_same_http_settings(&a.agent, &b.agent)
-                    && match (&a.glances, &b.glances) {
-                        (Some(a), Some(b)) => a.reads_same_glances(b),
-                        (a, b) => a.is_none() && b.is_none(),
-                    }
-            }
-            (Self::Tailscale(a), Self::Tailscale(b)) => a.runs_same_command(b),
-            (Self::TailnetHost(a), Self::TailnetHost(b)) => a.reads_same_device(b),
-            (Self::Usage(a), Self::Usage(b)) => a.reads_same_usage(b),
-            _ => false,
-        }
-    }
-
-    /// Takes the `show_btop` setting of a collector with the same source.
-    pub fn copy_show_btop(&mut self, other: &Self) {
-        match (self, other) {
-            (Self::Local(local), Self::Local(other)) => local.show_btop = other.show_btop,
-            (Self::Glances(glances), Self::Glances(other)) => glances.show_btop = other.show_btop,
-            _ => {}
-        }
-    }
-
-    /// Tailscale reader of the feed, if it uses the Tailscale command.
-    pub fn tailscale_reader_mut(&mut self) -> Option<&mut TailscaleStatusReader> {
-        match self {
-            Self::Tailscale(reader) => Some(reader),
-            Self::TailnetHost(host) => Some(&mut host.reader),
-            Self::Glances(glances) => glances.presence.as_mut().map(|host| &mut host.reader),
-            Self::Local(_) | Self::Kuma(_) | Self::Scrutiny(_) | Self::Usage(_) => None,
-        }
-    }
-
-    /// Reads one reading. This call blocks; run it on a background thread.
-    pub fn collect_status_reading(&self) -> anyhow::Result<FeedData> {
+    /// Reads the source. This call blocks, so run it on a background thread.
+    pub fn read(
+        &self,
+        state: &Mutex<CollectorState>,
+        request: ReadingRequest,
+    ) -> anyhow::Result<FeedData> {
+        let lock = || CollectorState::lock(state);
         Ok(match self {
-            Self::Glances(collector) => collector.fetch_glances_reading()?,
-            Self::Local(collector) => FeedData::Host(collector.fetch_local_metrics()?),
-            Self::Kuma(collector) => FeedData::Services(collector.fetch_kuma_services()?),
-            Self::Scrutiny(collector) => FeedData::Disks(collector.fetch_scrutiny_disks()?),
-            Self::Tailscale(collector) => FeedData::Tailnet(collector.fetch_tailnet_devices()?),
-            Self::TailnetHost(collector) => FeedData::HostPresence(HostPresence {
-                device: collector.fetch_tailnet_host()?,
+            Self::Local => {
+                FeedData::Host(LocalSampler::read(&mut lock().local, request.host_detail)?)
+            }
+            Self::Glances(glances) => {
+                glances.read_host(&mut lock().glances, request.host_detail)?
+            }
+            Self::Kuma(kuma) => FeedData::Services(kuma.read_services()?),
+            Self::Scrutiny(scrutiny) => FeedData::Disks(scrutiny.read_disks(&mut lock().glances)?),
+            Self::Tailscale(command) => FeedData::Tailnet(read_tailnet_devices(command)?),
+            Self::TailnetHost(host) => FeedData::HostPresence(HostPresence {
+                device: host.read_device()?,
                 metrics_error: None,
             }),
-            Self::Usage(collector) => FeedData::Usage(Box::new(collector.read_usage())),
+            Self::Usage(source) => {
+                FeedData::Usage(source.read(request.usage_range, state).map(Box::new))
+            }
         })
     }
 }
 
-/// Whether two metrics agents have the same `direct_metrics_http` setting. Only
-/// direct agents refuse redirects.
-pub fn has_same_http_settings(a: &ureq::Agent, b: &ureq::Agent) -> bool {
-    a.config().max_redirects() == b.config().max_redirects()
+/// One status feed: a source and the panel that shows its readings.
+#[derive(Debug)]
+pub struct StatusFeedSpec {
+    /// Panel title, such as `server` or `Services`.
+    pub title: String,
+    /// Source name for the panel, such as `Glances`.
+    pub source: &'static str,
+    pub collector: StatusCollector,
+    pub poll_interval: Duration,
+    /// Offer the btop window of this host.
+    pub show_btop: bool,
 }
 
-/// Returns `true` for loopback, VPN, container, and virtual machine network
-/// interfaces. The status display shows the traffic of a physical interface.
-/// macOS names its tunnels `utun` (Tailscale too), and its Apple wireless
-/// links `awdl` and `llw`.
-pub fn is_virtual_network_interface(name: &str) -> bool {
-    const VIRTUAL_PREFIXES: [&str; 11] = [
-        "lo",
-        "br-",
-        "veth",
-        "virbr",
-        "vEthernet",
-        "utun",
-        "awdl",
-        "llw",
-        "anpi",
-        "gif",
-        "stf",
-    ];
-    const VIRTUAL_PARTS: [&str; 6] = [
-        "loopback",
-        "tailscale",
-        "docker",
-        "virtualbox",
-        "vmware",
-        "wsl",
-    ];
-    let lower = name.to_lowercase();
-    VIRTUAL_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-        || VIRTUAL_PARTS.iter().any(|part| lower.contains(part))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_virtual_network_interfaces() {
-        for name in [
-            "lo",
-            "tailscale0",
-            "docker0",
-            "br-1a2b",
-            "vethab12",
-            "vEthernet (Default Switch)",
-            "Ethernet (WSL)",
-            "utun4",
-            "awdl0",
-            "llw0",
-        ] {
-            assert!(is_virtual_network_interface(name), "{name}");
-        }
-        for name in ["eth0", "enp5s0", "wlan0", "Ethernet", "Wi-Fi", "en0", "en1"] {
-            assert!(!is_virtual_network_interface(name), "{name}");
+impl StatusFeedSpec {
+    fn new(title: &str, collector: StatusCollector, show_btop: bool) -> Self {
+        let (source, poll_interval) = match &collector {
+            StatusCollector::Local => ("local", HOST_POLL_INTERVAL),
+            StatusCollector::Glances(_) => ("Glances", HOST_POLL_INTERVAL),
+            StatusCollector::Kuma(_) => ("Uptime Kuma", SERVICE_POLL_INTERVAL),
+            StatusCollector::Scrutiny(_) => ("Scrutiny", DISK_POLL_INTERVAL),
+            StatusCollector::Tailscale(_) | StatusCollector::TailnetHost(_) => {
+                ("Tailscale", TAILNET_POLL_INTERVAL)
+            }
+            StatusCollector::Usage(_) => ("sessions", USAGE_POLL_INTERVAL),
+        };
+        Self {
+            title: title.into(),
+            source,
+            collector,
+            poll_interval,
+            show_btop,
         }
     }
+}
+
+/// Builds the status feeds in display order.
+pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFeedSpec>> {
+    let mut feeds = match &config.hosts {
+        Some(hosts) => hosts
+            .iter()
+            .map(|host| host_feed_spec(host, config))
+            .collect::<anyhow::Result<_>>()?,
+        None => vec![StatusFeedSpec::new(
+            "This machine",
+            StatusCollector::Local,
+            true,
+        )],
+    };
+    let mut add = |title, collector| feeds.push(StatusFeedSpec::new(title, collector, false));
+    if let Some(kuma) = &config.uptime_kuma {
+        let source = KumaSource {
+            server: metrics_server(&kuma.url, SERVICE_TIMEOUT, config)?,
+            status_page: kuma.status_page.clone(),
+        };
+        add("Services", StatusCollector::Kuma(source));
+    }
+    if config.ai_usage.enabled {
+        let source = UsageSource::from_config(&config.ai_usage)?;
+        add("AI Usage", StatusCollector::Usage(source));
+    }
+    if let Some(scrutiny) = &config.scrutiny {
+        let glances = scrutiny.glances_url.as_deref();
+        let source = ScrutinySource {
+            server: metrics_server(&scrutiny.url, SERVICE_TIMEOUT, config)?,
+            glances: glances
+                .map(|url| metrics_server(url, SERVICE_TIMEOUT, config))
+                .transpose()?,
+            raid: scrutiny.raid.clone(),
+        };
+        add("Disks", StatusCollector::Scrutiny(source));
+    }
+    if config.tailscale.show_devices {
+        let command = config.tailscale.command.clone();
+        add("Tailnet", StatusCollector::Tailscale(command));
+    }
+    Ok(feeds)
+}
+
+fn metrics_server(
+    url: &str,
+    timeout: Duration,
+    config: &StatusConfig,
+) -> anyhow::Result<MetricsServer> {
+    Ok(MetricsServer {
+        base_url: metrics_url(url)?,
+        direct: config.direct_metrics_http,
+        timeout,
+    })
+}
+
+fn host_feed_spec(host: &HostConfig, config: &StatusConfig) -> anyhow::Result<StatusFeedSpec> {
+    let tailnet_host = |name: &String| TailnetHost {
+        command: config.tailscale.command.clone(),
+        name: name.clone(),
+    };
+    let (collector, btop_default) = match host.source {
+        HostSource::Local => (StatusCollector::Local, true),
+        HostSource::Glances => {
+            let url = host.url.as_deref().context("the host needs a URL")?;
+            let source = GlancesSource {
+                server: metrics_server(url, HOST_TIMEOUT, config)?,
+                fallback: host.fallback_device.as_ref().map(tailnet_host),
+            };
+            (StatusCollector::Glances(source), false)
+        }
+        HostSource::Tailscale => {
+            let device = host.device.as_ref().context("the host needs a device")?;
+            (StatusCollector::TailnetHost(tailnet_host(device)), false)
+        }
+    };
+    let show_btop = host.show_btop.unwrap_or(btop_default);
+    Ok(StatusFeedSpec::new(host.name.trim(), collector, show_btop))
 }

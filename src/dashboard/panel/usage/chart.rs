@@ -14,7 +14,7 @@ use crate::dashboard::elements::{status_column, status_text};
 use crate::dashboard::format::format_status_clock;
 use crate::dashboard::panel::{FeedPanelView, PANEL_LINE_HEIGHT};
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
+use crate::metrics::agent_usage::{TokenBuckets, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;
 /// Part of the plot height kept free above the highest gridline.
@@ -172,18 +172,7 @@ pub(super) fn usage_sparkline(s: Scale, series: Vec<Series>, dim: bool) -> Div {
 fn bucket_label(data: &UsageSummary, index: usize, clock: ClockFormat) -> String {
     if let Some(start) = data.hourly_start {
         let at = start + Duration::hours(index as i64);
-        let offset = match &data.history {
-            UsageHistory::Proxy => Some(at.offset()),
-            UsageHistory::T3(zone) => jiff::Timestamp::from_second(at.unix_timestamp())
-                .ok()
-                .and_then(|timestamp| {
-                    time::UtcOffset::from_whole_seconds(zone.to_offset(timestamp).seconds()).ok()
-                }),
-            UsageHistory::Local | UsageHistory::NoSessions => {
-                time::UtcOffset::local_offset_at(at).ok()
-            }
-        };
-        return format_status_clock(at, offset.unwrap_or(at.offset()), clock);
+        return format_status_clock(at, data.history.offset_at(at), clock);
     }
     let day = data.start + Duration::days(index as i64);
     format!("{} {}", &day.month().to_string()[..3], day.day())

@@ -9,7 +9,9 @@ use crate::config::ClockFormat;
 use crate::dashboard::elements::{centered_row, panel_button, status_column, status_text};
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::FeedData;
-use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
+use crate::metrics::agent_usage::{
+    LocalRecords, Tokens, UsageHistory, UsageRange, UsageSummary, range_total,
+};
 use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -107,9 +109,8 @@ fn token_types(theme: StatusTheme, types: Tokens) -> Vec<(&'static str, u64, Hsl
     types
 }
 
-fn usage_note(reading: &UsageReading) -> Option<&'static str> {
-    let data = reading.summary().ok()?;
-    if matches!(reading, UsageReading::Local(_)) && data.incomplete {
+fn usage_note(data: &UsageSummary) -> Option<&'static str> {
+    if data.history == UsageHistory::Local(LocalRecords::Incomplete) {
         Some("Some local session records could not be verified.")
     } else if range_total(&data.days) == 0 {
         Some("No usage in this range")
@@ -138,7 +139,7 @@ pub(super) fn usage_panel(
         _ => None,
     };
     let (Some(scroll), Some(panel)) = (view.detail_scroll, view.close_details.as_ref()) else {
-        let data = reading.and_then(|reading| reading.summary().ok());
+        let data = reading.and_then(|reading| reading.as_ref().ok());
         let fact = Some(data.map_or_else(
             || format!("Unavailable · {}", range.label()),
             |data| {
@@ -183,18 +184,18 @@ pub(super) fn usage_panel(
                 .child(choice.label())
         }));
     let content = match reading {
-        Some(reading) => match reading.summary() {
+        Some(reading) => match reading {
             Ok(data) => usage_details(
                 s,
                 theme,
                 data,
-                usage_note(reading),
+                usage_note(data),
                 selected_day,
                 panel,
                 view.formats.clock,
             ),
             Err(message) => {
-                status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(message))
+                status_column().child(status_text(s(LABEL_SIZE), theme.muted()).child(*message))
             }
         },
         None => {
@@ -364,20 +365,23 @@ mod tests {
     fn only_local_read_errors_warn_about_unreadable_sessions() {
         let summary = UsageSummary {
             hourly_start: None,
-            history: crate::metrics::agent_usage::UsageHistory::Local,
+            history: UsageHistory::Proxy,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![1; 7],
             codex: vec![1; 7],
             claude: vec![0; 7],
             antigravity: vec![0; 7],
             tokens: None,
-            incomplete: true,
         };
-        assert!(usage_note(&UsageReading::Local(summary.clone())).is_some());
-        assert_eq!(usage_note(&UsageReading::Proxy(Ok(summary))), None);
-        let failed = UsageReading::Proxy(Err("offline"));
-        assert!(!failed.is_empty());
-        assert_eq!(failed.summary(), Err("offline"));
+        assert_eq!(usage_note(&summary), None);
+        let local = UsageHistory::Local(LocalRecords::Incomplete);
+        assert!(
+            usage_note(&UsageSummary {
+                history: local,
+                ..summary
+            })
+            .is_some()
+        );
     }
 
     #[test]
@@ -405,14 +409,13 @@ mod tests {
     fn proxy_tokens_without_a_known_provider_get_their_own_series() {
         let data = |codex, claude, antigravity| UsageSummary {
             hourly_start: None,
-            history: crate::metrics::agent_usage::UsageHistory::Local,
+            history: UsageHistory::Proxy,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![10; 7],
             codex: vec![codex; 7],
             claude: vec![claude; 7],
             antigravity: vec![antigravity; 7],
             tokens: None,
-            incomplete: false,
         };
         let names = |data| {
             provider_series(rgb(0xffffff).into(), &data)

@@ -1,17 +1,20 @@
-//! Status feed: one collector's latest reading, host history, and poll errors.
+//! Status feed: the latest reading of one source, its history and its poll errors.
 
 use std::{
-    cell::OnceCell,
     collections::VecDeque,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use crate::{
-    metrics::feed_spec::StatusFeedSpec,
-    metrics::freshness::{FeedFreshness, FreshnessPolicy, feed_freshness},
-    metrics::model::{FeedData, HostMetrics, ServiceState},
-    metrics::service_history::{HISTORY_SLOTS, summary_history},
+use gpui::Task;
+
+use super::{
+    collector::{CollectorState, HostDetail, StatusCollector, StatusFeedSpec},
+    model::{FeedData, HostMetrics, ServiceState},
+    service_history::{HISTORY_SLOTS, summary_history},
 };
 
 /// Number of host samples that the CPU and network graphs show. At the
@@ -19,7 +22,7 @@ use crate::{
 pub const HOST_HISTORY_SAMPLES: usize = 90;
 
 /// Recent host samples for the CPU and network graphs, oldest first.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HostHistory {
     pub cpu_percent: VecDeque<f32>,
     pub network_receive_rate: VecDeque<f64>,
@@ -37,15 +40,49 @@ impl HostHistory {
         if let Some(cpu) = host.cpu_percent {
             push(&mut self.cpu_percent, cpu);
         }
-        push(
-            &mut self.network_receive_rate,
-            host.network_receive_rate.unwrap_or_default(),
-        );
-        push(
-            &mut self.network_send_rate,
-            host.network_send_rate.unwrap_or_default(),
-        );
+        let [receive, send] = [host.network_receive_rate, host.network_send_rate];
+        push(&mut self.network_receive_rate, receive.unwrap_or_default());
+        push(&mut self.network_send_rate, send.unwrap_or_default());
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedFreshness {
+    /// No reading yet.
+    Waiting,
+    Live,
+    /// Three polls gave no reading.
+    Stale,
+    /// 15 polls gave no reading, for at least 30 seconds.
+    Offline,
+}
+
+fn stale_after(poll_interval: Duration) -> Duration {
+    poll_interval * 3
+}
+
+fn offline_after(poll_interval: Duration) -> Duration {
+    (poll_interval * 15).max(Duration::from_secs(30))
+}
+
+/// Freshness after a silence of `silent_for`, and the time until it changes
+/// without a poll.
+fn freshness_after(
+    poll_interval: Duration,
+    has_reading: bool,
+    silent_for: Duration,
+) -> (FeedFreshness, Option<Duration>) {
+    let [stale, offline] = [stale_after(poll_interval), offline_after(poll_interval)];
+    let (freshness, limit) = if silent_for >= offline {
+        return (FeedFreshness::Offline, None);
+    } else if !has_reading {
+        (FeedFreshness::Waiting, offline)
+    } else if silent_for < stale {
+        (FeedFreshness::Live, stale)
+    } else {
+        (FeedFreshness::Stale, offline)
+    };
+    (freshness, Some(limit - silent_for))
 }
 
 /// Identity of a feed. It stays the same when the feed moves in the list, and no
@@ -53,110 +90,109 @@ impl HostHistory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FeedId(pub u64);
 
-impl FeedId {
-    fn next_feed_id() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
-    }
+/// Keeps extra samples of a host active until it drops.
+pub type DetailWatchGuard = Weak<()>;
+
+struct GoodReading {
+    data: FeedData,
+    read_at: Instant,
 }
 
-/// Status feed: one collector, its latest reading, and its last poll error.
-#[derive(Debug)]
 pub struct StatusFeed {
     pub id: FeedId,
-    pub created_at: Instant,
     pub spec: StatusFeedSpec,
-    pub policy: FreshnessPolicy,
-    data: Option<FeedData>,
-    history: HostHistory,
-    service_summary: OnceCell<[ServiceState; HISTORY_SLOTS]>,
-    last_success_at: Option<Instant>,
-    /// When polls continued after a pause, unless the feed was offline before it.
-    resumed_at: Option<Instant>,
+    last_good: Option<GoodReading>,
+    /// Error of the last poll, cleared by the next good reading.
     last_error: Option<String>,
+    history: HostHistory,
+    /// Start of the silence that counts for the freshness.
+    silent_since: Instant,
+    pub(super) state: Arc<Mutex<CollectorState>>,
+    /// One weak reference for each view that shows the cores or the processes.
+    cores: Arc<()>,
+    processes: Arc<()>,
+    /// The poll loop of the board. It ends with the feed.
+    pub(super) polls: Option<Task<()>>,
+    pub(super) reading: bool,
 }
 
 impl StatusFeed {
-    /// Creates a status feed with no reading yet.
     pub fn new(spec: StatusFeedSpec) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
-            id: FeedId::next_feed_id(),
-            created_at: Instant::now(),
-            policy: FreshnessPolicy::from_poll_interval(spec.poll_interval),
+            id: FeedId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             spec,
-            data: None,
-            history: HostHistory::default(),
-            service_summary: OnceCell::new(),
-            last_success_at: None,
-            resumed_at: None,
+            last_good: None,
             last_error: None,
+            history: HostHistory::default(),
+            silent_since: Instant::now(),
+            state: Arc::default(),
+            cores: Arc::default(),
+            processes: Arc::default(),
+            polls: None,
+            reading: false,
         }
     }
 
     /// `true` after the first poll result, data or error.
     pub fn has_poll_result(&self) -> bool {
-        self.data.is_some() || self.last_error.is_some()
+        self.last_good.is_some() || self.last_error.is_some()
     }
 
-    /// Stores a poll result and reports whether its data, history, or error changed.
+    /// Stores a poll result and reports whether the panel must change.
     pub fn record_feed_poll(&mut self, result: anyhow::Result<FeedData>) -> bool {
-        match result {
-            Ok(mut data) => {
-                if let (FeedData::Services(services), Some(FeedData::Services(previous))) =
-                    (&mut data, &self.data)
-                {
-                    for service in services {
-                        if service
-                            .outage_start
-                            .is_some_and(|start| start.may_be_earlier)
-                            && let Some(previous) = previous.iter().find(|old| old.id == service.id)
-                        {
-                            service.keep_outage_start(previous);
-                        }
-                    }
-                }
-                let changed = if let FeedData::Host(host) = &data {
-                    self.history.record_host_sample(host);
-                    true
-                } else {
-                    self.data.as_ref() != Some(&data)
-                };
-                if changed {
-                    self.service_summary.take();
-                    self.data = Some(data);
-                }
-                self.last_success_at = Some(Instant::now());
-                self.last_error.take().is_some() || changed
-            }
+        let mut data = match result {
+            Ok(data) => data,
             Err(error) => {
-                let error = format!("{error:#}");
-                if self.last_error.as_deref() == Some(error.as_str()) {
-                    return false;
+                let error = Some(format!("{error:#}"));
+                let changed = self.last_error != error;
+                if changed {
+                    let error = error.as_deref().unwrap_or_default();
+                    log::warn!("{} poll failed: {error}", self.spec.title);
                 }
-                log::warn!("{} poll failed: {error}", self.spec.title);
-                self.last_error = Some(error);
-                true
+                self.last_error = error;
+                return changed;
+            }
+        };
+        let freshness = self.feed_freshness().0;
+        let previous = self.latest_reading();
+        if let (FeedData::Services(services), Some(FeedData::Services(previous))) =
+            (&mut data, previous)
+        {
+            for service in services {
+                if let Some(previous) = previous.iter().find(|old| old.id == service.id) {
+                    service.keep_outage_start(previous);
+                }
             }
         }
+        // The graphs of a host move with each sample.
+        let mut changed = matches!(data, FeedData::Host(_)) || previous != Some(&data);
+        if let FeedData::Host(host) = &data {
+            self.history.record_host_sample(host);
+        }
+        let read_at = Instant::now();
+        self.last_good = Some(GoodReading { data, read_at });
+        self.silent_since = read_at;
+        changed |= self.last_error.take().is_some();
+        changed || freshness != self.feed_freshness().0
     }
 
     /// Latest good reading, if any poll has succeeded.
     pub fn latest_reading(&self) -> Option<&FeedData> {
-        self.data.as_ref()
+        self.last_good.as_ref().map(|good| &good.data)
     }
 
-    /// Reuse the same minute buckets until the underlying reading changes.
-    pub fn service_summary(&self) -> Option<&[ServiceState; HISTORY_SLOTS]> {
-        let FeedData::Services(services) = self.latest_reading()? else {
-            return None;
-        };
-        if services.is_empty() {
-            return None;
+    /// Worst service state of each recent minute.
+    pub fn service_summary(&self) -> Option<[ServiceState; HISTORY_SLOTS]> {
+        match self.latest_reading()? {
+            FeedData::Services(services) if !services.is_empty() => Some(summary_history(services)),
+            FeedData::Services(_)
+            | FeedData::Host(_)
+            | FeedData::Disks(_)
+            | FeedData::Tailnet(_)
+            | FeedData::HostPresence(_)
+            | FeedData::Usage(_) => None,
         }
-        Some(
-            self.service_summary
-                .get_or_init(|| summary_history(services)),
-        )
     }
 
     /// Recent CPU and network samples. Empty for feeds without host metrics.
@@ -164,197 +200,163 @@ impl StatusFeed {
         &self.history
     }
 
-    /// Time since the last successful poll.
     pub fn last_success_age(&self) -> Option<Duration> {
-        self.last_success_at.map(|at| at.elapsed())
+        self.last_good.as_ref().map(|good| good.read_at.elapsed())
     }
 
-    /// Continues after polls paused at `paused_at`. The missed polls do not make
-    /// the feed offline: an old reading shows as stale until the next poll
-    /// answers, or until polls fail for the usual time.
-    pub fn resume_feed_polls(&mut self, paused_at: Instant) {
-        let now = Instant::now();
-        let paused_for = now.saturating_duration_since(paused_at);
-        let running_before = paused_at.saturating_duration_since(self.created_at);
-        if self.feed_freshness_at(paused_at, running_before).0 == FeedFreshness::Offline {
-            return;
-        }
-        self.resumed_at = Some(now);
-        // The graphs have no time axis. Do not join samples across a long gap.
-        if paused_for >= self.spec.poll_interval * HOST_HISTORY_SAMPLES as u32 {
-            self.history = HostHistory::default();
-        }
-    }
-
-    /// Error text of the last failed poll, cleared by the next success.
     pub fn last_poll_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
 
     /// Current freshness and the time until it changes without a poll.
-    /// `running_for` is the time since the feed was created, so a feed that
-    /// never answers becomes offline.
-    pub fn feed_freshness(&self, running_for: Duration) -> (FeedFreshness, Option<Duration>) {
-        self.feed_freshness_at(Instant::now(), running_for)
+    pub fn feed_freshness(&self) -> (FeedFreshness, Option<Duration>) {
+        self.freshness_at(Instant::now())
     }
 
-    fn feed_freshness_at(
-        &self,
-        now: Instant,
-        mut running_for: Duration,
-    ) -> (FeedFreshness, Option<Duration>) {
-        let mut age = self
-            .last_success_at
-            .map(|at| now.saturating_duration_since(at));
-        if let Some(resumed_at) = self.resumed_at {
-            let resumed_for = now.saturating_duration_since(resumed_at);
-            age = age.map(|age| age.min(self.policy.stale_after + resumed_for));
-            running_for = running_for.min(resumed_for);
+    fn freshness_at(&self, now: Instant) -> (FeedFreshness, Option<Duration>) {
+        let silent_for = now.saturating_duration_since(self.silent_since);
+        freshness_after(
+            self.spec.poll_interval,
+            self.last_good.is_some(),
+            silent_for,
+        )
+    }
+
+    /// Continues after polls paused at `paused_at`. The missed polls do not make
+    /// the feed offline: an old reading is stale until the next poll answers.
+    pub(super) fn resume_after_pause(&mut self, paused_at: Instant) {
+        let interval = self.spec.poll_interval;
+        if self.freshness_at(paused_at).0 != FeedFreshness::Offline
+            && let Some(stale) = Instant::now().checked_sub(stale_after(interval))
+        {
+            self.silent_since = self.silent_since.max(stale);
         }
-        feed_freshness(&self.policy, age, running_for)
+        // The graphs have no time axis. Do not join samples across a long gap.
+        if paused_at.elapsed() >= interval * HOST_HISTORY_SAMPLES as u32 {
+            self.history = HostHistory::default();
+        }
+    }
+
+    /// What the open views need from the next reading.
+    pub(super) fn host_detail(&self) -> HostDetail {
+        let [cores, processes] = [&self.cores, &self.processes].map(Arc::weak_count);
+        if processes > 0 {
+            HostDetail::Processes
+        } else if cores > 0 {
+            HostDetail::Cores
+        } else {
+            HostDetail::Summary
+        }
+    }
+
+    /// Asks for `detail` until the guard drops, if polls do not read it anyway.
+    pub(super) fn watch_host_detail(&self, detail: HostDetail) -> Option<DetailWatchGuard> {
+        let (watch, on_demand) = match detail {
+            HostDetail::Summary => return None,
+            HostDetail::Cores => (
+                &self.cores,
+                matches!(self.spec.collector, StatusCollector::Glances(_)),
+            ),
+            HostDetail::Processes => (&self.processes, self.spec.show_btop),
+        };
+        on_demand.then(|| Arc::downgrade(watch))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::{collector::StatusCollector, collectors::local::LocalCollector};
+    use crate::{config::StatusConfig, metrics::build_status_feeds};
 
     fn host_feed() -> StatusFeed {
-        StatusFeed::new(StatusFeedSpec {
-            title: "server".into(),
-            source: "local",
-            collector: StatusCollector::Local(LocalCollector::new(true)),
-            poll_interval: Duration::from_secs(2),
+        let mut specs = build_status_feeds(&StatusConfig::default()).unwrap();
+        StatusFeed::new(specs.remove(0))
+    }
+
+    fn host_reading(cpu: f32) -> FeedData {
+        FeedData::Host(HostMetrics {
+            cpu_percent: Some(cpu),
+            ..HostMetrics::default()
         })
     }
 
     #[test]
-    fn service_summary_lasts_until_the_next_changed_reading() {
-        use crate::metrics::{ServiceHealth, ServiceHeartbeat};
-        let reading = |state| {
-            FeedData::Services(vec![ServiceHealth::new(
-                1,
-                "API".into(),
-                vec![ServiceHeartbeat {
-                    state,
-                    time: Some(time::OffsetDateTime::UNIX_EPOCH),
-                }],
-            )])
-        };
-        let mut feed = host_feed();
-        feed.record_feed_poll(Ok(reading(ServiceState::Up)));
-        assert_eq!(
-            feed.service_summary().unwrap().last(),
-            Some(&ServiceState::Up)
-        );
-        feed.record_feed_poll(Ok(reading(ServiceState::Up)));
-        feed.record_feed_poll(Err(anyhow::anyhow!("offline")));
-        assert!(feed.service_summary.get().is_some());
-        feed.record_feed_poll(Ok(reading(ServiceState::Down)));
-        assert!(feed.service_summary.get().is_none());
-        assert_eq!(
-            feed.service_summary().unwrap().last(),
-            Some(&ServiceState::Down)
-        );
+    fn freshness_follows_the_poll_interval() {
+        use FeedFreshness::{Live, Offline, Stale, Waiting};
+        for (interval, has_reading, silent, state, remaining) in [
+            (2, false, 1, Waiting, Some(29)),
+            (2, false, 31, Offline, None),
+            (2, true, 1, Live, Some(5)),
+            (2, true, 6, Stale, Some(24)),
+            (2, true, 30, Offline, None),
+            (300, true, 899, Live, Some(1)),
+            (300, true, 900, Stale, Some(3600)),
+            (300, true, 4500, Offline, None),
+        ] {
+            let [interval, silent] = [interval, silent].map(Duration::from_secs);
+            assert_eq!(
+                freshness_after(interval, has_reading, silent),
+                (state, remaining.map(Duration::from_secs)),
+                "{interval:?}, {silent:?}"
+            );
+        }
     }
 
     #[test]
-    fn keeps_last_reading_after_a_failed_poll() {
+    fn keeps_the_last_reading_after_a_failed_poll() {
         let mut feed = host_feed();
-        let host = HostMetrics {
-            cpu_percent: Some(12.0),
-            ..HostMetrics::default()
+        assert!(feed.record_feed_poll(Ok(host_reading(12.))));
+        assert!(feed.record_feed_poll(Err(anyhow::anyhow!("no answer"))));
+        assert!(!feed.record_feed_poll(Err(anyhow::anyhow!("no answer"))));
+        assert_eq!(feed.latest_reading(), Some(&host_reading(12.)));
+        assert_eq!(feed.last_poll_error(), Some("no answer"));
+        assert_eq!(feed.feed_freshness().0, FeedFreshness::Live);
+    }
+
+    #[test]
+    fn an_equal_reading_changes_the_panel_only_if_the_feed_was_not_live() {
+        let mut feed = host_feed();
+        let mut poll = |silent: Duration| {
+            feed.silent_since -= silent;
+            feed.record_feed_poll(Ok(FeedData::Tailnet(Vec::new())))
         };
-        feed.record_feed_poll(Ok(FeedData::Host(host.clone())));
-        feed.record_feed_poll(Err(anyhow::anyhow!("connection refused")));
-        assert_eq!(feed.latest_reading(), Some(&FeedData::Host(host)));
-        assert_eq!(feed.last_poll_error(), Some("connection refused"));
-        assert_eq!(
-            feed.feed_freshness(Duration::from_secs(1)).0,
-            FeedFreshness::Live
-        );
+        let results = [0, 1, 10].map(|silent| poll(Duration::from_secs(silent)));
+        assert_eq!(results, [true, false, true]);
     }
 
     #[test]
     fn host_history_keeps_the_newest_samples() {
         let mut feed = host_feed();
         for index in 0..HOST_HISTORY_SAMPLES + 5 {
-            let host = HostMetrics {
-                cpu_percent: Some(index as f32),
-                ..HostMetrics::default()
-            };
-            feed.record_feed_poll(Ok(FeedData::Host(host)));
+            feed.record_feed_poll(Ok(host_reading(index as f32)));
         }
         let cpu = &feed.host_history().cpu_percent;
-        assert_eq!(cpu.len(), HOST_HISTORY_SAMPLES);
-        assert_eq!(cpu.front(), Some(&5.0));
+        assert_eq!((cpu.len(), cpu.front()), (HOST_HISTORY_SAMPLES, Some(&5.)));
     }
 
     #[test]
     fn a_pause_does_not_make_a_feed_offline() {
-        let pause = Duration::from_secs(600);
-        let reading = || {
-            FeedData::Host(HostMetrics {
-                cpu_percent: Some(12.0),
-                ..HostMetrics::default()
-            })
-        };
-        let mut feed = host_feed();
-        feed.record_feed_poll(Ok(reading()));
-        // The feed was live when a pause of ten minutes began.
-        let paused_at = Instant::now() - pause;
-        feed.created_at = paused_at;
-        feed.last_success_at = Some(paused_at);
-        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Offline);
-        feed.resume_feed_polls(paused_at);
-        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Stale);
-        assert!(feed.last_success_age().unwrap() >= pause);
-        assert!(feed.host_history().cpu_percent.is_empty());
-        // The server does not answer after the pause.
-        feed.resumed_at = Some(Instant::now() - feed.policy.offline_after);
-        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Offline);
-        feed.record_feed_poll(Ok(reading()));
-        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Live);
-    }
-
-    #[test]
-    fn a_feed_that_was_offline_before_a_pause_stays_offline() {
-        let pause = Duration::from_secs(600);
-        let mut feed = host_feed();
-        feed.created_at = Instant::now() - pause * 2;
-        feed.resume_feed_polls(Instant::now() - pause);
-        assert_eq!(feed.feed_freshness(pause * 2).0, FeedFreshness::Offline);
-    }
-
-    #[test]
-    fn a_feed_with_no_reading_waits_again_after_a_pause() {
-        let pause = Duration::from_secs(600);
-        let mut feed = host_feed();
-        feed.created_at = Instant::now() - pause;
-        feed.resume_feed_polls(feed.created_at);
-        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Waiting);
-    }
-
-    #[test]
-    fn a_short_pause_keeps_a_live_feed_and_its_history() {
-        let mut feed = host_feed();
-        feed.record_feed_poll(Ok(FeedData::Host(HostMetrics {
-            cpu_percent: Some(12.0),
-            ..HostMetrics::default()
-        })));
-        feed.resume_feed_polls(Instant::now());
-        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
-        assert_eq!(feed.host_history().cpu_percent, [12.0]);
-    }
-
-    #[test]
-    fn unchanged_reading_keeps_feed_fresh_without_changing_its_content() {
-        let mut feed = host_feed();
-        let reading = FeedData::Tailnet(Vec::new());
-        assert!(feed.record_feed_poll(Ok(reading.clone())));
-        feed.last_success_at = Some(Instant::now() - feed.policy.stale_after);
-        assert!(!feed.record_feed_poll(Ok(reading)));
-        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
+        use FeedFreshness::{Live, Offline, Stale, Waiting};
+        for (has_reading, silent_before, pause, expected, keeps_history) in [
+            (true, 0, 600, Stale, false),
+            (true, 0, 0, Live, true),
+            (true, 40, 600, Offline, false),
+            (false, 0, 600, Waiting, false),
+            (false, 40, 600, Offline, false),
+        ] {
+            let [silent_before, pause] = [silent_before, pause].map(Duration::from_secs);
+            let mut feed = host_feed();
+            if has_reading {
+                feed.record_feed_poll(Ok(host_reading(12.)));
+            }
+            let paused_at = Instant::now() - pause;
+            feed.silent_since = paused_at - silent_before;
+            feed.resume_after_pause(paused_at);
+            assert_eq!(feed.feed_freshness().0, expected, "{silent_before:?}");
+            assert_eq!(!feed.history.cpu_percent.is_empty(), keeps_history);
+            // The server does not answer after the pause.
+            feed.silent_since -= offline_after(feed.spec.poll_interval);
+            assert_eq!(feed.feed_freshness().0, Offline);
+        }
     }
 }
