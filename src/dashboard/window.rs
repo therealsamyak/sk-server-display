@@ -153,7 +153,7 @@ impl StatusDisplayApp {
         let app = cx.new(|cx| {
             let display_subscription = Self::observe_display_changes(cx);
             #[cfg(target_os = "linux")]
-            let (wayland_layout, wayland_output_task) = Self::observe_wayland_layout(&settings, cx);
+            let wayland_output_task = Self::observe_wayland_layout(&settings, cx);
             Self {
                 board,
                 carousel,
@@ -176,7 +176,7 @@ impl StatusDisplayApp {
                 wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
                 #[cfg(target_os = "linux")]
-                wayland_layout,
+                wayland_layout: None,
                 #[cfg(target_os = "linux")]
                 _wayland_output_task: wayland_output_task,
             }
