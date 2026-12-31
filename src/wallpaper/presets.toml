@@ -1,0 +1,694 @@
+# The built-in presets in gallery order. Colors and areas are picked by hand for each
+# wallpaper: colors from the art, and panels where the art is quiet. The fields and their
+# defaults are in `PresetRow` in style.rs.
+
+[[preset]]
+id = "plain"
+background = 0x111b27
+panel = [0x172535, 1.0]
+text = [0xeef1f4, 0x9aa4af, 0x5f6873]
+status = [0x3fb950, 0xd29922, 0xf85149]
+traffic = { info = 0x58a6ff, send = 0xbc8cff }
+overlays = { scrim = [0x000000, 0.0], panel_border = [0xffffff, 0.1], track = [0xffffff, 0.1] }
+heading = { clock = 0xffffff, date = 0xffffff }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.3, 0.3] }
+
+[[preset]]
+id = "hills"
+background = 0x10151c
+panel = [0x0c1016, 0.78]
+text = [0xeef1f4, 0x9aa4af, 0x5f6873]
+status = [0x3fb950, 0xd29922, 0xf85149]
+traffic = { info = 0x58a6ff, send = 0xbc8cff }
+overlays = { scrim = [0x000000, 0.28], panel_border = [0xffffff, 0.1], track = [0xffffff, 0.1] }
+heading = { clock = 0xffffff, date = 0xffffff }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "yolanda-kokomi"
+background = 0x060f33
+panel = [0x0a1540, 0.76]
+text = [0xe8ecff, 0xa6b0dc, 0x6a75a8]
+status = [0x6fd6c0, 0xf2c46d, 0xff6b8a]
+traffic = { info = 0x8fb4ff, send = 0xf3b6d0, receive = 0x7fc8ff }
+overlays = { scrim = [0x010c2b, 0.08], panel_border = [0x8290d0, 0.24], track = [0xc2c8ea, 0.14] }
+heading = { clock = 0xeef1ff, date = 0xc2c8ea }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "yolanda-nilou"
+background = 0x0e0e1d
+panel = [0x0b0b1a, 0.72]
+text = [0xf4e9d8, 0xc4ab8c, 0x7d6a58]
+status = [0x7cc9a6, 0xf0b85a, 0xff6a5c]
+traffic = { info = 0x5fb8c8, send = 0xe8875a }
+overlays = { scrim = [0x030316, 0.1], panel_border = [0xd0b99a, 0.36], track = [0xd0b99a, 0.16] }
+heading = { clock = 0xeaca8f, date = 0xe9dfd0 }
+font = { face = "serif", radius = 2, clock_size = 120 }
+layout = { widths = [0.24, 0.24], left = "others" }
+
+[[preset]]
+id = "yolanda-raiden"
+background = 0x06041e
+panel = [0x15123d, 0.71]
+text = [0xf1ebff, 0xb9a8dc, 0x6f6296]
+status = [0x8be0c0, 0xf5c26b, 0xff6b8b]
+traffic = { info = 0xb48cff, send = 0xd4a2ff, receive = 0x9fb8ff }
+overlays = { scrim = [0x06041e, 0.1], panel_border = [0x8d78b1, 0.2], track = [0xd4c2e7, 0.14] }
+heading = { date = 0xeee8f6 }
+font = { face = "sans", radius = 6 }
+layout = { widths = [0.23, 0.24] }
+
+[[preset]]
+id = "yolanda-acheron"
+background = 0x080304
+panel = [0x0a0708, 0.82]
+text = [0xf2f0f2, 0xa09ba8, 0x625c66]
+status = [0xe9e8e9, 0xd9a441, 0xe5383b]
+traffic = { info = 0xa09ba8, send = 0x8f7fa8, receive = 0xc9c4d0 }
+overlays = { scrim = [0x000000, 0.12], panel_border = [0xffffff, 0.12], track = [0xffffff, 0.12] }
+heading = { clock = 0xffffff, date = 0xf29e9f }
+font = { face = "mono" }
+layout = { widths = [0.25, 0.25] }
+
+[[preset]]
+id = "yolanda-nahida"
+shade = "light"
+background = 0x6ab9cc
+panel = [0xf4fbf2, 0.84]
+text = [0x17352b, 0x4b6b5c, 0x8aa396]
+status = [0x2e9b57, 0xb87400, 0xd0393b]
+traffic = { info = 0x2a86b0, send = 0xc0548a }
+overlays = { panel_border = [0x2f5d45, 0.16] }
+heading = { clock = 0x17402f, date = 0x17402f }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27], clock = "bottom", left = "others" }
+
+[[preset]]
+id = "yolanda-fugue"
+background = 0x19141b
+panel = [0x1c1418, 0.78]
+text = [0xfbeee2, 0xc9a998, 0x7e6660]
+status = [0x9ccf7a, 0xf3b04a, 0xff6a55]
+traffic = { info = 0xf3cca6, send = 0xe0604a }
+overlays = { scrim = [0x000000, 0.08], panel_border = [0xf3cca6, 0.16], track = [0xf3cca6, 0.12] }
+heading = { clock = 0xfbe3c6, date = 0xf3cca6 }
+font = { face = "sans", radius = 10 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "yolanda-aglaea"
+background = 0x1a1513
+panel = [0x17110c, 0.7]
+text = [0xfdf7e1, 0xcdb89c, 0x85735e]
+status = [0xb5d48a, 0xf2c14e, 0xff7a5c]
+traffic = { info = 0xe8cf9a, send = 0xb8c4d6, receive = 0xf6dfa6 }
+overlays = { scrim = [0x000000, 0.06], panel_border = [0xdec8ac, 0.22], track = [0xdec8ac, 0.14] }
+heading = { clock = 0xfdf3d6, date = 0xe8d9c5 }
+font = { face = "serif", radius = 4, clock_size = 128 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "yolanda-evernight"
+shade = "light"
+background = 0x898c9d
+panel = [0xf3f1f4, 0.88]
+text = [0x2a1418, 0x6b5458, 0xa0939a]
+status = [0x2f8f5b, 0xb8720a, 0xb3202e]
+traffic = { info = 0x4a5f9a, send = 0x8a5a9a }
+overlays = { scrim = [0xffffff, 0.04], panel_border = [0x742a2b, 0.28] }
+heading = { clock = 0x2c171d, date = 0x4d161c }
+font = { face = "serif", radius = 2 }
+layout = { widths = [0.24, 0.24], clock = "bottom" }
+
+[[preset]]
+id = "yolanda-yaoguang"
+background = 0x071b29
+panel = [0x06212a, 0.73]
+text = [0xeef6f0, 0xa9c2bb, 0x5f7c78]
+status = [0x6fdcb4, 0xf2c14e, 0xff6f7d]
+traffic = { info = 0x5fc4e0, send = 0xf2b84a }
+overlays = { scrim = [0x000000, 0.06], panel_border = [0xe5e0bc, 0.18], track = [0xe5e0bc, 0.12] }
+heading = { clock = 0xf6e7b8, date = 0xccdbd6 }
+font = { face = "sans", radius = 8 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "furina-balloon"
+shade = "light"
+background = 0xcfd9d7
+panel = [0xeef3f1, 0.9]
+text = [0x24323a, 0x566a6e, 0x97a6a8]
+status = [0x2f7d5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x3d7f8c, send = 0xc0524a }
+heading = { clock = 0x253237, date = 0x252d2f }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "rosaria-ruins"
+background = 0x1f2528
+panel = [0x151b1e, 0.72]
+text = [0xe6edf2, 0xa2adb6, 0x5f6a72]
+status = [0x8fd0b0, 0xe8c06a, 0xff6b62]
+traffic = { info = 0x7fc4e8, send = 0xe06a62 }
+heading = { date = 0xf2f4f5 }
+font = { face = "sans", radius = 4 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "lumine-cathedral"
+background = 0x3a302b
+panel = [0x2a221e, 0.75]
+text = [0xfbf5ea, 0xdcc8b0, 0x8f8072]
+status = [0xa6d6a0, 0xf2c46d, 0xff7a6a]
+traffic = { info = 0xe8c77a, send = 0xf0a070 }
+heading = { clock = 0x2c220d, date = 0x2c230d }
+font = { face = "serif", radius = 2 }
+layout = { widths = [0.24, 0.24], clock = "bottom" }
+
+[[preset]]
+id = "ayaka-moonlit"
+background = 0x0e131e
+panel = [0x0b111c, 0.72]
+text = [0xe9eef7, 0xa8b4c8, 0x5d6a80]
+status = [0x8fd6b8, 0xf0c46a, 0xff6b78]
+traffic = { info = 0x7fb0e8, send = 0xd65a6a }
+heading = { date = 0xe2e6ed }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.24, 0.25] }
+
+[[preset]]
+id = "keqing-wedding"
+shade = "light"
+background = 0xbbcae5
+panel = [0xf7f5fb, 0.84]
+text = [0x2a2347, 0x5f5689, 0xa6a0c4]
+status = [0x2f8a5a, 0xa86a10, 0xc0394b]
+traffic = { info = 0x6d5cc0, send = 0x3f8fc0 }
+heading = { clock = 0x2b2250, date = 0x232033 }
+font = { face = "sans", radius = 14 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "bronya-snow"
+shade = "light"
+background = 0xa2b9d3
+panel = [0xf3f6fb, 0.85]
+text = [0x1e2a4a, 0x4e5d82, 0x98a4c0]
+status = [0x2f8a5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x2f5fb0, send = 0xb8862c }
+heading = { clock = 0xeef1f8, date = 0xe0e3ec }
+font = { face = "sans", radius = 6 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "fu-xuan-stars"
+background = 0x121732
+panel = [0x151a3a, 0.72]
+text = [0xefeaff, 0xbcb6dd, 0x6f6a9a]
+status = [0x8be0c0, 0xf5c26b, 0xff6b8b]
+traffic = { info = 0xa68cff, send = 0xf2a9d8 }
+heading = { date = 0xe4e2f1 }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "nahida-forest"
+background = 0x2c3018
+panel = [0x1f2614, 0.72]
+text = [0xf3f2e2, 0xcfd4a8, 0x7f8a5a]
+status = [0xb6e36a, 0xf2c97a, 0xff7a6a]
+traffic = { info = 0xb6e36a, send = 0xf2c97a }
+heading = { clock = 0xf8f6e4, date = 0xeff0e2 }
+font = { face = "sans", radius = 16 }
+layout = { widths = [0.25, 0.27], clock = "bottom" }
+
+[[preset]]
+id = "focalors-blossom"
+shade = "light"
+background = 0xb6d0f1
+panel = [0xf4f9ff, 0.84]
+text = [0x14284a, 0x4a628c, 0x98aac8]
+status = [0x2f8a5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x2f6fd0, send = 0x3aa0b8 }
+heading = { clock = 0x111e3a, date = 0x2b3952 }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "kirara-delivery"
+shade = "light"
+background = 0xd4cac9
+panel = [0xfbf7f2, 0.9]
+text = [0x2d3550, 0x5e678b, 0xa8aec4]
+status = [0x3f9a52, 0xa86a10, 0xc0392b]
+traffic = { info = 0x3f9a52, send = 0xd86a8a }
+heading = { clock = 0x364067, date = 0x4e5673 }
+font = { face = "sans", radius = 16 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "furina-sky"
+background = 0x314da1
+panel = [0x14245a, 0.72]
+text = [0xf5f9ff, 0xc8daf2, 0x8aa6d0]
+status = [0x8fe0c0, 0xffd98a, 0xff7a8a]
+traffic = { info = 0x9fd2ff, send = 0xffd98a }
+heading = { clock = 0x193459, date = 0x0f1f35 }
+font = { face = "serif", radius = 12 }
+layout = { widths = [0.25, 0.27], clock = "bottom" }
+
+[[preset]]
+id = "ruan-mei-blossom"
+shade = "light"
+background = 0xe6cfd8
+panel = [0xfff6f8, 0.84]
+text = [0x3a2a3c, 0x6e5a70, 0xb09aa8]
+status = [0x2f8a5a, 0xa86a10, 0xc0394b]
+traffic = { info = 0x2f8a9a, send = 0xd0708e }
+heading = { clock = 0x423548, date = 0x4e4050 }
+font = { face = "serif", radius = 10 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "mavuika-ride"
+shade = "light"
+background = 0xcfc4ae
+panel = [0xfbf6ee, 0.9]
+text = [0x3a2a22, 0x7a6250, 0xb4a28e]
+status = [0x2f8a5a, 0xb06d00, 0xc62828]
+traffic = { info = 0x2f8f94, send = 0xd2502a }
+heading = { clock = 0x412f28, date = 0x43362c }
+font = { face = "sans", radius = 8 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "castorice-garden"
+background = 0x42428b
+panel = [0x23224f, 0.76]
+text = [0xf3eff7, 0xc9c2ea, 0x8a84bc]
+status = [0x8fe0c0, 0xf5c26b, 0xff6b8b]
+traffic = { info = 0xb9a6ff, send = 0xf2a8c8 }
+heading = { date = 0xd8d3f0 }
+font = { face = "serif", radius = 14 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "yae-mist"
+shade = "light"
+background = 0xbdbdba
+panel = [0xf6f5f3, 0.84]
+text = [0x2f2626, 0x6b5a58, 0xa9a09e]
+status = [0x3a8a5a, 0xa86a10, 0xb23a48]
+traffic = { info = 0xb23a48, send = 0xd97a8a }
+heading = { clock = 0x432327, date = 0x5f1f26 }
+font = { face = "serif", radius = 2 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "shenhe-lanterns"
+background = 0x3a2a22
+panel = [0x2a1d16, 0.72]
+text = [0xfff3e4, 0xe0c2a2, 0x9a7c62]
+status = [0xa6d6a0, 0xffcf7a, 0xff7a6a]
+traffic = { info = 0xffcf7a, send = 0x8fc8e8 }
+heading = { date = 0xf8f2eb }
+font = { face = "serif", radius = 8 }
+layout = { widths = [0.23, 0.23] }
+
+[[preset]]
+id = "furina-deep"
+background = 0x1a2c4f
+panel = [0x0f1f3a, 0.72]
+text = [0xe8f8fa, 0xa8d4da, 0x5f8a9a]
+status = [0x7fe0c0, 0xf2c46d, 0xff7a8a]
+traffic = { info = 0x3ac8d0, send = 0x9ad0ff }
+heading = { date = 0xe1f0f2 }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "kafka-ruins"
+background = 0x1b1a1f
+panel = [0x18171c, 0.72]
+text = [0xeef0f6, 0xb4b8c8, 0x6c6f80]
+status = [0x9fd0b0, 0xe8c06a, 0xff5a6a]
+traffic = { info = 0xe06a9a, send = 0x9da6be }
+heading = { date = 0xfbecf2 }
+font = { face = "mono" }
+layout = { widths = [0.24, 0.25] }
+
+[[preset]]
+id = "march-shrine"
+background = 0x2c282f
+panel = [0x221d22, 0.72]
+text = [0xf8efe8, 0xd4b8aa, 0x8a7068]
+status = [0xa6d6a0, 0xf0b27a, 0xff6b6b]
+traffic = { info = 0xf0b27a, send = 0xe88aa0 }
+heading = { clock = 0xfff4ea, date = 0xf2eae6 }
+font = { face = "serif", radius = 10 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "acheron-rain"
+background = 0x332c2e
+panel = [0x1e1a1b, 0.72]
+text = [0xf4f0f0, 0xc8bcbc, 0x7a6e70]
+status = [0x9fd0b0, 0xe8c06a, 0xe04a5a]
+traffic = { info = 0xe04a5a, send = 0xc8bcbc }
+heading = { date = 0xf8d9dc }
+font = { face = "mono" }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "odette-stars"
+background = 0x0a0c22
+panel = [0x0c1030, 0.74]
+text = [0xe8f1fc, 0xa9c2e6, 0x5a6dab]
+status = [0x8fe0c0, 0xf2c46d, 0xff7a8a]
+traffic = { info = 0x8bb3eb, send = 0xd0a6f0 }
+heading = { clock = 0xeef5ff }
+font = { face = "serif", radius = 12 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "yaoguang-masks"
+background = 0x1c1e43
+panel = [0x1a1838, 0.74]
+text = [0xf4eef2, 0xc2b6c8, 0x7a6a86]
+status = [0x8fe0c0, 0xe8c84a, 0xff6a5a]
+traffic = { info = 0xf0a060, send = 0xe8c84a }
+heading = { clock = 0xfff4ec, date = 0xfaddc6 }
+font = { face = "sans" }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "jingliu-moon"
+background = 0x0d1642
+panel = [0x0e1640, 0.74]
+text = [0xeef1f6, 0xa0b3d6, 0x5f70b0]
+status = [0x8fe0c0, 0xf2c46d, 0xff6b78]
+traffic = { info = 0x7fd0ff, send = 0xc8d4ff }
+heading = { clock = 0xffffff, date = 0xecf0f7 }
+font = { face = "serif", radius = 8 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "lumine-stars"
+background = 0x222346
+panel = [0x1c2246, 0.74]
+text = [0xf8f4f0, 0xc9d5eb, 0x6a7fae]
+status = [0x9fe0b0, 0xf2d28a, 0xff7a7a]
+traffic = { info = 0xf2d28a, send = 0x9fc0ff }
+heading = { clock = 0xfff8ee, date = 0xe5ebf5 }
+font = { face = "serif", radius = 10 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "march-meteor"
+background = 0x4b3c65
+panel = [0x352a4c, 0.74]
+text = [0xfbf1f8, 0xd8c2dc, 0x8f7aa4]
+status = [0x8fe0c0, 0xf5c26b, 0xff6b8b]
+traffic = { info = 0x8fd0ff, send = 0xf2a0c8 }
+heading = { clock = 0xfff6fb, date = 0xfbe1ee }
+font = { face = "sans", radius = 14 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "fu-xuan-orbit"
+background = 0x231d32
+panel = [0x211a30, 0.74]
+text = [0xf6eef6, 0xdcc0d1, 0x8e7a9c]
+status = [0x8fe0c0, 0xe8c86a, 0xff6b8b]
+traffic = { info = 0xe8c86a, send = 0xe08ad8 }
+heading = { clock = 0xfff6fb, date = 0xf8f3f6 }
+font = { face = "serif", radius = 8 }
+layout = { widths = [0.24, 0.22] }
+
+[[preset]]
+id = "firefly-meadow"
+background = 0x181822
+panel = [0x141a18, 0.74]
+text = [0xeef2e6, 0xb8c8a8, 0x6a7a62]
+status = [0xb6e36a, 0xe8d07a, 0xff7a6a]
+traffic = { info = 0xe8f0a0, send = 0x9fd0c0 }
+heading = { clock = 0xf6f8ea, date = 0xcbd7bf }
+font = { face = "sans", radius = 12 }
+layout = { widths = [0.24, 0.25] }
+
+[[preset]]
+id = "mualani-sky"
+shade = "light"
+background = 0x7fabdf
+panel = [0xf4f9ff, 0.85]
+text = [0x182a4a, 0x4a628c, 0x98aac8]
+status = [0x2f8a5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x1f8fb0, send = 0xe0704a }
+heading = { clock = 0x12233d, date = 0x0c1017 }
+font = { face = "sans", radius = 16 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "ayaka-frost"
+shade = "light"
+background = 0x9fb7e9
+panel = [0xf5f9ff, 0.84]
+text = [0x1e2a5a, 0x4f5f96, 0x9aa8cc]
+status = [0x2f8a5a, 0xa86a10, 0xc8405a]
+traffic = { info = 0x3a5ac0, send = 0xc8405a }
+heading = { clock = 0x26306a, date = 0x2e3757 }
+font = { face = "serif", radius = 12 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "robin-snow"
+background = 0x283660
+panel = [0x1e2850, 0.81]
+text = [0xf0f2f5, 0xbec2d7, 0x7d88b0]
+status = [0x8fe0c0, 0xf2c46d, 0xff6a6a]
+traffic = { info = 0x9fb8ff, send = 0xe06a6a }
+heading = { clock = 0xffffff, date = 0xf0f1f6 }
+font = { face = "sans", radius = 10 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "march-fireworks"
+background = 0x292d39
+panel = [0x24242e, 0.76]
+text = [0xfbf1ea, 0xe0beac, 0x978786]
+status = [0xa6d6a0, 0xf2d27a, 0xff7a6a]
+traffic = { info = 0xf2d27a, send = 0xc8a8f0 }
+heading = { clock = 0xfff6ee, date = 0xefddd4 }
+font = { face = "sans", radius = 10 }
+layout = { widths = [0.24, 0.22] }
+
+[[preset]]
+id = "firefly-sunrise"
+background = 0x4e3a30
+panel = [0x3a2a24, 0.74]
+text = [0xfff4e6, 0xf3d4b0, 0xa8846a]
+status = [0x8fd0a0, 0xf3d495, 0xff7a6a]
+traffic = { info = 0xf3d495, send = 0x8fd0a0 }
+heading = { clock = 0xfff8ec, date = 0xfcf4e3 }
+font = { face = "serif", radius = 8 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "firefly-dusk"
+background = 0x3e355f
+panel = [0x2e2850, 0.74]
+text = [0xf8f2ff, 0xcdb6eb, 0x8a7aa8]
+status = [0x7fd0c0, 0xf2d28a, 0xff7a8a]
+traffic = { info = 0xf2d28a, send = 0x7fd0c0 }
+heading = { clock = 0x5a1a5a, date = 0x401f6b }
+font = { face = "sans", radius = 14 }
+layout = { widths = [0.23, 0.24] }
+
+[[preset]]
+id = "castorice-butterflies"
+background = 0x363d51
+panel = [0x2a3044, 0.85]
+text = [0xeef2f8, 0xaabcd6, 0x6e7c98]
+status = [0x8fe0c0, 0xf2c46d, 0xff6b8b]
+traffic = { info = 0xc6a6ff, send = 0xe8a8d0 }
+heading = { clock = 0x121a25, date = 0x212f43 }
+font = { face = "serif", radius = 12 }
+layout = { widths = [0.24, 0.24], clock = "bottom" }
+
+[[preset]]
+id = "castorice-ruins"
+background = 0x383965
+panel = [0x30315a, 0.74]
+text = [0xf2f0ff, 0xc4c0e6, 0x8a85ba]
+status = [0x9fe0c0, 0xf2d08a, 0xff7a8a]
+traffic = { info = 0xe8e6ff, send = 0xf0a8c8 }
+heading = { clock = 0xffffff, date = 0xe1dff2 }
+font = { face = "mono" }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "trailblazers-orbit"
+background = 0x232a3d
+panel = [0x1d2233, 0.72]
+text = [0xe8ecf5, 0xa9b3c9, 0x6c7590]
+status = [0x9fdcc0, 0xe8c87a, 0xff7d7d]
+traffic = { info = 0x9ec3f0, send = 0xe0a3c8 }
+heading = { clock = 0xf4f6fb, date = 0xf2f3f7 }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "cyrene-bow"
+background = 0x2a0f24
+panel = [0x260c22, 0.73]
+text = [0xf8e6f1, 0xd4a8c4, 0x8f6283]
+status = [0xa8e0c4, 0xf2c98a, 0xff7a90]
+traffic = { info = 0xf1cfe6, send = 0xf08ac4, receive = 0xe8b6d6 }
+heading = { clock = 0xfff4fa, date = 0x3f1f34 }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "pearl-water"
+background = 0x1f3442
+panel = [0x1a2d3a, 0.82]
+text = [0xe6f2f4, 0xa1bec3, 0x6a8891]
+status = [0x9fe0c8, 0xf0d28a, 0xff8a80]
+traffic = { info = 0x8fd3e6, send = 0xe9a0b0 }
+heading = { clock = 0xf5fbfc, date = 0xe0eaec }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "stelle-shards"
+background = 0x25273f
+panel = [0x1f2238, 0.75]
+text = [0xeceaf4, 0xb4b2c6, 0x75738f]
+status = [0xa0dcc0, 0xf0cc7a, 0xff7a7a]
+traffic = { info = 0xa9b8f0, send = 0xe9a46a }
+heading = { clock = 0xfff8e6, date = 0xe9e2cf }
+font = { face = "sans", radius = 4 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "sparxie-stage"
+background = 0x3d1c25
+panel = [0x4a1f2c, 0.72]
+text = [0xfff0f3, 0xeab9c4, 0xa8737f]
+status = [0xa8e6c8, 0xffd28a, 0xff5c5c]
+traffic = { info = 0xffd0dc, send = 0xff7a92, receive = 0xffc2d1 }
+heading = { clock = 0xffffff, date = 0xf5dfe4 }
+font = { face = "sans", radius = 8 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "kafka-city"
+background = 0x261829
+panel = [0x1f1322, 0.74]
+text = [0xf5e8f2, 0xc8a9c4, 0x86688a]
+status = [0x9fe0c4, 0xf2cf8a, 0xff6f86]
+traffic = { info = 0xe8a6dc, send = 0xff7ab8, receive = 0xd9a8f0 }
+heading = { clock = 0xffffff, date = 0xdcc8d9 }
+font = { face = "sans", radius = 4 }
+layout = { widths = [0.25, 0.27], clock = "bottom" }
+
+[[preset]]
+id = "aglaea-meadow"
+shade = "light"
+background = 0x9cc5f6
+panel = [0xf3f7fc, 0.9]
+text = [0x273347, 0x55657d, 0x93a0b3]
+status = [0x2f7d5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x3a6ea8, send = 0xb0606a }
+heading = { date = 0x394353 }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "castorice-violet"
+background = 0x2a1f55
+panel = [0x241a4a, 0.72]
+text = [0xf3eeff, 0xcbbcec, 0x8a7cb8]
+status = [0xa0e2c6, 0xf2d48e, 0xff7a96]
+traffic = { info = 0xd8c8ff, send = 0xf0a0e0, receive = 0xc6b0f5 }
+heading = { clock = 0xffffff }
+font = { face = "sans-mono", radius = 8 }
+layout = { widths = [0.27, 0.27] }
+
+[[preset]]
+id = "cyrene-flowers"
+shade = "light"
+background = 0xf2d7d7
+panel = [0xfff7f5, 0.85]
+text = [0x4a2a3a, 0x7d5869, 0xb496a3]
+status = [0x2f7d5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x6a5a9c, send = 0xc0607a }
+overlays = { panel_border = [0x5a3346, 0.16], track = [0x5a3346, 0.12] }
+heading = { clock = 0x321c27, date = 0x251a1f }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "robin-concert"
+background = 0x1e1b3d
+panel = [0x1a1838, 0.73]
+text = [0xeeeaff, 0xb8b0d8, 0x7a7399]
+status = [0x9fdcc4, 0xf0cf86, 0xff7c8c]
+traffic = { info = 0xa6b8ff, send = 0xd6a6f0 }
+heading = { clock = 0xffffff, date = 0xe3e0f0 }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "sparkle-maple"
+background = 0x3a2530
+panel = [0x2e1d27, 0.74]
+text = [0xfbeee4, 0xe0b9a6, 0x9c7a73]
+status = [0xa6dcb8, 0xf6c06a, 0xff6a5a]
+traffic = { info = 0xf6be98, send = 0xe38a69 }
+heading = { clock = 0xfff4ea, date = 0xeed8cd }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "acheron-eclipse"
+background = 0x161112
+panel = [0x120d0e, 0.78]
+text = [0xeeeff6, 0xa6a9b8, 0x676a78]
+status = [0xb8d8c8, 0xe0c890, 0xff4a55]
+traffic = { info = 0xc8cce0, send = 0xd22a3a }
+overlays = { panel_border = [0xe8e9f5, 0.2] }
+heading = { clock = 0xffffff, date = 0xdedfe5 }
+font = { face = "mono" }
+layout = { widths = [0.24, 0.24] }
+
+[[preset]]
+id = "hunters-daylight"
+shade = "light"
+background = 0xe6d8e6
+panel = [0xfcf8fa, 0.86]
+text = [0x2a2f5e, 0x5c5f8c, 0x9a9bbb]
+status = [0x2f7d5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x4a5fb0, send = 0xb0407a }
+overlays = { panel_border = [0x2e3466, 0.16], track = [0x2e3466, 0.12] }
+heading = { clock = 0x111327, date = 0x1e1f2d }
+font = { face = "sans", radius = 4 }
+layout = { widths = [0.25, 0.27] }
+
+[[preset]]
+id = "lumine-linen"
+shade = "light"
+background = 0xf4efea
+panel = [0xfffcf8, 0.86]
+text = [0x2e2b3c, 0x645f72, 0xa7a2b0]
+status = [0x2f7d5a, 0xa86a10, 0xc0392b]
+traffic = { info = 0x4a5a8a, send = 0xb0705a }
+overlays = { panel_border = [0x3a3548, 0.16], track = [0x3a3548, 0.12] }
+heading = { clock = 0xf4f4f7, date = 0xf5f3f1 }
+font = { face = "serif", radius = 4 }
+layout = { widths = [0.25, 0.27] }

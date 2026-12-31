@@ -52,6 +52,21 @@ impl StatusTheme {
         clock,
         date,
     );
+
+    /// Theme for the values of an old reading, which are gray.
+    pub fn dimmed(self) -> Self {
+        let StylePalette { muted, faint, .. } = self.0;
+        Self(StylePalette {
+            text: muted,
+            ok: faint,
+            warn: faint,
+            bad: faint,
+            info: faint,
+            receive: faint,
+            send: faint,
+            ..self.0
+        })
+    }
 }
 
 /// Scale function: design pixels to window pixels.

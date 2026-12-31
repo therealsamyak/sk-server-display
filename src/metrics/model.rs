@@ -2,7 +2,7 @@
 
 use time::OffsetDateTime;
 
-use super::agent_usage::UsageReading;
+use super::agent_usage::UsageSummary;
 
 /// Host metrics from one machine: CPU, memory, disk, temperature, and uptime.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,6 +37,19 @@ pub struct HostProcess {
     pub cpu_percent: f32,
     /// Resident memory, in bytes.
     pub memory_bytes: u64,
+}
+
+/// Sorts the processes by CPU use and keeps those that the btop window shows.
+pub fn busiest_processes(processes: impl Iterator<Item = HostProcess>) -> Vec<HostProcess> {
+    let mut processes: Vec<_> = processes.collect();
+    processes.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then(b.memory_bytes.cmp(&a.memory_bytes))
+            .then(a.pid.cmp(&b.pid))
+    });
+    processes.truncate(HOST_PROCESS_LIMIT);
+    processes
 }
 
 /// Service health state, as Uptime Kuma reports it.
@@ -207,8 +220,8 @@ pub enum FeedData {
     Tailnet(Vec<TailnetDevice>),
     /// One host card without metrics: its Tailscale presence.
     HostPresence(HostPresence),
-    /// Coding agent tokens of the last seven days.
-    Usage(Box<UsageReading>),
+    /// Coding agent tokens, or why the source gave none. The card shows both.
+    Usage(Result<Box<UsageSummary>, &'static str>),
 }
 
 /// Host presence: a host card from Tailscale, for a host that gives no
@@ -241,27 +254,29 @@ mod tests {
         ServiceHealth::new(1, "Example".into(), heartbeats)
     }
 
-    fn start(minute: i64, may_be_earlier: bool) -> Option<OutageStart> {
-        Some(OutageStart {
-            at: FIRST_CHECK + Duration::minutes(minute),
-            may_be_earlier,
-        })
+    /// Minute of the outage start, and whether it may be earlier.
+    fn outage(service: &ServiceHealth) -> Option<(i64, bool)> {
+        let start = service.outage_start?;
+        Some((
+            (start.at - FIRST_CHECK).whole_minutes(),
+            start.may_be_earlier,
+        ))
     }
 
     #[test]
     fn outage_starts_at_the_first_failed_check_of_the_last_run() {
         for (states, expected) in [
-            (&[Up, Down, Up, Down, Down][..], start(3, false)),
-            (&[Up, Pending, Pending, Down], start(1, false)),
-            (&[Down, Maintenance, Down], start(2, false)),
-            (&[Pending, Down, Down], start(0, true)),
+            (&[Up, Down, Up, Down, Down][..], Some((3, false))),
+            (&[Up, Pending, Pending, Down], Some((1, false))),
+            (&[Down, Maintenance, Down], Some((2, false))),
+            (&[Pending, Down, Down], Some((0, true))),
             (&[Down, Down, Up], None),
             (&[Up, Pending], None),
             (&[Down, Maintenance], None),
             (&[Down, Unknown], None),
             (&[], None),
         ] {
-            assert_eq!(service(0, states).outage_start, expected, "{states:?}");
+            assert_eq!(outage(&service(0, states)), expected, "{states:?}");
         }
     }
 
@@ -269,8 +284,8 @@ mod tests {
     fn outage_start_does_not_invent_a_missing_check_time() {
         let mut beats = service(0, &[Up, Down, Down]).heartbeats;
         beats[1].time = None;
-        let outage = |beats| ServiceHealth::new(1, String::new(), beats).outage_start;
-        assert_eq!(outage(beats.clone()), start(2, true));
+        let outage = |beats| outage(&ServiceHealth::new(1, String::new(), beats));
+        assert_eq!(outage(beats.clone()), Some((2, true)));
         beats[2].time = None;
         assert_eq!(outage(beats), None);
     }
@@ -281,13 +296,13 @@ mod tests {
         let next = |first, states| {
             let mut service = service(first, states);
             service.keep_outage_start(&known);
-            service.outage_start
+            outage(&service)
         };
-        assert_eq!(next(1, &[Down, Down, Down]), start(1, false));
-        assert_eq!(next(3, &[Down, Down, Down]), start(1, false));
+        assert_eq!(next(1, &[Down, Down, Down]), Some((1, false)));
+        assert_eq!(next(3, &[Down, Down, Down]), Some((1, false)));
         // The service can recover and fail again between two separate histories.
-        assert_eq!(next(4, &[Down, Down]), start(4, true));
-        assert_eq!(next(2, &[Down, Up, Down]), start(4, false));
+        assert_eq!(next(4, &[Down, Down]), Some((4, true)));
+        assert_eq!(next(2, &[Down, Up, Down]), Some((4, false)));
         assert_eq!(next(2, &[Down, Down, Up]), None);
     }
 }

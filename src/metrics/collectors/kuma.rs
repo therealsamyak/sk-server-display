@@ -8,19 +8,17 @@
 
 use std::collections::HashMap;
 
-use anyhow::Context as _;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 use crate::metrics::model::{ServiceHealth, ServiceHeartbeat, ServiceState};
 
-use super::request_metrics;
+use super::MetricsServer;
 
-#[derive(Clone, Debug)]
-pub struct KumaCollector {
-    pub base_url: String,
+#[derive(Clone, Debug, PartialEq)]
+pub struct KumaSource {
+    pub server: MetricsServer,
     pub status_page: String,
-    pub agent: ureq::Agent,
 }
 
 #[derive(Deserialize)]
@@ -44,8 +42,9 @@ struct KumaMonitor {
 
 #[derive(Deserialize)]
 struct KumaHeartbeats {
+    /// Checks of each monitor by its ID.
     #[serde(rename = "heartbeatList")]
-    heartbeats: HashMap<String, Vec<KumaHeartbeat>>,
+    heartbeats: HashMap<u64, Vec<KumaHeartbeat>>,
 }
 
 #[derive(Deserialize)]
@@ -54,58 +53,46 @@ struct KumaHeartbeat {
     time: String,
 }
 
-impl KumaHeartbeat {
-    fn to_service_heartbeat(&self) -> ServiceHeartbeat {
-        ServiceHeartbeat {
-            state: match self.status {
+impl From<&KumaHeartbeat> for ServiceHeartbeat {
+    fn from(beat: &KumaHeartbeat) -> Self {
+        Self {
+            state: match beat.status {
                 0 => ServiceState::Down,
                 1 => ServiceState::Up,
                 2 => ServiceState::Pending,
                 3 => ServiceState::Maintenance,
                 _ => ServiceState::Unknown,
             },
-            time: parse_kuma_time(&self.time),
+            time: parse_kuma_time(&beat.time),
         }
     }
 }
 
-impl KumaCollector {
-    fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
-        let url = format!("{}{path}{}", self.base_url, self.status_page);
-        request_metrics(&self.agent, &url)
-            .context("Uptime Kuma request failed")?
-            .body_mut()
-            .read_json()
-            .context("Uptime Kuma response is not valid")
+impl KumaSource {
+    fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
+        let path = format!("{path}{}", self.status_page);
+        let describe = |problem: &str| format!("Uptime Kuma {problem}");
+        self.server.get_json(&path, describe)
     }
 
-    /// Reads service health. This call blocks; run it on a background thread.
-    pub fn fetch_kuma_services(&self) -> anyhow::Result<Vec<ServiceHealth>> {
-        let page: KumaStatusPage = self.get("/api/status-page/")?;
-        let heartbeats: KumaHeartbeats = self.get("/api/status-page/heartbeat/")?;
+    pub fn read_services(&self) -> anyhow::Result<Vec<ServiceHealth>> {
+        let page = self.get("/api/status-page/")?;
+        let heartbeats = self.get("/api/status-page/heartbeat/")?;
         Ok(merge_kuma_services(page, &heartbeats))
     }
 }
 
 /// Joins the groups of the status page with the heartbeat history of their monitors.
 fn merge_kuma_services(page: KumaStatusPage, heartbeats: &KumaHeartbeats) -> Vec<ServiceHealth> {
+    let history = |monitor: &KumaMonitor| {
+        let checks = heartbeats.heartbeats.get(&monitor.id);
+        checks.into_iter().flatten().map(Into::into).collect()
+    };
     page.groups
         .into_iter()
         .filter(|group| !group.monitors.is_empty())
         .map(|group| {
-            let histories = group
-                .monitors
-                .iter()
-                .map(|monitor| {
-                    heartbeats
-                        .heartbeats
-                        .get(&monitor.id.to_string())
-                        .into_iter()
-                        .flatten()
-                        .map(KumaHeartbeat::to_service_heartbeat)
-                        .collect()
-                })
-                .collect();
+            let histories = group.monitors.iter().map(history).collect();
             ServiceHealth::new(group.id, group.name, combine_histories(histories))
         })
         .collect()
@@ -176,39 +163,38 @@ mod tests {
 
     #[test]
     fn merges_status_page_with_heartbeats() {
-        let page: KumaStatusPage = serde_json::from_str(
+        let page = serde_json::from_str(
             r#"{"publicGroupList": [
                 {"id": 1, "name": "Media", "monitorList": [{"id": 7, "name": "Media server"}]},
                 {"id": 2, "name": "Backup", "monitorList": [{"id": 9, "name": "Backup"}]},
                 {"id": 3, "name": "New", "monitorList": [{"id": 12, "name": "New"}]},
                 {"id": 4, "name": "Empty", "monitorList": []}
             ]}"#,
-        )
-        .unwrap();
-        let heartbeats: KumaHeartbeats = serde_json::from_str(
+        );
+        let heartbeats = serde_json::from_str(
             r#"{"heartbeatList": {
                 "7": [{"status": 0, "time": "2026-11-23 19:35:12.100", "msg": "old"},
                       {"status": 1, "time": "2026-11-23 19:36:12.660", "msg": ""}],
                 "9": [{"status": 0, "time": "2026-11-23 19:36:00", "msg": "timeout"}]
             }, "uptimeList": {"7_24": 1, "9_24": 0.875}}"#,
-        )
-        .unwrap();
-        let services = merge_kuma_services(page, &heartbeats);
-        let names: Vec<_> = services
-            .iter()
-            .map(|service| (service.id, service.name.as_str()))
-            .collect();
-        assert_eq!(names, [(1, "Media"), (2, "Backup"), (3, "New")]);
-        assert_eq!(services[0].state(), ServiceState::Up);
-        assert_eq!(services[0].heartbeats.len(), 2);
-        assert_eq!(services[0].heartbeats[0].state, ServiceState::Down);
-        assert_eq!(
-            services[0].heartbeats[1].time,
-            Some(datetime!(2026-11-23 19:36:12.66 UTC))
         );
-        assert_eq!(services[1].state(), ServiceState::Down);
-        assert_eq!(services[2].state(), ServiceState::Unknown);
-        assert!(services[2].heartbeats.is_empty());
+        let beat = |state, time| ServiceHeartbeat {
+            state,
+            time: Some(time),
+        };
+        let media = vec![
+            beat(ServiceState::Down, datetime!(2026-11-23 19:35:12.1 UTC)),
+            beat(ServiceState::Up, datetime!(2026-11-23 19:36:12.66 UTC)),
+        ];
+        let backup = vec![beat(ServiceState::Down, datetime!(2026-11-23 19:36 UTC))];
+        assert_eq!(
+            merge_kuma_services(page.unwrap(), &heartbeats.unwrap()),
+            [
+                ServiceHealth::new(1, "Media".into(), media),
+                ServiceHealth::new(2, "Backup".into(), backup),
+                ServiceHealth::new(3, "New".into(), Vec::new()),
+            ]
+        );
     }
 
     /// Checks of one monitor: the second of each check, and its state.

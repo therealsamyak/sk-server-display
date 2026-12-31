@@ -1,4 +1,4 @@
-//! Wallpaper gallery and slideshow editor.
+//! Settings: the wallpaper gallery, the slideshow editor and the Advanced page.
 
 mod advanced;
 mod controls;
@@ -16,44 +16,29 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
-    Subscription, Task, Window,
-};
-
-use crate::{
-    config::{CameraSleepConfig, ImportedWallpaper, StatusConfig, UpdatesConfig, WallpapersConfig},
-    platform::StatusPresence,
-    wallpaper::import::WallpaperId,
-    wallpaper::playlist::PlaylistChoice,
-    wallpaper::style::StatusStyleName,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle, Task,
+    Window,
 };
 
 use self::{
-    controls::{
-        ButtonTone, artwork_status, button, numeric_inputs, picker_column, picker_heading,
-        picker_heading_row, picker_scroll_bar, read_numeric_input, selected_tone,
-        validation_notice, wallpaper_card, wallpaper_grid, wallpaper_thumbnail,
-        wrapping_picker_row, write_numeric_inputs,
-    },
-    input::PickerInput,
-    slideshows::{INTERVAL_FIELDS, NameForm},
+    advanced::AdvancedPage,
+    controls::NumberForm,
+    import::ImportForm,
+    input::{InputKind, PickerInput},
+    slideshows::NameForm,
+};
+use super::{import::WallpaperId, playlist::PlaylistChoice, presets::PresetFiles};
+use crate::{
+    config::{CameraSleepConfig, ImportedWallpaper, StatusConfig, WallpapersConfig},
+    platform::StatusPresence,
 };
 
-const PICKER_BG: u32 = 0x10151e;
-const PICKER_SURFACE: u32 = 0x1a2330;
-const PICKER_HOVER: u32 = 0x2a394a;
-const PICKER_SELECTED: u32 = 0x203e54;
-const PICKER_BORDER: u32 = 0x364454;
-const PICKER_TEXT: u32 = 0xe8edf2;
-const PICKER_MUTED: u32 = 0xa3b3c4;
-const PICKER_FOCUS: u32 = 0x8dd6ff;
-const PICKER_ERROR: u32 = 0xffb3ab;
 /// One edit by the user. It runs on the newest settings in the file, so it must
 /// change nothing else.
 type WallpapersChange = Box<dyn Fn(&mut WallpapersConfig) -> anyhow::Result<()>>;
 type CameraSleepChange = Box<dyn Fn(&mut CameraSleepConfig)>;
 
-/// User actions that affect the status display or saved slideshow settings.
+/// User actions that affect the status display or saved settings.
 pub enum StatusPickerEvent {
     /// Open the wallpaper file chooser.
     Browse,
@@ -64,19 +49,19 @@ pub enum StatusPickerEvent {
     },
     /// Save one edit of Favorites or a custom slideshow.
     ChangeWallpapers(WallpapersChange),
-    /// Start playing the selected slideshow.
+    /// Start a slideshow, and save this time per slide.
     Play {
-        /// Slideshow to start.
         choice: PlaylistChoice,
-        /// Time per slide to save with the selection.
         interval: Option<NonZeroU32>,
     },
     /// Save and apply one camera sleep change.
     ChangeCameraSleep(CameraSleepChange),
-    /// Persist and apply the hide app icon choice.
-    SaveAppIcon { hidden: bool },
-    /// Persist and apply the release candidate choice.
-    SaveReleaseCandidates { enabled: bool },
+    SaveAppIcon {
+        hidden: bool,
+    },
+    SaveReleaseCandidates {
+        enabled: bool,
+    },
     /// Switch between fullscreen and a normal window.
     ToggleFullscreen,
     /// Start the dashboard again.
@@ -87,134 +72,126 @@ pub enum StatusPickerEvent {
     Cancel,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The open page with its unsaved input.
 enum PickerPage {
-    Styles,
-    Presets,
-    Import,
+    Gallery(GalleryKind),
+    Import(ImportForm),
     Slideshows,
-    AddStyles,
+    NameSlideshow(NameForm),
     Advanced,
 }
 
-enum WallpaperThumbnail {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GalleryKind {
+    Presets,
+    /// The solid background and the user's images.
+    Own,
+    /// Everything that the selected slideshow can take.
+    AddToSlideshow,
+}
+
+enum Thumbnail {
     Ready(Arc<RenderImage>),
     Failed,
 }
 
-/// Native style picker overlay, with a gallery and a slideshow editor.
+/// Settings overlay on the dashboard.
 pub struct StatusPicker {
-    active: WallpaperId,
-    presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-    thumbnails: HashMap<WallpaperId, WallpaperThumbnail>,
-    thumbnail_loader: Task<()>,
-    import: Option<import::WallpaperImportForm>,
-    wallpapers: WallpapersConfig,
     page: PickerPage,
+    /// The settings with the edits of the user, also while a save runs.
+    config: StatusConfig,
+    active: WallpaperId,
+    presets: Option<Arc<PresetFiles>>,
+    /// The slideshow that the user selected last.
     playlist: PlaylistChoice,
-    name_form: Option<NameForm>,
-    focus: FocusHandle,
-    name: Entity<PickerInput>,
-    interval: [Entity<PickerInput>; 3],
+    /// Its time per wallpaper, which the user can still edit.
+    interval: NumberForm<3>,
+    advanced: AdvancedPage,
     presence: Entity<StatusPresence>,
-    presence_timeout: [Entity<PickerInput>; 2],
-    presence_validation: Option<&'static str>,
-    active_hours: [Entity<PickerInput>; 4],
-    active_hours_validation: Option<&'static str>,
+    thumbnails: HashMap<PathBuf, Thumbnail>,
+    thumbnail_loader: Task<()>,
+    search: Entity<PickerInput>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    slideshow_names_scroll: ScrollHandle,
     /// Whether the status window is fullscreen. The dashboard sets it for each frame.
     pub(crate) status_fullscreen: bool,
-    /// Hide the Dock icon or taskbar button.
-    app_icon_hidden: bool,
-    updates: UpdatesConfig,
-    list_scroll: ScrollHandle,
-    slideshow_names_scroll: ScrollHandle,
-    /// Advanced and the import form, which never show together.
-    form_scroll: ScrollHandle,
-    search: Entity<PickerInput>,
-    search_query: String,
-    _search_changes: Subscription,
-    gallery_scroll: ScrollHandle,
-    validation: Option<&'static str>,
     save_error: Option<String>,
-    _presence_changes: Subscription,
 }
 
 impl EventEmitter<StatusPickerEvent> for StatusPicker {}
 
 impl StatusPicker {
-    /// Opens the style picker and starts decoding wallpaper thumbnails on a background thread.
+    /// Opens Settings and starts decoding wallpaper thumbnails on a background thread.
     pub fn new(
         active: WallpaperId,
-        presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-        config: &StatusConfig,
+        presets: Option<Arc<PresetFiles>>,
+        config: StatusConfig,
         presence: Entity<StatusPresence>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus = cx.focus_handle();
-        let presence_changes = cx.observe(&presence, |_, _, cx| cx.notify());
-        focus.focus(window, cx);
-        let page = if presets.is_some() {
-            PickerPage::Presets
-        } else {
-            PickerPage::Styles
-        };
-        let search =
-            cx.new(|cx| PickerInput::new("Search wallpapers", "Search wallpapers…", false, cx));
-        let search_changes = cx.observe(&search, |picker, input, cx| {
-            let query = input.read(cx).picker_input_text().trim().to_lowercase();
-            if picker.search_query != query {
-                picker.search_query = query;
-                picker.gallery_scroll.set_offset(Default::default());
-            }
-            cx.notify();
-        });
-        let mut picker = Self {
-            search,
-            search_query: String::new(),
-            _search_changes: search_changes,
-            active,
-            presets,
-            import: None,
-            thumbnails: HashMap::new(),
-            thumbnail_loader: Task::ready(()),
-            wallpapers: config.wallpapers.clone(),
-            page,
-            playlist: PlaylistChoice::Favorites,
-            name_form: None,
-            focus,
-            name: cx.new(|cx| PickerInput::new("Slideshow name", "Name", false, cx)),
-            interval: numeric_inputs(INTERVAL_FIELDS, cx),
-            presence,
-            presence_timeout: numeric_inputs(advanced::PRESENCE_TIMEOUT_FIELDS, cx),
-            presence_validation: None,
-            active_hours: numeric_inputs(advanced::ACTIVE_HOURS_FIELDS, cx),
-            active_hours_validation: None,
-            status_fullscreen: false,
-            app_icon_hidden: config.window.hide_app_icon,
-            updates: config.updates.clone(),
-            list_scroll: ScrollHandle::new(),
-            slideshow_names_scroll: ScrollHandle::new(),
-            form_scroll: ScrollHandle::new(),
-            gallery_scroll: ScrollHandle::new(),
-            validation: None,
-            save_error: None,
-            _presence_changes: presence_changes,
-        };
-        picker.reset_interval(window, cx);
-        picker.load_thumbnails(cx);
+        cx.observe(&presence, |_, _, cx| cx.notify()).detach();
         cx.on_release(|picker, cx| {
             picker
                 .presence
                 .update(cx, |presence, cx| presence.set_presence_preview(false, cx));
             for thumbnail in picker.thumbnails.values() {
-                if let WallpaperThumbnail::Ready(image) = thumbnail {
+                if let Thumbnail::Ready(image) = thumbnail {
                     cx.drop_image(image.clone(), None);
                 }
             }
         })
         .detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut picker = Self {
+            page: match presets {
+                Some(_) => PickerPage::Gallery(GalleryKind::Presets),
+                None => PickerPage::Gallery(GalleryKind::Own),
+            },
+            interval: NumberForm::for_interval(
+                config
+                    .wallpapers
+                    .slideshow_interval(&PlaylistChoice::Favorites),
+                cx,
+            ),
+            advanced: AdvancedPage::new(&config.camera_sleep, &presence, cx),
+            config,
+            active,
+            presets,
+            playlist: PlaylistChoice::Favorites,
+            presence,
+            thumbnails: HashMap::new(),
+            thumbnail_loader: Task::ready(()),
+            search: Self::empty_search(cx),
+            focus,
+            scroll: ScrollHandle::new(),
+            slideshow_names_scroll: ScrollHandle::new(),
+            status_fullscreen: false,
+            save_error: None,
+        };
+        picker.load_thumbnails(cx);
         picker
+    }
+
+    fn empty_search(cx: &mut Context<Self>) -> Entity<PickerInput> {
+        let search = cx.new(|cx| {
+            let (label, hint) = ("Search wallpapers", "Search wallpapers…");
+            PickerInput::new(label, hint, InputKind::Text, String::new(), cx)
+        });
+        let mut searched = String::new();
+        cx.observe(&search, move |picker, search, cx| {
+            // The input also notifies when only its cursor moves.
+            let text = search.read(cx).picker_input_text();
+            if searched != text {
+                searched = text.to_owned();
+                picker.scroll.set_offset(Default::default());
+            }
+            cx.notify();
+        })
+        .detach();
+        search
     }
 
     /// Restores keyboard focus when returning from a full-screen preview.
@@ -222,91 +199,75 @@ impl StatusPicker {
         self.focus.focus(window, cx);
     }
 
-    /// Shows the wallpaper settings in use again after a failed save.
-    pub(crate) fn show_saved_wallpapers(
-        &mut self,
-        wallpapers: WallpapersConfig,
-        cx: &mut Context<Self>,
-    ) {
-        // A failed rename keeps the slideshow in its place.
-        let index = self.selected_custom_slideshow();
-        self.wallpapers = wallpapers;
-        if self.wallpapers.slideshow_interval(&self.playlist).is_none() {
-            self.playlist = index
-                .and_then(|index| self.wallpapers.slideshows.get(index))
-                .map_or(PlaylistChoice::Favorites, |list| {
-                    PlaylistChoice::Custom(list.name.clone())
-                });
-        }
-        cx.notify();
-    }
-
-    /// Shows settings that changed in the file. Text that the user types in
-    /// another field stays.
-    pub(crate) fn show_changed_settings(
-        &mut self,
-        old: &StatusConfig,
-        new: &StatusConfig,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.app_icon_hidden = new.window.hide_app_icon;
-        self.updates = new.updates.clone();
-        self.show_changed_camera_sleep(&old.camera_sleep, &new.camera_sleep, window, cx);
-        cx.notify();
-    }
-
-    /// Shows wallpapers and slideshows that changed in the file.
-    pub(crate) fn show_changed_wallpapers(
+    /// Shows the settings in use after a failed save or a change in the file. A
+    /// field keeps the text that the user types, unless its own setting changed.
+    pub(crate) fn show_config(
         &mut self,
         active: WallpaperId,
-        presets: Option<Arc<HashMap<StatusStyleName, PathBuf>>>,
-        wallpapers: WallpapersConfig,
+        presets: Option<Arc<PresetFiles>>,
+        config: StatusConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.thumbnails.keys().map(|&id| {
-            let path = self.wallpaper_path(id).map(Path::to_owned);
-            (id, path)
-        });
-        let old_paths: Vec<_> = shown.collect();
-        let interval = self.wallpapers.slideshow_interval(&self.playlist);
+        let interval = self.config.wallpapers.slideshow_interval(&self.playlist);
+        let old = std::mem::replace(&mut self.config, config);
         self.active = active;
         self.presets = presets;
-        self.show_saved_wallpapers(wallpapers, cx);
-        if self.wallpapers.slideshow_interval(&self.playlist) != interval {
-            self.reset_interval(window, cx);
+        self.reconcile_playlist(&old.wallpapers);
+        if self.config.wallpapers.slideshow_interval(&self.playlist) != interval {
+            self.reset_interval(cx);
         }
-        for (id, path) in old_paths {
-            if self.wallpaper_path(id) != path.as_deref()
-                && let Some(WallpaperThumbnail::Ready(image)) = self.thumbnails.remove(&id)
-            {
-                cx.drop_image(image, Some(window));
-            }
+        self.advanced
+            .show_changes(&old.camera_sleep, &self.config.camera_sleep, cx);
+        if matches!(self.page, PickerPage::Gallery(GalleryKind::Presets)) && self.presets.is_none()
+        {
+            self.set_page(PickerPage::Gallery(GalleryKind::Own), window, cx);
         }
         self.load_thumbnails(cx);
-        if self.page == PickerPage::Presets && self.presets.is_none() {
-            self.set_page(PickerPage::Styles, window, cx);
+        cx.notify();
+    }
+
+    /// Restores the saved wallpapers after a failed edit, keeping any typed interval.
+    pub(crate) fn restore_saved_wallpapers(
+        &mut self,
+        wallpapers: WallpapersConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let old = std::mem::replace(&mut self.config.wallpapers, wallpapers);
+        self.reconcile_playlist(&old);
+        cx.notify();
+    }
+
+    fn reconcile_playlist(&mut self, old: &WallpapersConfig) {
+        let saved = &self.config.wallpapers;
+        if saved.slideshow(&self.playlist).is_none() {
+            // A renamed slideshow keeps its place, also if the rename failed.
+            let place = old
+                .slideshows
+                .iter()
+                .position(|list| list.name == self.playlist.slideshow_name());
+            let renamed = place.and_then(|place| saved.slideshows.get(place));
+            self.playlist = renamed.map_or(PlaylistChoice::Favorites, |list| {
+                PlaylistChoice::Custom(list.name.clone())
+            });
         }
     }
 
-    /// Shows a slideshow persistence error above the current picker page.
+    /// Shows a problem with a save above the current page.
     pub fn set_save_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.save_error = error;
         cx.notify();
     }
 
-    fn wallpaper_path(&self, style: WallpaperId) -> Option<&Path> {
-        style.wallpaper_path(self.presets.as_deref(), &self.wallpapers.images)
+    fn wallpaper_path(&self, id: WallpaperId) -> Option<&Path> {
+        id.wallpaper_path(self.presets.as_deref(), &self.config.wallpapers.images)
     }
 
-    fn preview_available(&self, style: WallpaperId) -> bool {
-        style == WallpaperId::PLAIN
-            || (self.wallpaper_path(style).is_some()
-                && !matches!(
-                    self.thumbnails.get(&style),
-                    Some(WallpaperThumbnail::Failed)
-                ))
+    fn preview_available(&self, id: WallpaperId) -> bool {
+        id == WallpaperId::PLAIN
+            || self
+                .wallpaper_path(id)
+                .is_some_and(|path| !matches!(self.thumbnails.get(path), Some(Thumbnail::Failed)))
     }
 
     /// Shows an edit in the picker and asks the dashboard to save it.
@@ -315,7 +276,7 @@ impl StatusPicker {
         change: impl Fn(&mut WallpapersConfig) -> anyhow::Result<()> + 'static,
         cx: &mut Context<Self>,
     ) {
-        match change(&mut self.wallpapers) {
+        match change(&mut self.config.wallpapers) {
             Ok(()) => cx.emit(StatusPickerEvent::ChangeWallpapers(Box::new(change))),
             Err(error) => self.save_error = Some(format!("{error:#}")),
         }
@@ -323,29 +284,20 @@ impl StatusPicker {
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == PickerPage::Import {
-            self.set_page(PickerPage::Styles, window, cx);
+        if let PickerPage::Import(_) = self.page {
+            self.set_page(PickerPage::Gallery(GalleryKind::Own), window, cx);
         } else {
             cx.emit(StatusPickerEvent::Cancel);
         }
     }
 
     fn set_page(&mut self, page: PickerPage, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.search.update(cx, |input, cx| {
-                input.set_picker_input(String::new(), window, cx)
-            });
-            self.gallery_scroll.set_offset(Default::default());
-            self.form_scroll.set_offset(Default::default());
-        }
+        self.search = Self::empty_search(cx);
+        self.scroll = ScrollHandle::new();
+        let advanced = matches!(page, PickerPage::Advanced);
         self.page = page;
-        self.import = None;
-        self.clear_name_form();
-        if page == PickerPage::Advanced {
-            self.open_advanced_page(window, cx);
-        }
         self.presence.update(cx, |presence, cx| {
-            presence.set_presence_preview(page == PickerPage::Advanced, cx)
+            presence.set_presence_preview(advanced, cx);
         });
         self.focus_status_picker(window, cx);
         cx.notify();

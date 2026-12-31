@@ -1,67 +1,108 @@
-//! Slideshow selection, naming, interval editing and play order changes.
+//! Slideshow list, name form, and the interval and play order of the selected slideshow.
 
-mod page;
-mod play_order;
+use std::{num::NonZeroU32, sync::Arc};
 
-use std::num::NonZeroU32;
-
-use gpui::{App, Context, Window};
+use gpui::{
+    App, AppContext as _, Context, Div, ElementId, Entity, Render, RenderImage, SharedString,
+    Stateful, Window, div, prelude::*, px, rgb,
+};
 
 use super::{
-    PickerPage, StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs,
+    GalleryKind, InputKind, PickerInput, PickerPage, StatusPicker, StatusPickerEvent, Thumbnail,
+    controls::*,
 };
 use crate::{
-    config::{StatusPlaylist, slideshow_name_problem},
-    wallpaper::{import::WallpaperId, playlist::PlaylistChoice},
+    config::{StatusPlaylist, default_interval_minutes, slideshow_name_problem},
+    fonts::STATUS_SANS_FONT_FAMILY,
+    wallpaper::{import::WallpaperId, playlist::PlaylistChoice, style::StatusStyleName},
 };
 
-const MINUTES_PER_HOUR: u32 = 60;
-const MINUTES_PER_DAY: u32 = 24 * MINUTES_PER_HOUR;
-pub(super) const INTERVAL_FIELDS: [(&str, u32); 3] = [
-    ("Days", u32::MAX / MINUTES_PER_DAY),
-    ("Hours", 23),
-    ("Minutes", MINUTES_PER_HOUR - 1),
-];
+const HOUR: u32 = 60;
+const DAY: u32 = 24 * HOUR;
+const INTERVAL_HINT: &str = "Enter at least one minute. Use 0–23 hours and 0–59 minutes.";
 
-#[derive(Clone, Copy)]
-pub(super) enum NameForm {
-    Create,
-    Rename,
+pub(super) struct NameForm {
+    /// Current name of the slideshow to rename. `None` creates a slideshow.
+    renames: Option<String>,
+    input: Entity<PickerInput>,
+    problem: Option<&'static str>,
+}
+
+fn interval_minutes([days, hours, minutes]: [u32; 3]) -> Option<NonZeroU32> {
+    NonZeroU32::new((days * DAY).checked_add(hours * HOUR + minutes)?)
+}
+
+impl NumberForm<3> {
+    pub(super) fn for_interval(interval: NonZeroU32, cx: &mut App) -> Self {
+        let minutes = interval.get();
+        let fields = [
+            ("Days", u32::MAX / DAY, minutes / DAY),
+            ("Hours", 23, minutes % DAY / HOUR),
+            ("Minutes", 59, minutes % HOUR),
+        ];
+        Self::new(fields, cx)
+    }
 }
 
 impl StatusPicker {
-    /// Play order of the selected slideshow. All has none.
-    pub(super) fn selected_items(&self) -> Option<&[WallpaperId]> {
-        self.wallpapers.slideshow_items(&self.playlist)
+    /// Saved play order of the selected slideshow. All has none.
+    pub(super) fn selected_items(&self) -> &[WallpaperId] {
+        let list = self.config.wallpapers.slideshow(&self.playlist);
+        list.map_or(&[], |list| list.items)
     }
 
-    /// Position of the selected slideshow in the user's list.
-    pub(super) fn selected_custom_slideshow(&self) -> Option<usize> {
-        let PlaylistChoice::Custom(name) = &self.playlist else {
-            return None;
-        };
-        let slideshows = &self.wallpapers.slideshows;
-        slideshows.iter().position(|list| &list.name == name)
+    /// Shows the saved interval of the selected slideshow.
+    pub(super) fn reset_interval(&mut self, cx: &mut Context<Self>) {
+        let interval = self.config.wallpapers.slideshow_interval(&self.playlist);
+        self.interval = NumberForm::for_interval(interval, cx);
     }
 
-    pub(super) fn toggle_style(&mut self, style: WallpaperId, cx: &mut Context<Self>) {
-        let choice = match self.page {
-            PickerPage::Styles | PickerPage::Presets => PlaylistChoice::Favorites,
-            PickerPage::AddStyles => self.playlist.clone(),
-            PickerPage::Slideshows | PickerPage::Import | PickerPage::Advanced => return,
-        };
-        let Some(items) = self.wallpapers.slideshow_items(&choice) else {
-            return;
-        };
-        if items.contains(&style) {
-            self.remove_from_slideshow(choice, style, cx);
-        } else if self.preview_available(style) {
+    pub(super) fn open_slideshows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_page(PickerPage::Slideshows, window, cx);
+    }
+
+    /// Keeps the keyboard focus on the button of the slideshow.
+    fn select_slideshow(&mut self, choice: PlaylistChoice, cx: &mut Context<Self>) {
+        self.playlist = choice;
+        self.page = PickerPage::Slideshows;
+        self.reset_interval(cx);
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    /// Adds a wallpaper to a slideshow or removes it.
+    pub(super) fn set_in_slideshow(
+        &mut self,
+        choice: PlaylistChoice,
+        id: WallpaperId,
+        member: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_wallpapers(
+            move |wallpapers| {
+                let (items, _) = wallpapers.slideshow_mut(&choice)?;
+                items.retain(|item| *item != id);
+                if member {
+                    items.push(id);
+                }
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    /// The typed interval. Shows a hint if it is not valid.
+    fn checked_interval(&mut self, cx: &mut Context<Self>) -> Option<NonZeroU32> {
+        cx.notify();
+        self.interval.check(interval_minutes, INTERVAL_HINT, cx)
+    }
+
+    fn save_interval(&mut self, cx: &mut Context<Self>) {
+        if let Some(interval) = self.checked_interval(cx) {
+            let choice = self.playlist.clone();
             self.change_wallpapers(
                 move |wallpapers| {
-                    let items = wallpapers.slideshow_items_mut(&choice)?;
-                    if !items.contains(&style) {
-                        items.push(style);
-                    }
+                    *wallpapers.slideshow_mut(&choice)?.1 = interval;
                     Ok(())
                 },
                 cx,
@@ -69,157 +110,394 @@ impl StatusPicker {
         }
     }
 
-    fn remove_from_slideshow(
+    fn play(&mut self, cx: &mut Context<Self>) {
+        let interval = self.checked_interval(cx);
+        let choice = self.playlist.clone();
+        if choice == PlaylistChoice::All {
+            cx.emit(StatusPickerEvent::Play {
+                choice,
+                interval: None,
+            });
+        } else if interval.is_some() {
+            cx.emit(StatusPickerEvent::Play { choice, interval });
+        }
+    }
+
+    fn open_name_form(
         &mut self,
-        choice: PlaylistChoice,
-        style: WallpaperId,
+        renames: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_wallpapers(
-            move |wallpapers| {
-                wallpapers
-                    .slideshow_items_mut(&choice)?
-                    .retain(|id| *id != style);
-                Ok(())
-            },
-            cx,
-        );
-    }
-
-    fn select_playlist(&mut self, choice: PlaylistChoice, window: &Window, cx: &mut Context<Self>) {
-        self.playlist = choice;
-        self.clear_name_form();
-        self.reset_interval(window, cx);
-        self.list_scroll.set_offset(Default::default());
-        cx.notify();
-    }
-
-    pub(super) fn reset_interval(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.playlist != PlaylistChoice::All
-            && let Some(minutes) = self.wallpapers.slideshow_interval(&self.playlist)
-        {
-            let minutes = minutes.get();
-            let parts = [
-                minutes / MINUTES_PER_DAY,
-                minutes % MINUTES_PER_DAY / MINUTES_PER_HOUR,
-                minutes % MINUTES_PER_HOUR,
-            ];
-            write_numeric_inputs(&self.interval, parts, window, cx);
-        }
-    }
-
-    fn read_interval(&self, cx: &App) -> Option<NonZeroU32> {
-        let [days, hours, minutes] = self
-            .interval
-            .each_ref()
-            .map(|field| read_numeric_input(field.read(cx).picker_input_text()));
-        let (days, hours, minutes) = (days?, hours?, minutes?);
-        if hours >= 24 || minutes >= MINUTES_PER_HOUR {
-            return None;
-        }
-        let minutes = days
-            .checked_mul(MINUTES_PER_DAY)?
-            .checked_add(hours * MINUTES_PER_HOUR + minutes)?;
-        NonZeroU32::new(minutes)
-    }
-
-    /// The entered interval. Shows a hint if it is not valid.
-    fn checked_interval(&mut self, cx: &mut Context<Self>) -> Option<NonZeroU32> {
-        let interval = self.read_interval(cx);
-        self.validation = interval
-            .is_none()
-            .then_some("Enter at least one minute. Use 0–23 hours and 0–59 minutes.");
-        cx.notify();
-        interval
-    }
-
-    fn save_interval(&mut self, cx: &mut Context<Self>) {
-        if let Some(interval) = self.checked_interval(cx) {
-            let choice = self.playlist.clone();
-            self.change_wallpapers(
-                move |wallpapers| wallpapers.set_slideshow_interval(&choice, interval),
-                cx,
-            );
-        }
-    }
-
-    fn play(&mut self, cx: &mut Context<Self>) {
-        let interval = if self.playlist == PlaylistChoice::All {
-            None
-        } else {
-            let Some(interval) = self.checked_interval(cx) else {
-                return;
-            };
-            Some(interval)
+        let name = renames.clone().unwrap_or_default();
+        let input =
+            cx.new(|cx| PickerInput::new("Slideshow name", "Name", InputKind::Text, name, cx));
+        let form = NameForm {
+            renames,
+            input: input.clone(),
+            problem: None,
         };
-        cx.emit(StatusPickerEvent::Play {
-            choice: self.playlist.clone(),
-            interval,
-        });
+        self.set_page(PickerPage::NameSlideshow(form), window, cx);
+        input.update(cx, |input, cx| input.focus_picker_input(window, cx));
     }
 
-    pub(super) fn clear_name_form(&mut self) {
-        self.name_form = None;
-        self.validation = None;
-    }
-
-    fn show_name_form(&mut self, form: NameForm, window: &mut Window, cx: &mut Context<Self>) {
-        self.list_scroll.set_offset(Default::default());
-        let name = match form {
-            NameForm::Create => String::new(),
-            NameForm::Rename => {
-                let PlaylistChoice::Custom(name) = &self.playlist else {
-                    return;
-                };
-                name.clone()
-            }
+    fn save_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let PickerPage::NameSlideshow(form) = &mut self.page else {
+            return;
         };
-        self.name_form = Some(form);
-        self.validation = None;
-        self.name.update(cx, |input, cx| {
-            input.set_picker_input(name, window, cx);
-            input.focus_picker_input(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn save_name(&mut self, form: NameForm, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).picker_input_text().trim().to_owned();
-        let renamed = match form {
-            NameForm::Create => None,
-            NameForm::Rename => self.selected_custom_slideshow(),
-        };
-        let slideshows = self.wallpapers.slideshows.iter().enumerate();
-        let others = slideshows
-            .filter(|(index, _)| Some(*index) != renamed)
-            .map(|(_, list)| list.name.as_str());
-        if let Some(problem) = slideshow_name_problem(&name, others) {
-            self.validation = Some(problem);
+        let name = form.input.read(cx).picker_input_text().trim().to_owned();
+        let renames = form.renames.clone();
+        let names = self.config.wallpapers.slideshows.iter();
+        let others = names
+            .map(|list| list.name.as_str())
+            .filter(|other| Some(*other) != renames.as_deref());
+        form.problem = slideshow_name_problem(&name, others);
+        if form.problem.is_some() {
             cx.notify();
             return;
         }
-        let old_name = renamed.map(|index| self.wallpapers.slideshows[index].name.clone());
-        let new_name = name.clone();
+        self.playlist = PlaylistChoice::Custom(name.clone());
         self.change_wallpapers(
             move |wallpapers| {
-                let Some(old_name) = &old_name else {
-                    let playlist = StatusPlaylist::empty_playlist(new_name.clone());
-                    wallpapers.slideshows.push(playlist);
+                let name = name.clone();
+                let Some(old_name) = &renames else {
+                    wallpapers.slideshows.push(StatusPlaylist {
+                        name,
+                        items: Vec::new(),
+                        interval_minutes: default_interval_minutes(),
+                    });
                     return Ok(());
                 };
-                wallpapers.custom_slideshow_mut(old_name)?.name = new_name.clone();
-                if wallpapers.play.as_ref() == Some(&PlaylistChoice::Custom(old_name.clone())) {
-                    wallpapers.play = Some(PlaylistChoice::Custom(new_name.clone()));
+                wallpapers.custom_slideshow_mut(old_name)?.name = name.clone();
+                if wallpapers.play == Some(PlaylistChoice::Custom(old_name.clone())) {
+                    wallpapers.play = Some(PlaylistChoice::Custom(name));
                 }
                 Ok(())
             },
             cx,
         );
-        self.select_playlist(PlaylistChoice::Custom(name), window, cx);
-        self.focus_status_picker(window, cx);
+        self.reset_interval(cx);
+        self.open_slideshows(window, cx);
     }
 
-    fn remove_style(&mut self, style: WallpaperId, cx: &mut Context<Self>) {
-        self.remove_from_slideshow(self.playlist.clone(), style, cx);
+    pub(super) fn slideshows(&self, editor: Div, compact: bool, cx: &mut Context<Self>) -> Div {
+        let creating =
+            matches!(&self.page, PickerPage::NameSlideshow(form) if form.renames.is_none());
+        let choice = |id: ElementId, choice: PlaylistChoice, cx: &mut Context<Self>| {
+            let name = choice.slideshow_name().to_owned();
+            choice_button(id, name, !creating && choice == self.playlist)
+                .justify_start()
+                .on_click(cx.listener(move |picker, _, _, cx| {
+                    picker.select_slideshow(choice.clone(), cx);
+                }))
+        };
+        let new = choice_button("new-slideshow", "+ New slideshow", creating)
+            .justify_start()
+            .on_click(cx.listener(|picker, _, window, cx| {
+                picker.open_name_form(None, window, cx);
+            }));
+        let slideshows = self.config.wallpapers.slideshows.iter();
+        let navigation = scroll_area("slideshow-list", &self.slideshow_names_scroll)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .child(choice("all-slideshow".into(), PlaylistChoice::All, cx))
+            .child(choice(
+                "slideshow-Favorites".into(),
+                PlaylistChoice::Favorites,
+                cx,
+            ))
+            .child(new)
+            .children(slideshows.map(|list| {
+                let id = SharedString::from(format!("slideshow-{}", list.name));
+                choice(id.into(), PlaylistChoice::Custom(list.name.clone()), cx)
+            }));
+        let navigation = picker_column()
+            .flex_none()
+            .min_h_0()
+            .border_color(rgb(PICKER_BORDER))
+            .child(navigation)
+            .child(picker_scroll_bar(
+                "slideshow-names-scroll-bar",
+                &self.slideshow_names_scroll,
+            ));
+        let (body, navigation) = if compact {
+            let navigation = navigation.h(px(188.)).border_b_1();
+            (picker_column(), navigation)
+        } else {
+            (div().flex(), navigation.w(px(224.)).border_r_1())
+        };
+        body.flex_1()
+            .min_h_0()
+            .child(navigation)
+            .child(
+                scroll_area("slideshow-editor", &self.scroll)
+                    .p_5()
+                    .child(editor),
+            )
+            .child(picker_scroll_bar("slideshow-scroll-bar", &self.scroll))
+    }
+
+    pub(super) fn slideshow_editor(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let grid = wallpaper_grid(if compact { 2 } else { 4 });
+        let all: Vec<_>;
+        let items = if self.playlist == PlaylistChoice::All {
+            all = StatusStyleName::artworks()
+                .map(WallpaperId::Preset)
+                .filter(|&id| self.preview_available(id))
+                .collect();
+            &all[..]
+        } else {
+            self.selected_items()
+        };
+        let can_play = items.iter().any(|&id| self.preview_available(id));
+        let tone = if can_play {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Disabled
+        };
+        let play = button("play-slideshow", "Play", tone).when(can_play, |button| {
+            button.on_click(cx.listener(|picker, _, _, cx| picker.play(cx)))
+        });
+        let heading = picker_heading(self.playlist.slideshow_name().to_owned());
+        let page = picker_column().gap_4();
+        if self.playlist == PlaylistChoice::All {
+            return page
+                .child(picker_heading_row().child(heading).child(play))
+                .when(!can_play, |page| {
+                    let notice = "No preset wallpapers available.";
+                    page.child(div().text_color(rgb(PICKER_MUTED)).child(notice))
+                })
+                .child(grid.children(items.iter().map(|&id| {
+                    let title = div().truncate().px_2().py_1().text_sm();
+                    wallpaper_card()
+                        .child(self.wallpaper_artwork(id))
+                        .child(title.child(id.wallpaper_title(&[])))
+                })));
+        }
+        let rename = match &self.playlist {
+            PlaylistChoice::Custom(name) => Some(name.clone()),
+            PlaylistChoice::All | PlaylistChoice::Favorites => None,
+        };
+        let rename = rename.map(|name| {
+            button("rename-slideshow", "Rename", ButtonTone::Normal).on_click(cx.listener(
+                move |picker, _, window, cx| picker.open_name_form(Some(name.clone()), window, cx),
+            ))
+        });
+        let save = button(
+            "save-slideshow-interval",
+            "Save interval",
+            ButtonTone::Normal,
+        )
+        .on_click(cx.listener(|picker, _, _, cx| picker.save_interval(cx)));
+        page.child(
+            picker_heading_row()
+                .flex_wrap()
+                .child(heading)
+                .child(wrapping_picker_row().children(rename).child(play)),
+        )
+        .child(self.interval.editor("Time per wallpaper", save))
+        .child(self.play_order(items, grid, cx))
+    }
+
+    pub(super) fn name_editor(form: &NameForm, cx: &mut Context<Self>) -> Div {
+        let (title, action) = match form.renames {
+            None => ("New slideshow", "Create"),
+            Some(_) => ("Rename slideshow", "Save name"),
+        };
+        let save = button("save-slideshow-name", action, ButtonTone::Primary)
+            .on_click(cx.listener(|picker, _, window, cx| picker.save_name(window, cx)));
+        let cancel = button("cancel-name-form", "Cancel", ButtonTone::Normal)
+            .on_click(cx.listener(|picker, _, window, cx| picker.open_slideshows(window, cx)));
+        picker_column()
+            .gap_3()
+            .max_w(px(480.))
+            .child(picker_heading(title))
+            .child(settings_help("Slideshow name"))
+            .child(form.input.clone())
+            .children(form.problem.map(validation_notice))
+            .child(div().flex().gap_2().child(save).child(cancel))
+    }
+
+    fn play_order(&self, items: &[WallpaperId], grid: Div, cx: &mut Context<Self>) -> Div {
+        let muted = || div().text_color(rgb(PICKER_MUTED));
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(semibold("Play order"))
+            .when(items.len() > 1, |heading| {
+                heading.child(muted().truncate().child("Drag to reorder"))
+            });
+        let (tone, hint) = match (items, &self.playlist) {
+            ([_, ..], _) => (ButtonTone::Normal, None),
+            ([], PlaylistChoice::Favorites) => (
+                ButtonTone::Primary,
+                Some("Choose Favorite on a wallpaper or add wallpapers here."),
+            ),
+            ([], PlaylistChoice::All | PlaylistChoice::Custom(_)) => (
+                ButtonTone::Primary,
+                Some("Add wallpapers to start this slideshow."),
+            ),
+        };
+        let add = button("add-slideshow-styles", "Add wallpapers", tone).on_click(cx.listener(
+            |picker, _, window, cx| {
+                picker.set_page(PickerPage::Gallery(GalleryKind::AddToSlideshow), window, cx);
+            },
+        ));
+        let tiles = items.iter().enumerate();
+        picker_column()
+            .gap_2()
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_3()
+            .child(picker_heading_row().flex_wrap().child(title).child(add))
+            .children(hint.map(|hint| {
+                muted()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(PICKER_BORDER))
+                    .p_5()
+                    .child(hint)
+            }))
+            .child(grid.children(tiles.map(|(index, &id)| self.play_order_tile(index, id, cx))))
+    }
+
+    fn play_order_tile(
+        &self,
+        index: usize,
+        id: WallpaperId,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let title = id.wallpaper_title(&self.config.wallpapers.images);
+        let thumbnail = self
+            .wallpaper_path(id)
+            .and_then(|path| self.thumbnails.get(path));
+        let dragged = DraggedTile {
+            wallpaper: id,
+            title: title.clone(),
+            image: match thumbnail {
+                Some(Thumbnail::Ready(image)) => Some(image.clone()),
+                Some(Thumbnail::Failed) | None => None,
+            },
+        };
+        let remove = button("remove-from-slideshow", "×", ButtonTone::Normal)
+            .absolute()
+            .top_1()
+            .right_1()
+            .size(px(32.))
+            .px_0()
+            .rounded_full()
+            .bg(rgb(PICKER_BG))
+            .on_click(cx.listener(move |picker, _, _, cx| {
+                picker.set_in_slideshow(picker.playlist.clone(), id, false, cx);
+            }));
+        let number = div()
+            .flex_none()
+            .text_color(rgb(PICKER_MUTED))
+            .child((index + 1).to_string());
+        wallpaper_card()
+            .id(id.wallpaper_key())
+            .relative()
+            .flex()
+            .flex_col()
+            .cursor_grab()
+            .on_drag(dragged, |tile, _, _, cx| cx.new(|_| tile.clone()))
+            .drag_over::<DraggedTile>(|style, _, _, _| {
+                style.border_color(rgb(PICKER_FOCUS)).bg(rgb(PICKER_HOVER))
+            })
+            .on_drop(cx.listener(move |picker, tile: &DraggedTile, _, cx| {
+                let (choice, moved) = (picker.playlist.clone(), tile.wallpaper);
+                picker.change_wallpapers(
+                    move |wallpapers| {
+                        move_slide(wallpapers.slideshow_mut(&choice)?.0, moved, id);
+                        Ok(())
+                    },
+                    cx,
+                );
+            }))
+            .child(self.wallpaper_artwork(id))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .child(number)
+                    .child(div().min_w_0().truncate().child(title)),
+            )
+            .child(remove)
+    }
+}
+
+#[derive(Clone)]
+struct DraggedTile {
+    wallpaper: WallpaperId,
+    title: String,
+    image: Option<Arc<RenderImage>>,
+}
+
+/// Moves a slide to the place of another one. Nothing moves if one is gone.
+fn move_slide(items: &mut Vec<WallpaperId>, moved: WallpaperId, target: WallpaperId) {
+    let place = |id| items.iter().position(|&item| item == id);
+    if let (Some(source), Some(destination)) = (place(moved), place(target)) {
+        items.remove(source);
+        items.insert(destination, moved);
+    }
+}
+
+impl Render for DraggedTile {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let preview = div()
+            .w(px(160.))
+            .aspect_ratio(16. / 9.)
+            .overflow_hidden()
+            .rounded_md()
+            .border_2()
+            .border_color(rgb(PICKER_FOCUS))
+            .bg(rgb(PICKER_SELECTED))
+            .opacity(0.9);
+        match &self.image {
+            Some(image) => preview.child(wallpaper_thumbnail(image)),
+            None => preview
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_2()
+                .text_color(rgb(PICKER_TEXT))
+                .font_family(STATUS_SANS_FONT_FAMILY)
+                .text_sm()
+                .child(div().truncate().child(self.title.clone())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_moves_a_slide_only_while_both_slides_are_there() {
+        let [a, b, c] = ["plain", "lake", "forest"].map(WallpaperId::from_text);
+        for (mut items, moved, target, result) in [
+            (vec![a, b, c], a, c, vec![b, c, a]),
+            (vec![b, c, a], a, b, vec![a, b, c]),
+            (vec![a, b], a, c, vec![a, b]),
+            (vec![b], a, b, vec![b]),
+        ] {
+            move_slide(&mut items, moved, target);
+            assert_eq!(items, result);
+        }
+    }
+
+    #[test]
+    fn intervals_are_one_minute_or_longer() {
+        assert_eq!(interval_minutes([0, 0, 0]), None);
+        assert_eq!(interval_minutes([7, 0, 1]), NonZeroU32::new(10_081));
+        assert_eq!(interval_minutes([u32::MAX / DAY, 23, 59]), None);
     }
 }

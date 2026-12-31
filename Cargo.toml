@@ -10,8 +10,41 @@ description = "Full-screen, continuously updating server status display built wi
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
+# Rules against the usual faults of generated code. Plain `cargo clippy` runs them,
+# with the limits in clippy.toml. They fall in four groups.
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
+# Exhaustive unions: a new variant must fail to compile where code matches on it.
+match_same_arms = "deny"
+match_wildcard_for_single_variants = "deny"
+wildcard_enum_match_arm = "deny"
+# State as an enum, not as flags or nested options.
+fn_params_excessive_bools = "deny"
+option_option = "deny"
+struct_excessive_bools = "deny"
+# Small functions with few branches.
+cognitive_complexity = "deny"
+excessive_nesting = "deny"
+if_not_else = "deny"
+manual_let_else = "deny"
+map_unwrap_or = "deny"
+needless_pass_by_value = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_else = "deny"
+single_match_else = "deny"
+too_many_lines = "deny"
+unnecessary_wraps = "deny"
+unused_self = "deny"
+# No hidden failures, stubs or silent exceptions to these rules.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
 
 [[bench]]
 name = "display"

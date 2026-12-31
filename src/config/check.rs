@@ -2,12 +2,14 @@
 
 use std::{collections::HashSet, fmt, ops::Range};
 
-use anyhow::{Context as _, ensure};
+use anyhow::ensure;
 use serde::Deserialize as _;
-use toml_edit::{Document, DocumentMut, Item, Table, TableLike, Value, de::Deserializer};
-use ureq::http::Uri;
+use toml::{
+    Spanned,
+    de::{DeArray, DeTable, DeValue, Deserializer},
+};
 
-use super::{HostConfig, HostSource, RaidConfig, StatusConfig, WallpapersConfig};
+use super::{RaidConfig, StatusConfig, UsageSource, WallpapersConfig};
 use crate::{
     metrics::agent_usage::{check_t3_servers, check_t3_time_zone},
     wallpaper::{PlaylistChoice, WallpaperId},
@@ -28,15 +30,11 @@ pub(crate) struct ConfigProblem {
 
 impl ConfigProblem {
     fn new(text: &str, offset: usize, key: String, message: String) -> Self {
-        let before = text.get(..offset).unwrap_or(text);
-        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        let before = text[..offset].trim_start_matches('\u{feff}');
+        let line = before.rsplit('\n').next().unwrap_or_default();
         Self {
             line: before.matches('\n').count() + 1,
-            column: before[line_start..]
-                .trim_start_matches('\u{feff}')
-                .chars()
-                .count()
-                + 1,
+            column: line.chars().count() + 1,
             key,
             message,
         }
@@ -54,82 +52,321 @@ impl ConfigProblem {
 
 impl fmt::Display for ConfigProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: ", self.line, self.column)?;
-        if !self.key.is_empty() {
-            write!(f, "{}: ", self.key)?;
-        }
-        f.write_str(&self.message)
+        let separator = if self.key.is_empty() { "" } else { ": " };
+        write!(
+            f,
+            "{}:{}: {}{separator}{}",
+            self.line, self.column, self.key, self.message
+        )
     }
 }
 
 /// Reads and checks a configuration, or lists its problems from top to bottom.
 pub(crate) fn parse_status_config(text: &str) -> Result<StatusConfig, Vec<ConfigProblem>> {
-    read_and_check(text).map_err(|mut problems| {
-        problems.sort_by_key(|problem| (problem.line, problem.column));
-        problems
-    })
-}
-
-/// The checks between keys run only when every key can be read.
-fn read_and_check(text: &str) -> Result<StatusConfig, Vec<ConfigProblem>> {
-    let document = Document::parse(text).map_err(|error| {
+    let document = DeTable::parse(text).map_err(|error| {
         let offset = error.span().map_or(0, |span| span.start);
         let message = error.message().trim().replace('\n', ", ");
         vec![ConfigProblem::new(text, offset, String::new(), message)]
     })?;
-    let config = read_tables(text, document.as_table())?;
-    let problems: Vec<_> = check_status_config(&config)
-        .into_iter()
-        .map(|(key, message)| {
-            let offset = key_offset(document.as_table(), &key);
-            ConfigProblem::new(text, offset, key, message)
-        })
-        .collect();
-    if problems.is_empty() {
-        Ok(config)
+    let mut places = Vec::new();
+    list_places(document.get_ref(), "", &mut places);
+    let mut checked = Checked {
+        text,
+        places,
+        problems: Vec::new(),
+    };
+    let config = checked.read_tables(document);
+    // The rules between keys need every key.
+    if let Some(config) = &config {
+        checked.check_rules(config);
+    }
+    let mut problems = checked.problems;
+    problems.sort_by_key(|problem| (problem.line, problem.column));
+    config.filter(|_| problems.is_empty()).ok_or(problems)
+}
+
+fn join_path(table: &str, key: &str) -> String {
+    if table.is_empty() {
+        key.to_owned()
     } else {
-        Err(problems)
+        format!("{table}.{key}")
     }
 }
 
-/// Reads the keys into their types. After a bad key, this reads the rest
-/// without it, to find all bad keys at once.
-fn read_tables(text: &str, original: &Table) -> Result<StatusConfig, Vec<ConfigProblem>> {
-    let mut table = original.clone();
-    let mut problems = Vec::new();
-    loop {
-        let document = DocumentMut::from(table.clone());
-        let error = match StatusConfig::deserialize(Deserializer::from(document)) {
-            Ok(config) if problems.is_empty() => return Ok(config),
-            Ok(_) => return Err(problems),
-            Err(error) => error,
-        };
-        let span = error.span().unwrap_or_default();
-        let mut key = find_key(original, &span).unwrap_or_default();
-        let missing = error
-            .message()
-            .strip_prefix("missing field `")
-            .and_then(|rest| rest.split('`').next());
-        if let Some(name) = missing {
-            key = [key.as_str(), name]
+/// Path and place of each key, and of each table and value.
+type Places = Vec<(String, Range<usize>)>;
+
+fn list_places(table: &DeTable<'_>, path: &str, places: &mut Places) {
+    for (key, value) in table {
+        let path = join_path(path, key.get_ref());
+        places.push((path.clone(), key.span()));
+        list_value_places(value, &path, places);
+    }
+}
+
+fn list_value_places(value: &Spanned<DeValue<'_>>, path: &str, places: &mut Places) {
+    places.push((path.to_owned(), value.span()));
+    if let Some(table) = value.get_ref().as_table() {
+        list_places(table, path, places);
+    }
+    for (index, value) in value.get_ref().as_array().into_iter().flatten().enumerate() {
+        list_value_places(value, &format!("{path}[{index}]"), places);
+    }
+}
+
+/// Removes the key, or the element of an array, at this place. A list of tables
+/// can have the place of its first table, so this looks at the elements first.
+fn remove_place(table: &mut DeTable<'_>, place: &Range<usize>) -> bool {
+    let mut values = table.iter_mut();
+    if values.any(|(_, value)| remove_below(value, place)) {
+        return true;
+    }
+    let old = std::mem::replace(table, DeTable::new());
+    let count = old.len();
+    let entries = old.into_iter();
+    *table = entries
+        .filter(|(key, value)| key.span() != *place && value.span() != *place)
+        .collect();
+    table.len() < count
+}
+
+fn remove_below(value: &mut Spanned<DeValue<'_>>, place: &Range<usize>) -> bool {
+    match value.get_mut() {
+        DeValue::Table(table) => remove_place(table, place),
+        DeValue::Array(array) => {
+            let old = std::mem::replace(array, DeArray::new());
+            let count = old.len();
+            *array = old
                 .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(".");
+                .filter(|value| value.span() != *place)
+                .collect();
+            array.len() < count || array.iter_mut().any(|value| remove_below(value, place))
         }
-        // A required key with a bad value is reported once, and then missing.
-        if missing.is_none() || !has_key(original, &key) {
-            let message = match missing {
-                Some(_) => "this key is required".into(),
-                None => plain_message(error.message()),
+        DeValue::String(_)
+        | DeValue::Integer(_)
+        | DeValue::Float(_)
+        | DeValue::Boolean(_)
+        | DeValue::Datetime(_) => false,
+    }
+}
+
+struct Checked<'a> {
+    text: &'a str,
+    places: Places,
+    problems: Vec<ConfigProblem>,
+}
+
+impl Checked<'_> {
+    fn place_of(&self, key: &str) -> Option<Range<usize>> {
+        let place = self.places.iter().find(|(path, _)| path == key);
+        place.map(|(_, place)| place.clone())
+    }
+
+    fn add(&mut self, offset: usize, key: String, message: String) {
+        let problem = ConfigProblem::new(self.text, offset, key, message);
+        self.problems.push(problem);
+    }
+
+    /// Reads the keys into their types. After a bad key, this reads the rest
+    /// without it, to find all bad keys at once.
+    fn read_tables(&mut self, mut document: Spanned<DeTable<'_>>) -> Option<StatusConfig> {
+        loop {
+            let error = match StatusConfig::deserialize(Deserializer::from(document.clone())) {
+                Ok(config) => return self.problems.is_empty().then_some(config),
+                Err(error) => error,
             };
-            problems.push(ConfigProblem::new(text, span.start, key, message));
-        }
-        let removed = find_key(&table, &span).is_some_and(|key| remove_key(&mut table, &key));
-        if !removed {
-            return Err(problems);
+            let mut place = error.span().unwrap_or_default();
+            let mut message = error.message();
+            // A list with one table has the place of that table, which comes last.
+            let mut places = self.places.iter().rev();
+            let found = if let Some((start, problem)) = table_place(message) {
+                message = problem;
+                places.find(|(_, found)| found.start == start)
+            } else {
+                places.find(|(_, found)| *found == place)
+            };
+            let mut path = String::new();
+            if let Some((found, found_place)) = found {
+                path.clone_from(found);
+                place = found_place.clone();
+            }
+            let mut bad = place.clone();
+            if let Some(name) = named_key(message, "missing field `") {
+                let key = join_path(&path, name.0);
+                // A required key with a bad value is reported once, and then missing.
+                if self.place_of(&key).is_none() {
+                    self.add(place.start, key, "this key is required".into());
+                }
+            } else if let Some((name, problem)) = named_key(message, "key `") {
+                let key = join_path(&path, name);
+                bad = self.place_of(&key).unwrap_or(place);
+                self.add(bad.start, key, problem.trim_start_matches(": ").into());
+            } else {
+                self.add(place.start, path, plain_message(message));
+            }
+            if !remove_place(document.get_mut(), &bad) {
+                return None;
+            }
         }
     }
+
+    /// Adds a problem of a key that the text has, unless the rule is met.
+    fn require(&mut self, is_met: bool, key: &str, message: impl Into<String>) {
+        if !is_met {
+            let place = self.place_of(key).unwrap_or_default();
+            self.add(place.start, key.to_owned(), message.into());
+        }
+    }
+
+    fn require_ok<T>(&mut self, result: anyhow::Result<T>, key: &str) {
+        if let Err(error) = result {
+            self.require(false, key, format!("{error:#}"));
+        }
+    }
+
+    fn check_rules(&mut self, config: &StatusConfig) {
+        for (index, host) in config.hosts.iter().flatten().enumerate() {
+            let has_name = !host.name.trim().is_empty();
+            self.require(has_name, &format!("host[{index}].name"), "enter a name");
+        }
+        if let Some(scrutiny) = &config.scrutiny {
+            self.check_raid_arrays(&scrutiny.raid);
+        }
+        match &config.ai_usage.source {
+            UsageSource::Local => {}
+            UsageSource::T3(t3) => {
+                self.require_ok(check_t3_time_zone(&t3.time_zone), "ai_usage.t3.time_zone");
+                for (index, message) in check_t3_servers(t3) {
+                    let index = index.map_or(String::new(), |index| format!("[{index}]"));
+                    self.require(false, &format!("ai_usage.t3.servers{index}"), message);
+                }
+            }
+            UsageSource::Proxy(proxy) => self.require_ok(proxy.endpoint(), "ai_usage.proxy.url"),
+        }
+        let hours = config.camera_sleep.active_hours;
+        self.require(
+            hours.is_none_or(|hours| hours.start != hours.end),
+            "camera_sleep.active_hours",
+            "start and end must be different times",
+        );
+        self.check_wallpapers(&config.wallpapers);
+    }
+
+    fn check_raid_arrays(&mut self, arrays: &[RaidConfig]) {
+        let mut devices = HashSet::new();
+        for (index, array) in arrays.iter().enumerate() {
+            let path = format!("scrutiny.raid[{index}]");
+            let level = array.level;
+            self.require(
+                matches!(level, 0 | 1 | 4 | 5 | 6 | 10),
+                &format!("{path}.level"),
+                format!("{level} is not allowed, use 0, 1, 4, 5, 6 or 10"),
+            );
+            let least = if level == 6 { 3 } else { 2 };
+            let name = array.name.clone().unwrap_or(format!("RAID {level}"));
+            self.require(
+                array.devices.len() >= least,
+                &format!("{path}.devices"),
+                format!("{name} needs at least {least} devices"),
+            );
+            for (index, device) in array.devices.iter().enumerate() {
+                self.require(
+                    devices.insert(device),
+                    &format!("{path}.devices[{index}]"),
+                    format!("{device:?} is listed more than once in the RAID arrays"),
+                );
+            }
+        }
+    }
+
+    fn check_wallpapers(&mut self, wallpapers: &WallpapersConfig) {
+        for (index, image) in wallpapers.images.iter().enumerate() {
+            let path = format!("wallpapers.images[{index}]");
+            let earlier = &wallpapers.images[..index];
+            let is_used = earlier.iter().any(|other| other.id == image.id);
+            let problem = image_id_problem(image.id.text(), is_used);
+            self.require_ok(problem, &format!("{path}.id"));
+            let name = image.name.as_deref().map_or(Ok(()), check_image_name);
+            self.require_ok(name, &format!("{path}.name"));
+            let has_path = !image.path.as_os_str().is_empty();
+            let problem = "enter the path of the image";
+            self.require(has_path, &format!("{path}.path"), problem);
+        }
+
+        self.check_wallpaper_list("wallpapers.favorites", &wallpapers.favorites, wallpapers);
+        for (index, list) in wallpapers.slideshows.iter().enumerate() {
+            let path = format!("wallpapers.slideshows[{index}]");
+            self.check_wallpaper_list(&format!("{path}.items"), &list.items, wallpapers);
+            let earlier = wallpapers.slideshows[..index].iter();
+            let earlier = earlier.map(|list| list.name.as_str());
+            let problem = slideshow_name_problem(&list.name, earlier);
+            let key = format!("{path}.name");
+            self.require(problem.is_none(), &key, problem.unwrap_or_default());
+        }
+
+        if let Some(id) = wallpapers.show {
+            self.require_known_wallpaper("wallpapers.show", id, wallpapers);
+        }
+        if let Some(PlaylistChoice::Custom(name)) = &wallpapers.play {
+            self.require(
+                wallpapers.slideshows.iter().any(|list| &list.name == name),
+                "wallpapers.play",
+                format!(
+                    r#"{name:?} is not a slideshow, use "all", "favorites" or a slideshow name"#
+                ),
+            );
+        }
+        self.require(
+            wallpapers.show.is_none() || wallpapers.play.is_none(),
+            "wallpapers.play",
+            "use only one of show and play",
+        );
+    }
+
+    fn check_wallpaper_list(
+        &mut self,
+        path: &str,
+        list: &[WallpaperId],
+        wallpapers: &WallpapersConfig,
+    ) {
+        for (index, id) in list.iter().enumerate() {
+            let key = format!("{path}[{index}]");
+            if list[..index].contains(id) {
+                let message = format!("{:?} is listed twice", id.wallpaper_key());
+                self.require(false, &key, message);
+            } else {
+                self.require_known_wallpaper(&key, *id, wallpapers);
+            }
+        }
+    }
+
+    fn require_known_wallpaper(
+        &mut self,
+        key: &str,
+        id: WallpaperId,
+        wallpapers: &WallpapersConfig,
+    ) {
+        let is_known = match id {
+            WallpaperId::Preset(_) => true,
+            WallpaperId::Imported(id) => wallpapers.images.iter().any(|image| image.id == id),
+        };
+        let message = format!(
+            "{:?} is not an id in [[wallpapers.images]] or a preset id from WALLPAPERS.md",
+            id.wallpaper_key()
+        );
+        self.require(is_known, key, message);
+    }
+}
+
+/// The start of the table that an error of `hosts` names, and the rest of the message.
+fn table_place(message: &str) -> Option<(usize, &str)> {
+    let (start, problem) = message.strip_prefix("at ")?.split_once(": ")?;
+    Some((start.parse().ok()?, problem))
+}
+
+/// The key that an error names, and the rest of the message.
+fn named_key<'a>(message: &'a str, start: &str) -> Option<(&'a str, &'a str)> {
+    message.strip_prefix(start)?.split_once('`')
 }
 
 /// Serde's message in the words of the documentation. It leaves out a value of
@@ -138,369 +375,32 @@ fn plain_message(message: &str) -> String {
     let wrong_value =
         message.starts_with("invalid type: ") || message.starts_with("invalid value: string");
     if wrong_value && let Some((found, expected)) = message.rsplit_once(", expected ") {
-        let found = found
-            .split(['`', '"'])
-            .next()
-            .unwrap_or_default()
-            .trim_end();
+        let found = found.split(['`', '"']).next().unwrap_or_default();
         let expected = match expected {
             "a boolean" => "true or false",
             table if table.starts_with("struct ") => "a table",
             other => other,
         };
-        return format!("{found}, expected {expected}");
+        return format!("{}, expected {expected}", found.trim_end());
     }
-    if let Some((value, allowed)) = message
-        .strip_prefix("unknown variant ")
-        .and_then(|rest| rest.split_once(", expected "))
-    {
-        return format!("{value} is not allowed, use {allowed}");
+    if let Some(variant) = message.strip_prefix("unknown variant ") {
+        return variant.replacen(", expected ", " is not allowed, use ", 1);
     }
-    message
-        .replacen("unknown field", "unknown key", 1)
-        .trim()
-        .replace('\n', ", ")
+    let message = message.replacen("unknown field", "unknown key", 1);
+    message.trim().replace('\n', ", ")
 }
 
-/// Path of the key, value or table at this place in the text.
-fn find_key(table: &dyn TableLike, span: &Range<usize>) -> Option<String> {
-    table.iter().find_map(|(name, item)| {
-        let key = table.get_key_value(name)?.0;
-        // The place of a list with one table is the place of that table.
-        let item_span = item.span().filter(|_| !item.is_array_of_tables());
-        if key.span().as_ref() == Some(span) || item_span.as_ref() == Some(span) {
-            return Some(name.to_owned());
-        }
-        let child = if let Some(tables) = item.as_array_of_tables() {
-            tables.iter().enumerate().find_map(|(index, table)| {
-                find_in_element(table, table.span(), span).map(|path| format!("[{index}]{path}"))
-            })
-        } else if let Some(array) = item.as_array() {
-            array.iter().enumerate().find_map(|(index, value)| {
-                let path = match value.as_inline_table() {
-                    Some(table) => find_in_element(table, value.span(), span),
-                    None => (value.span().as_ref() == Some(span)).then(String::new),
-                }?;
-                Some(format!("[{index}]{path}"))
-            })
-        } else {
-            find_key(item.as_table_like()?, span).map(|path| format!(".{path}"))
-        }?;
-        Some(format!("{name}{child}"))
-    })
-}
-
-fn find_in_element(
-    table: &dyn TableLike,
-    element: Option<Range<usize>>,
-    span: &Range<usize>,
-) -> Option<String> {
-    if element.as_ref() == Some(span) {
-        return Some(String::new());
-    }
-    find_key(table, span).map(|path| format!(".{path}"))
-}
-
-/// Splits `host[1]` into its name and index.
-fn key_part(part: &str) -> (&str, Option<usize>) {
-    match part.strip_suffix(']').and_then(|part| part.split_once('[')) {
-        Some((name, index)) => (name, index.parse().ok()),
-        None => (part, None),
-    }
-}
-
-/// Place of the deepest part of a key path that the text has.
-fn key_offset(root: &Table, path: &str) -> usize {
-    let mut offset = 0;
-    let mut table: &dyn TableLike = root;
-    for part in path.split('.') {
-        let (name, index) = key_part(part);
-        let Some((key, item)) = table.get_key_value(name) else {
-            break;
-        };
-        let mut span = key.span();
-        let next: Option<&dyn TableLike> = match (item, index) {
-            (Item::ArrayOfTables(tables), Some(index)) => {
-                let element = tables.get(index);
-                span = element.and_then(Table::span).or(span);
-                element.map(|table| table as _)
-            }
-            (Item::Value(Value::Array(array)), Some(index)) => {
-                let element = array.get(index);
-                span = element.and_then(Value::span).or(span);
-                element
-                    .and_then(Value::as_inline_table)
-                    .map(|table| table as _)
-            }
-            _ => item.as_table_like(),
-        };
-        offset = span.map_or(offset, |span| span.start);
-        let Some(next) = next else { break };
-        table = next;
-    }
-    offset
-}
-
-fn has_key(root: &Table, path: &str) -> bool {
-    let mut table: &dyn TableLike = root;
-    let mut parts = path.split('.').peekable();
-    while let Some(part) = parts.next() {
-        let (name, index) = key_part(part);
-        let Some(item) = table.get(name) else {
-            return false;
-        };
-        if parts.peek().is_none() {
-            return true;
-        }
-        let next = match (item, index) {
-            (Item::ArrayOfTables(tables), Some(index)) => tables.get(index).map(|table| table as _),
-            (Item::Value(Value::Array(array)), Some(index)) => array
-                .get(index)
-                .and_then(Value::as_inline_table)
-                .map(|table| table as _),
-            _ => item.as_table_like(),
-        };
-        let Some(next) = next else { return false };
-        table = next;
-    }
-    false
-}
-
-/// Removes a key or an array element. Returns `false` if there is none.
-fn remove_key(table: &mut dyn TableLike, path: &str) -> bool {
-    let (part, rest) = match path.split_once('.') {
-        Some((part, rest)) => (part, Some(rest)),
-        None => (path, None),
-    };
-    let (name, index) = key_part(part);
-    let Some(item) = table.get_mut(name) else {
-        return false;
-    };
-    match (item, index, rest) {
-        (_, None, None) => table.remove(name).is_some(),
-        (Item::ArrayOfTables(tables), Some(index), None) if index < tables.len() => {
-            tables.remove(index);
-            true
-        }
-        (Item::Value(Value::Array(array)), Some(index), None) if index < array.len() => {
-            array.remove(index);
-            true
-        }
-        (Item::ArrayOfTables(tables), Some(index), Some(rest)) => tables
-            .get_mut(index)
-            .is_some_and(|table| remove_key(table, rest)),
-        (Item::Value(Value::Array(array)), Some(index), Some(rest)) => array
-            .get_mut(index)
-            .and_then(Value::as_inline_table_mut)
-            .is_some_and(|table| remove_key(table, rest)),
-        (item, None, Some(rest)) => item
-            .as_table_like_mut()
-            .is_some_and(|table| remove_key(table, rest)),
-        _ => false,
-    }
-}
-
-/// Key paths and messages of values that do not work, alone or together.
-#[derive(Default)]
-struct Problems(Vec<(String, String)>);
-
-impl Problems {
-    fn add(&mut self, key: impl Into<String>, message: impl Into<String>) {
-        self.0.push((key.into(), message.into()));
-    }
-
-    fn check<T>(&mut self, key: impl Into<String>, result: anyhow::Result<T>) {
-        if let Err(error) = result {
-            self.add(key, format!("{error:#}"));
-        }
-    }
-}
-
-fn check_status_config(config: &StatusConfig) -> Vec<(String, String)> {
-    let mut problems = Problems::default();
-    for (index, host) in config.hosts.iter().flatten().enumerate() {
-        check_host(host, &format!("host[{index}]"), &mut problems);
-    }
-    if let Some(kuma) = &config.uptime_kuma {
-        problems.check("uptime_kuma.url", metrics_url(&kuma.url));
-    }
-    if let Some(scrutiny) = &config.scrutiny {
-        problems.check("scrutiny.url", metrics_url(&scrutiny.url));
-        if let Some(url) = &scrutiny.glances_url {
-            problems.check("scrutiny.glances_url", metrics_url(url));
-        }
-        check_raid_arrays(&scrutiny.raid, &mut problems);
-    }
-    let usage = &config.ai_usage;
-    if let Some(t3) = &usage.t3 {
-        problems.check("ai_usage.t3.time_zone", check_t3_time_zone(&t3.time_zone));
-        for (index, message) in check_t3_servers(t3) {
-            let index = index.map_or(String::new(), |index| format!("[{index}]"));
-            problems.add(format!("ai_usage.t3.servers{index}"), message);
-        }
-    }
-    if let Some(proxy) = &usage.proxy {
-        problems.check("ai_usage.proxy.url", proxy.endpoint());
-        if usage.t3.is_some() {
-            problems.add(
-                "ai_usage.proxy",
-                "use only one of [ai_usage.t3] and [ai_usage.proxy]",
-            );
-        }
-    }
-    if let Some(hours) = &config.camera_sleep.active_hours
-        && hours.start == hours.end
-    {
-        problems.add(
-            "camera_sleep.active_hours",
-            "start and end must be different times",
-        );
-    }
-    check_wallpapers(&config.wallpapers, &mut problems);
-    problems.0
-}
-
-fn check_host(host: &HostConfig, path: &str, problems: &mut Problems) {
-    if host.name.trim().is_empty() {
-        problems.add(format!("{path}.name"), "enter a name");
-    }
-    let mut not_used = |key: &str, set: bool, sources: &str| {
-        if set {
-            problems.add(format!("{path}.{key}"), format!("only for {sources}"));
-        }
-    };
-    let glances = r#"source = "glances""#;
-    if host.source != HostSource::Glances {
-        not_used("url", host.url.is_some(), glances);
-        not_used("fallback_device", host.fallback_device.is_some(), glances);
-    }
-    if host.source != HostSource::Tailscale {
-        not_used("device", host.device.is_some(), r#"source = "tailscale""#);
-    }
-    if host.source == HostSource::Tailscale {
-        not_used(
-            "show_btop",
-            host.show_btop.is_some(),
-            r#"source = "local" or "glances""#,
-        );
-    }
-    match (host.source, &host.url, &host.device) {
-        (HostSource::Glances, Some(url), _) => {
-            problems.check(format!("{path}.url"), metrics_url(url));
-        }
-        (HostSource::Glances, None, _) => {
-            problems.add(format!("{path}.url"), r#"source = "glances" needs a URL"#);
-        }
-        (HostSource::Tailscale, _, None) => problems.add(
-            format!("{path}.device"),
-            r#"source = "tailscale" needs a device name"#,
-        ),
-        _ => {}
-    }
-}
-
-fn check_raid_arrays(arrays: &[RaidConfig], problems: &mut Problems) {
-    let mut devices = HashSet::new();
-    for (index, array) in arrays.iter().enumerate() {
-        let path = format!("scrutiny.raid[{index}]");
-        let level = array.level;
-        let name = array.name.clone().unwrap_or(format!("RAID {level}"));
-        if !matches!(level, 0 | 1 | 4 | 5 | 6 | 10) {
-            problems.add(
-                format!("{path}.level"),
-                format!("{level} is not allowed, use 0, 1, 4, 5, 6 or 10"),
-            );
-        }
-        let least = if level == 6 { 3 } else { 2 };
-        if array.devices.len() < least {
-            problems.add(
-                format!("{path}.devices"),
-                format!("{name} needs at least {least} devices"),
-            );
-        }
-        for (index, device) in array.devices.iter().enumerate() {
-            if !devices.insert(device) {
-                problems.add(
-                    format!("{path}.devices[{index}]"),
-                    format!("{device:?} is listed more than once in the RAID arrays"),
-                );
-            }
-        }
-    }
-}
-
-fn check_wallpapers(wallpapers: &WallpapersConfig, problems: &mut Problems) {
-    let mut ids = HashSet::new();
-    for (index, image) in wallpapers.images.iter().enumerate() {
-        let path = format!("wallpapers.images[{index}]");
-        let id = image.id.text();
-        if id.trim().is_empty() || id.trim() != id || id.chars().count() > MAX_IMAGE_ID_LENGTH {
-            problems.add(
-                format!("{path}.id"),
-                format!("use 1 to {MAX_IMAGE_ID_LENGTH} characters, without spaces at the ends"),
-            );
-        } else if is_reserved_image_id(id) {
-            problems.add(
-                format!("{path}.id"),
-                format!("{id:?} is a name of the app, choose another id"),
-            );
-        } else if !ids.insert(image.id) {
-            problems.add(
-                format!("{path}.id"),
-                format!("{id:?} is used more than once"),
-            );
-        }
-        if let Some(name) = &image.name {
-            problems.check(format!("{path}.name"), check_image_name(name));
-        }
-        if image.path.as_os_str().is_empty() {
-            problems.add(format!("{path}.path"), "enter the path of the image");
-        }
-    }
-
-    let mut check_ids = |key: &str, list: &[WallpaperId]| {
-        let mut seen = HashSet::new();
-        for (index, id) in list.iter().enumerate() {
-            let key = format!("{key}[{index}]");
-            if !seen.insert(id) {
-                problems.add(key, format!("{:?} is listed twice", id.wallpaper_key()));
-            } else if !is_known_wallpaper(*id, wallpapers) {
-                problems.add(key, unknown_wallpaper(*id));
-            }
-        }
-    };
-    check_ids("wallpapers.favorites", &wallpapers.favorites);
-    for (index, list) in wallpapers.slideshows.iter().enumerate() {
-        check_ids(
-            &format!("wallpapers.slideshows[{index}].items"),
-            &list.items,
-        );
-    }
-
-    for (index, list) in wallpapers.slideshows.iter().enumerate() {
-        let others = &wallpapers.slideshows[..index];
-        if let Some(problem) =
-            slideshow_name_problem(&list.name, others.iter().map(|list| list.name.as_str()))
-        {
-            problems.add(format!("wallpapers.slideshows[{index}].name"), problem);
-        }
-    }
-    if let Some(id) = wallpapers.show
-        && !is_known_wallpaper(id, wallpapers)
-    {
-        problems.add("wallpapers.show", unknown_wallpaper(id));
-    }
-    if let Some(PlaylistChoice::Custom(name)) = &wallpapers.play
-        && !wallpapers.slideshows.iter().any(|list| &list.name == name)
-    {
-        problems.add(
-            "wallpapers.play",
-            format!(r#"{name:?} is not a slideshow, use "all", "favorites" or a slideshow name"#),
-        );
-    }
-    if wallpapers.show.is_some() && wallpapers.play.is_some() {
-        problems.add("wallpapers.play", "use only one of show and play");
-    }
+fn image_id_problem(id: &str, is_used: bool) -> anyhow::Result<()> {
+    ensure!(
+        !id.is_empty() && id.trim() == id && id.chars().count() <= MAX_IMAGE_ID_LENGTH,
+        "use 1 to {MAX_IMAGE_ID_LENGTH} characters, without spaces at the ends"
+    );
+    ensure!(
+        !is_reserved_image_id(id),
+        "{id:?} is a name of the app, choose another id"
+    );
+    ensure!(!is_used, "{id:?} is used more than once");
+    Ok(())
 }
 
 /// Preset IDs and the words with a meaning of their own cannot name an image.
@@ -520,45 +420,15 @@ pub(crate) fn check_image_name(name: &str) -> anyhow::Result<()> {
 /// Why a slideshow cannot have this name next to the `others`.
 pub(crate) fn slideshow_name_problem<'a>(
     name: &str,
-    mut others: impl Iterator<Item = &'a str>,
+    others: impl Iterator<Item = &'a str>,
 ) -> Option<&'static str> {
     let normalized = name.trim().to_lowercase();
+    let mut taken = others.chain(["all", "favorites"]);
     if normalized.is_empty() {
         Some("Enter a slideshow name.")
-    } else if matches!(normalized.as_str(), "all" | "favorites")
-        || others.any(|other| other.trim().to_lowercase() == normalized)
-    {
+    } else if taken.any(|other| other.trim().to_lowercase() == normalized) {
         Some("A slideshow already uses this name.")
     } else {
         None
     }
-}
-
-fn is_known_wallpaper(id: WallpaperId, wallpapers: &WallpapersConfig) -> bool {
-    match id {
-        WallpaperId::Preset(_) => true,
-        WallpaperId::Imported(id) => wallpapers.images.iter().any(|image| image.id == id),
-    }
-}
-
-fn unknown_wallpaper(id: WallpaperId) -> String {
-    format!(
-        "{:?} is not an id in [[wallpapers.images]] or a preset id from WALLPAPERS.md",
-        id.wallpaper_key()
-    )
-}
-
-/// Base URL of Glances, Uptime Kuma or Scrutiny, without a slash at the end.
-pub(crate) fn metrics_url(value: &str) -> anyhow::Result<String> {
-    let uri: Uri = value.parse().context("expected an HTTP or HTTPS URL")?;
-    ensure!(
-        matches!(uri.scheme_str(), Some("http" | "https"))
-            && uri
-                .authority()
-                .is_some_and(|host| !host.as_str().contains('@'))
-            && uri.query().is_none()
-            && !value.contains('#'),
-        "use an HTTP or HTTPS base URL without credentials, query, or fragment"
-    );
-    Ok(value.trim_end_matches('/').into())
 }

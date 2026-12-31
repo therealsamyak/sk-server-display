@@ -1,6 +1,7 @@
 use std::{
+    collections::{HashMap, HashSet},
     io::{BufRead as _, BufReader, Write as _},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     thread,
     time::Duration,
 };
@@ -9,131 +10,124 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 use super::*;
 
-fn unpack(segment: &str) -> Value {
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).unwrap()).unwrap()
+struct TokenRequest {
+    start: String,
+    headers: HashMap<String, String>,
+    form: HashMap<String, String>,
+}
+
+fn read_request(stream: &TcpStream) -> TokenRequest {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut start = String::new();
+    reader.read_line(&mut start).unwrap();
+    let headers: HashMap<_, _> = reader
+        .by_ref()
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            let (name, value) = line.split_once(':').unwrap();
+            (name.to_lowercase(), value.trim().to_owned())
+        })
+        .collect();
+    let length = headers.get("content-length");
+    let mut body = vec![0; length.map_or(0, |length| length.parse().unwrap())];
+    reader.read_exact(&mut body).unwrap();
+    TokenRequest {
+        start,
+        headers,
+        form: url::form_urlencoded::parse(&body).into_owned().collect(),
+    }
+}
+
+/// Checks the signature of a proof, and returns its public key and claims.
+fn verify_proof(proof: &str) -> (Vec<u8>, Value) {
+    let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).unwrap();
+    let (message, signature) = proof.rsplit_once('.').unwrap();
+    let (header, claims) = message.split_once('.').unwrap();
+    let [header, claims]: [Value; 2] =
+        [header, claims].map(|part| serde_json::from_slice(&decode(part)).unwrap());
+    let axes = ["x", "y"].map(|axis| decode(header["jwk"][axis].as_str().unwrap()));
+    let key = [&[4][..], &axes[0], &axes[1]].concat();
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &key)
+        .verify(message.as_bytes(), &decode(signature))
+        .unwrap();
+    (key, claims)
 }
 
 #[test]
 fn pairing_and_renewal_use_one_proof_key_and_preserve_read_scope() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let expected_url = base.join("/oauth/token").unwrap().to_string();
     let server = thread::spawn(move || {
-        let mut public = None;
-        let mut last_nonce = None;
-        for index in 0..4 {
-            let (mut tcp, _) = listener.accept().unwrap();
-            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut reader = BufReader::new(&mut tcp);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let is_descriptor = index == 0;
-            assert!(line.starts_with(if is_descriptor {
-                "GET /.well-known/t3/environment "
-            } else {
-                "POST /oauth/token "
-            }));
-            let mut proof = None;
-            let mut body_size = 0;
-            let mut content_type = None;
-            loop {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                let (name, value) = line.split_once(':').unwrap();
-                if name.eq_ignore_ascii_case("dpop") {
-                    proof = Some(value.trim().to_owned());
-                }
-                if name.eq_ignore_ascii_case("content-type") {
-                    content_type = Some(value.trim().to_owned());
-                }
-                if name.eq_ignore_ascii_case("content-length") {
-                    body_size = value.trim().parse().unwrap();
-                }
-            }
-            let mut bytes = vec![0; body_size];
-            reader.read_exact(&mut bytes).unwrap();
-            let payload = if is_descriptor {
-                json!({"capabilities": {"accessTokenRenewal": true}})
-            } else {
-                let proof = proof.unwrap();
-                let (message, signature) = proof.rsplit_once('.').unwrap();
-                let (header, claims) = message.split_once('.').unwrap();
-                let header = unpack(header);
-                let claims = unpack(claims);
-                let mut key = vec![4];
-                for axis in ["x", "y"] {
-                    key.extend(
-                        URL_SAFE_NO_PAD
-                            .decode(header["jwk"][axis].as_str().unwrap())
-                            .unwrap(),
-                    );
-                }
-                UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &key)
-                    .verify(
-                        message.as_bytes(),
-                        &URL_SAFE_NO_PAD.decode(signature).unwrap(),
-                    )
-                    .unwrap();
-                assert_eq!(claims["htu"], expected_url);
-                assert_eq!(claims["htm"], "POST");
-                assert!(claims.get("ath").is_none());
-                assert_ne!(
-                    last_nonce.replace(claims["jti"].clone()),
-                    Some(claims["jti"].clone())
-                );
-                assert_eq!(
-                    content_type.as_deref(),
-                    Some("application/x-www-form-urlencoded")
-                );
-                let body: std::collections::HashMap<_, _> =
-                    url::form_urlencoded::parse(&bytes).into_owned().collect();
-                if index == 1 {
-                    public = Some(key);
-                    assert_eq!(body["subject_token"], "fixture_pairing_code");
-                    assert_eq!(body["scope"], "diagnostics:read");
-                    assert_eq!(
-                        body["subject_token_type"],
-                        "urn:t3:params:oauth:token-type:environment-bootstrap"
-                    );
-                } else {
-                    assert_eq!(public.as_ref(), Some(&key));
-                    assert_eq!(
-                        body["subject_token"],
-                        format!("fixture_access_{}", index - 1)
-                    );
-                    assert!(!body.contains_key("scope"));
-                    assert_eq!(
-                        body["subject_token_type"],
-                        "urn:ietf:params:oauth:token-type:access_token"
-                    );
-                }
-                json!({"token_type": "DPoP", "scope": "diagnostics:read",
-                    "access_token": format!("fixture_access_{index}"), "expires_in": 3600})
-            }
+        let answer = |index: usize| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&stream);
+            let reply = json!({
+                "capabilities": {"accessTokenRenewal": true},
+                "token_type": "DPoP", "scope": "diagnostics:read",
+                "access_token": format!("fixture_access_{index}"), "expires_in": 3600,
+            })
             .to_string();
-            write!(tcp, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",payload.len()).unwrap();
-        }
+            let length = reply.len();
+            let head = format!("Connection: close\r\nContent-Length: {length}");
+            write!(stream, "HTTP/1.1 200 OK\r\n{head}\r\n\r\n{reply}").unwrap();
+            request
+        };
+        [0, 1, 2, 3].map(answer)
     });
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(2)))
-        .proxy(None)
-        .build()
-        .into();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("credentials.json");
-    pair_at(&agent, &base, "fixture_pairing_code", &path).unwrap();
-    let mut initial = load_at(&agent, &base, &path).unwrap();
-    initial.expires_at = 0;
-    save(&path, &initial).unwrap();
-    let renewed = load_at(&agent, &base, &path).unwrap();
-    assert_eq!(renewed.token(), "fixture_access_3");
-    assert_eq!(initial.key, renewed.key);
-    assert_eq!(
-        load_at(&agent, &base, &path).unwrap().token(),
-        "fixture_access_3"
-    );
-    server.join().unwrap();
+    let agent = crate::metrics::agent_usage::direct_agent(Duration::from_secs(2));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("t3-usage/credentials.json");
+    pair(&agent, &base, "fixture_pairing_code", &path).unwrap();
+    let mut paired = load(&agent, &base, &path).unwrap();
+    assert_eq!(paired.token(), "fixture_access_2");
+    paired.expires_at = 0;
+    save(&path, &paired).unwrap();
+    // The second load uses the saved renewal.
+    for renewed in [load(&agent, &base, &path), load(&agent, &base, &path)] {
+        let renewed = renewed.unwrap();
+        assert_eq!(renewed.token(), "fixture_access_3");
+        assert_eq!(renewed.key, paired.key);
+    }
+
+    let [descriptor, exchanges @ ..] = server.join().unwrap();
+    let start = "GET /.well-known/t3/environment ";
+    assert!(descriptor.start.starts_with(start));
+    let access = "urn:ietf:params:oauth:token-type:access_token";
+    let pairing = "urn:t3:params:oauth:token-type:environment-bootstrap";
+    let expected = [
+        ("fixture_pairing_code", pairing, Some("diagnostics:read")),
+        ("fixture_access_1", access, None),
+        ("fixture_access_2", access, None),
+    ];
+    let proofs = exchanges.iter().zip(expected).map(|(request, form)| {
+        let claims = check_exchange(request, form);
+        assert_eq!(claims.1["htu"], format!("{base}oauth/token"));
+        claims
+    });
+    let (keys, nonces): (HashSet<_>, HashSet<_>) = proofs
+        .map(|(key, claims)| (key, claims["jti"].to_string()))
+        .unzip();
+    assert_eq!((keys.len(), nonces.len()), (1, 3));
+}
+
+/// Checks a token request, and returns the key and the claims of its proof.
+fn check_exchange(
+    request: &TokenRequest,
+    (token, token_type, scope): (&str, &str, Option<&str>),
+) -> (Vec<u8>, Value) {
+    assert!(request.start.starts_with("POST /oauth/token "));
+    let content_type = &request.headers["content-type"];
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(request.form["subject_token"], token);
+    assert_eq!(request.form["subject_token_type"], token_type);
+    assert_eq!(request.form.get("scope").map(String::as_str), scope);
+    let (key, claims) = verify_proof(&request.headers["dpop"]);
+    assert_eq!(claims["htm"], "POST");
+    assert_eq!(claims.get("ath"), None);
+    (key, claims)
 }

@@ -1,25 +1,19 @@
 use std::time::Duration;
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{AppContext as _, Context, Task};
 
 use super::platform;
 
 const BATTERY_POLL_INTERVAL: Duration = Duration::from_secs(5);
-const AC_ONLY_BATTERY_LABEL: &str = "100% plugged in";
 
-/// Maintains the battery label for the computer running the dashboard.
+/// Battery of the computer that runs the dashboard.
 pub(crate) struct LocalBatteryStatus {
     reading: Option<BatteryReading>,
     _poll: Task<()>,
 }
 
-/// The compact battery label changed.
-pub(crate) struct BatteryLabelChanged;
-
-impl EventEmitter<BatteryLabelChanged> for LocalBatteryStatus {}
-
-/// Local battery status and optional estimates from the operating system.
-#[derive(PartialEq)]
+/// Battery status, and estimates if the operating system has them.
+#[derive(Debug, PartialEq)]
 pub(crate) struct BatteryReading {
     pub label: String,
     pub net_watts: Option<f64>,
@@ -27,52 +21,65 @@ pub(crate) struct BatteryReading {
     pub on_battery: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-impl BatteryReading {
-    fn new(label: String) -> Self {
-        Self {
-            label,
-            net_watts: None,
-            remaining_seconds: None,
-            on_battery: false,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BatteryPowerState {
+    Charging,
+    PluggedIn,
+    OnBattery,
+}
+
+impl BatteryPowerState {
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn from_flags(charging: bool, plugged_in: bool) -> Self {
+        match (charging, plugged_in) {
+            (true, _) => Self::Charging,
+            (false, true) => Self::PluggedIn,
+            (false, false) => Self::OnBattery,
         }
     }
 }
 
+impl BatteryReading {
+    /// A battery without estimates. `None` if neither the charge nor the state is known.
+    pub(super) fn new(percent: Option<f64>, state: Option<BatteryPowerState>) -> Option<Self> {
+        let percent = percent
+            .filter(|percent| (0.0..=100.0).contains(percent))
+            .map(|percent| format!("{percent:.0}%"));
+        let state_text = state.map(|state| match state {
+            BatteryPowerState::Charging => "charging".to_owned(),
+            BatteryPowerState::PluggedIn => "plugged in".to_owned(),
+            BatteryPowerState::OnBattery => "on battery".to_owned(),
+        });
+        let parts: Vec<_> = percent.into_iter().chain(state_text).collect();
+        (!parts.is_empty()).then(|| Self {
+            label: parts.join(" "),
+            net_watts: None,
+            remaining_seconds: None,
+            on_battery: state == Some(BatteryPowerState::OnBattery),
+        })
+    }
+
+    /// A computer with no battery, on mains power.
+    pub(super) fn without_battery() -> Option<Self> {
+        Self::new(Some(100.0), Some(BatteryPowerState::PluggedIn))
+    }
+}
+
 impl LocalBatteryStatus {
-    /// Reads local battery status on the background executor.
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async |status, cx| {
-            let executor = cx.background_executor().clone();
-            let mut reader = BatteryReader::default();
             loop {
-                let (next_reader, reading) = executor
-                    .spawn(async move {
-                        let reading = platform::read_battery_status(&mut reader).await;
-                        (reader, reading)
-                    })
-                    .await;
-                reader = next_reader;
-                if status
-                    .update(cx, |status, cx| {
-                        if status.reading != reading {
-                            let old_label = status
-                                .reading
-                                .as_ref()
-                                .map(|reading| reading.label.as_str());
-                            let new_label = reading.as_ref().map(|reading| reading.label.as_str());
-                            if old_label != new_label {
-                                cx.emit(BatteryLabelChanged);
-                            }
-                            status.reading = reading;
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                let reading = cx.background_spawn(platform::read_battery_status()).await;
+                let show = |status: &mut Self, cx: &mut Context<Self>| {
+                    if status.reading != reading {
+                        status.reading = reading;
+                        cx.notify();
+                    }
+                };
+                if status.update(cx, show).is_err() {
+                    return;
                 }
-                executor.timer(BATTERY_POLL_INTERVAL).await;
+                cx.background_executor().timer(BATTERY_POLL_INTERVAL).await;
             }
         });
         Self {
@@ -81,79 +88,33 @@ impl LocalBatteryStatus {
         }
     }
 
-    /// Returns the operating system's latest battery telemetry.
     pub(crate) fn battery_reading(&self) -> Option<&BatteryReading> {
         self.reading.as_ref()
     }
 }
 
-#[cfg(target_os = "linux")]
-type BatteryReader = Option<ashpd::zbus::Connection>;
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-pub(super) struct BatteryReader {}
+#[cfg(test)]
+mod tests {
+    use super::{BatteryPowerState::*, BatteryReading};
 
-#[derive(Clone, Copy)]
-pub(super) enum BatteryPowerState {
-    Charging,
-    PluggedIn,
-    OnBattery,
-}
-
-fn format_battery_status(percent: Option<f64>, state: Option<BatteryPowerState>) -> Option<String> {
-    let percent = percent.filter(|value| (0.0..=100.0).contains(value));
-    let state = state.map(|state| match state {
-        BatteryPowerState::Charging => "charging",
-        BatteryPowerState::PluggedIn => "plugged in",
-        BatteryPowerState::OnBattery => "on battery",
-    });
-    match (percent, state) {
-        (Some(percent), Some(state)) => Some(format!("{percent:.0}% {state}")),
-        (Some(percent), None) => Some(format!("{percent:.0}%")),
-        (None, Some(state)) => Some(state.into()),
-        (None, None) => None,
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-pub(super) fn system_battery_reading(
-    ac: bool,
-    present: bool,
-    charging: bool,
-    percent: Option<f64>,
-) -> Option<BatteryReading> {
-    if !present {
-        return ac.then(|| BatteryReading::new(AC_ONLY_BATTERY_LABEL.into()));
-    }
-    let state = if charging {
-        BatteryPowerState::Charging
-    } else if ac {
-        BatteryPowerState::PluggedIn
-    } else {
-        BatteryPowerState::OnBattery
-    };
-    let mut reading = BatteryReading::new(format_battery_status(percent, Some(state))?);
-    reading.on_battery = !ac;
-    Some(reading)
-}
-
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn mac_battery_label(
-    internal: Option<(Option<f64>, Option<BatteryPowerState>)>,
-    ups_on_battery: bool,
-) -> Option<String> {
-    match internal {
-        Some((percent, Some(BatteryPowerState::PluggedIn))) if ups_on_battery => {
-            format_battery_status(percent, None)
+    #[test]
+    fn battery_label_shows_what_is_known() {
+        for (percent, state, expected) in [
+            (Some(12.0), Some(OnBattery), Some("12% on battery")),
+            (Some(65.0), Some(Charging), Some("65% charging")),
+            (None, Some(PluggedIn), Some("plugged in")),
+            (Some(-1.0), Some(OnBattery), Some("on battery")),
+            (Some(255.0), Some(Charging), Some("charging")),
+            (Some(87.0), None, Some("87%")),
+            (None, None, None),
+        ] {
+            let reading = BatteryReading::new(percent, state);
+            assert_eq!(reading.map(|reading| reading.label).as_deref(), expected);
         }
-        Some((percent, state)) => format_battery_status(percent, state),
-        None if ups_on_battery => None,
-        None => Some(AC_ONLY_BATTERY_LABEL.into()),
+        let mains = BatteryReading::without_battery().unwrap();
+        assert_eq!(
+            (&*mains.label, mains.on_battery),
+            ("100% plugged in", false)
+        );
     }
-}
-
-/// IOKit reports disconnected UPS devices as "Off Line".
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn mac_ups_discharging(state: Option<&str>) -> bool {
-    matches!(state, Some("Battery Power" | "UPS Power"))
 }

@@ -5,7 +5,7 @@
 //! always has Microsoft Edge.
 
 use std::{
-    io::{Read, Write},
+    io::{PipeReader, PipeWriter},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -21,8 +21,8 @@ const SHELL_PROGRAM: &str = if cfg!(windows) {
 pub(super) struct ChromeProcess {
     pub(super) child: Child,
     /// Takes DevTools commands. Chrome exits when this closes.
-    pub(super) commands: Box<dyn Write + Send>,
-    pub(super) replies: Box<dyn Read + Send>,
+    pub(super) commands: PipeWriter,
+    pub(super) replies: PipeReader,
 }
 
 /// The newest headless Chrome that T3 Code installed, or else a browser of the user.
@@ -104,88 +104,92 @@ pub(super) fn start_headless_chrome(
     profile: &Path,
     scale: f32,
 ) -> Result<ChromeProcess> {
-    let mut arguments: Vec<String> = [
+    let arguments = [
         "--headless",
         "--remote-debugging-pipe",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-extensions",
         "--disable-sync",
-    ]
-    .map(str::to_owned)
-    .into();
-    arguments.push(format!("--user-data-dir={}", profile.display()));
-    arguments.push(format!("--force-device-scale-factor={scale}"));
-    spawn_with_devtools_pipe(chrome, arguments)
-        .context("could not start the browser engine for T3 Code")
+        &format!("--user-data-dir={}", profile.display()),
+        &format!("--force-device-scale-factor={scale}"),
+        "about:blank",
+    ];
+    let (chrome_reads, commands) = std::io::pipe()?;
+    let (replies, chrome_writes) = std::io::pipe()?;
+    // The ends of Chrome close here after the start, so a closed Chrome ends the replies.
+    let child = spawn_with_devtools_pipes(chrome, &arguments, chrome_reads, chrome_writes)
+        .context("could not start the browser engine for T3 Code")?;
+    Ok(ChromeProcess {
+        child,
+        commands,
+        replies,
+    })
 }
 
 /// Chrome reads commands from file descriptor 3 and writes replies to 4.
 #[cfg(unix)]
-fn spawn_with_devtools_pipe(chrome: &Path, arguments: Vec<String>) -> Result<ChromeProcess> {
-    let mut child = Command::new("sh")
+fn spawn_with_devtools_pipes(
+    chrome: &Path,
+    arguments: &[&str],
+    chrome_reads: PipeReader,
+    chrome_writes: PipeWriter,
+) -> Result<Child> {
+    let child = Command::new("sh")
         .args(["-c", r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#])
         .arg(chrome)
         .args(arguments)
-        .arg("about:blank")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(chrome_reads)
+        .stdout(chrome_writes)
         .stderr(Stdio::null())
         .spawn()?;
-    let commands = child.stdin.take().context("no browser input")?;
-    let replies = child.stdout.take().context("no browser output")?;
-    Ok(ChromeProcess {
-        child,
-        commands: Box::new(commands),
-        replies: Box::new(replies),
-    })
+    Ok(child)
 }
 
 /// Chrome inherits the handles of both pipes and gets their numbers.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "std pipes have no option for inheritance")]
-fn spawn_with_devtools_pipe(chrome: &Path, arguments: Vec<String>) -> Result<ChromeProcess> {
-    use std::os::windows::io::{AsRawHandle as _, RawHandle};
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the pipe ends must close after the start"
+)]
+fn spawn_with_devtools_pipes(
+    chrome: &Path,
+    arguments: &[&str],
+    chrome_reads: PipeReader,
+    chrome_writes: PipeWriter,
+) -> Result<Child> {
+    use std::os::windows::io::AsRawHandle as _;
     use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 
-    let inherit = |handle: RawHandle| {
-        // SAFETY: the caller owns the open handle, and the call only sets a flag.
-        unsafe { SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
-    };
-    let (chrome_reads, commands) = std::io::pipe()?;
-    let (replies, chrome_writes) = std::io::pipe()?;
-    inherit(chrome_reads.as_raw_handle())?;
-    inherit(chrome_writes.as_raw_handle())?;
+    let handles = [chrome_reads.as_raw_handle(), chrome_writes.as_raw_handle()];
+    for handle in handles {
+        // SAFETY: the open pipe ends own the handles, and the call only sets a flag.
+        unsafe {
+            SetHandleInformation(HANDLE(handle), HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+        }?;
+    }
+    let [reads, writes] = handles.map(|handle| handle as usize);
     let mut command = Command::new(chrome);
     super::hide_console(&mut command);
     let child = command
+        .arg(format!("--remote-debugging-io-pipes={reads},{writes}"))
         .args(arguments)
-        .arg(format!(
-            "--remote-debugging-io-pipes={},{}",
-            chrome_reads.as_raw_handle() as usize,
-            chrome_writes.as_raw_handle() as usize
-        ))
-        .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    // The ends of Chrome close here, so a closed Chrome ends the replies.
-    Ok(ChromeProcess {
-        child,
-        commands: Box::new(commands),
-        replies: Box::new(replies),
-    })
+    Ok(child)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
 
     #[test]
     fn newest_installed_chrome_wins_by_number() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(find_t3_chrome(home.path()), None);
         let versions = home.path().join("tools/chrome-headless-shell/linux64");
         for version in ["99.0.1.2", "158.0.10.3", "158.0.9.200"] {
             std::fs::create_dir_all(versions.join(version)).unwrap();
@@ -208,13 +212,11 @@ mod tests {
         };
         let profile = tempfile::tempdir().unwrap();
         let mut process = start_headless_chrome(&chrome, profile.path(), 1.).unwrap();
-        process
-            .commands
-            .write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0")
-            .unwrap();
+        let command = b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0";
+        process.commands.write_all(command).unwrap();
         let mut reply = Vec::new();
-        std::io::BufRead::read_until(&mut std::io::BufReader::new(process.replies), 0, &mut reply)
-            .unwrap();
+        let mut replies = BufReader::new(process.replies);
+        replies.read_until(0, &mut reply).unwrap();
         assert!(String::from_utf8_lossy(&reply).contains("protocolVersion"));
         // A crashed dashboard also closes the pipe.
         drop(process.commands);

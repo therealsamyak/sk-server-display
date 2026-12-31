@@ -11,7 +11,7 @@ use gpui::{ActivationPolicy, AnyWindowHandle, App, AsyncApp, Global, Task, Windo
 use objc2_app_kit::{NSView, NSWindowLevel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::app_icon::window_is_fullscreen;
+use super::window::window_is_fullscreen;
 
 const NORMAL_LEVEL: NSWindowLevel = 0;
 /// The level of status items, one above the menu bar.

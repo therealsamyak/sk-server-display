@@ -25,6 +25,10 @@ impl Session {
         Ok(Self)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the Linux session adds its Wayland environment"
+    )]
     pub(super) fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         command.stdout(Stdio::null()).stderr(Stdio::null());

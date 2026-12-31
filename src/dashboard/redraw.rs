@@ -3,16 +3,11 @@
 //! GPUI draws a view again only after `cx.notify()`. Clock text, data ages,
 //! and freshness change with time and not with new data. Each view records
 //! the earliest of these changes while it renders, and this timer notifies
-//! the view at that time. Views with no time-based text never wake up. No view
-//! wakes up while [`StatusRedrawPause`] is on.
+//! the view at that time.
 
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, time::Duration};
 
 use gpui::{Context, Global, Task};
-
 use time::OffsetDateTime;
 
 use crate::dashboard::format::{format_status_age, status_age_text_valid_for, timer_colon_phase};
@@ -32,7 +27,7 @@ impl Global for StatusRedrawPause {}
 #[derive(Default)]
 pub struct StatusRedrawTimer {
     next_in: Cell<Option<Duration>>,
-    task: Option<(Instant, Task<()>)>,
+    task: Option<Task<()>>,
 }
 
 impl StatusRedrawTimer {
@@ -42,8 +37,7 @@ impl StatusRedrawTimer {
         self.next_in.set(Some(next));
     }
 
-    /// Formats a data age, such as `4s`, and asks for a redraw when the text
-    /// changes.
+    /// Formats a data age, such as `4s`, and asks for a redraw when it changes.
     pub fn status_age_text(&self, age: Duration) -> String {
         self.redraw_after(status_age_text_valid_for(age));
         format_status_age(age)
@@ -57,33 +51,16 @@ impl StatusRedrawTimer {
         visible
     }
 
-    /// Schedules the earliest visible change. Keep an existing timer for the
-    /// same deadline when unrelated content redraws.
+    /// Schedules the earliest requested change, in place of the last one.
     pub fn schedule_status_redraw<V: 'static>(&mut self, cx: &mut Context<V>) {
-        let now = Instant::now();
-        let paused = *cx.global::<StatusRedrawPause>() == StatusRedrawPause(true);
-        let deadline = self
-            .next_in
-            .take()
-            .filter(|_| !paused)
-            .map(|delay| now + delay + STATUS_REDRAW_MARGIN);
-        if let (Some(deadline), Some((previous, _))) = (deadline, &self.task)
-            && *previous > now
-            && deadline
-                .max(*previous)
-                .duration_since(deadline.min(*previous))
-                <= STATUS_REDRAW_MARGIN
-        {
-            return;
-        }
-        self.task = deadline.map(|deadline| {
-            let task = cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(deadline.saturating_duration_since(Instant::now()))
-                    .await;
+        let paused = cx.global::<StatusRedrawPause>().0;
+        let delay = self.next_in.take().filter(|_| !paused);
+        self.task = delay.map(|delay| {
+            cx.spawn(async move |this, cx| {
+                let timer = cx.background_executor().timer(delay + STATUS_REDRAW_MARGIN);
+                timer.await;
                 this.update(cx, |_, cx| cx.notify()).ok();
-            });
-            (deadline, task)
+            })
         });
     }
 }

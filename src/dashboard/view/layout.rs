@@ -1,51 +1,25 @@
-//! Dashboard layout and interactive overlays.
+//! The clock, the alerts and the feed cards of one page.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton,
-    Pixels, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill, prelude::*,
-    px, relative, rgb,
+    Pixels, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill, prelude::*, px,
+    relative,
 };
 use time::OffsetDateTime;
 
-use super::{
-    FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
-    slideshow_swipe::{StackScrolls, mouse_click_exceeded_slop},
-};
-use crate::dashboard::elements::{centered_row, dashboard_scroll_bar, status_column, status_text};
+use super::{StatusView, gesture::click_was_drag, pages::Page};
 use crate::{
     config::ClockFormat,
     dashboard::{
+        elements::{dashboard_scroll_bar, status_column, status_text},
         format::{DisplayFormats, format_status_age, format_status_clock, format_status_date},
         panel::{FeedPanelView, MIN_EXPANDED_HEIGHT, expanded_panel_height, side_panel_height},
         redraw::StatusRedrawTimer,
         theme::{HOST_CARD_HEIGHT, PANEL_GAP, Scale, StatusLayout, StatusTheme},
     },
-    metrics::{FeedData, FeedFreshness, FeedId, StatusCollector, StatusFeed},
-    wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement, WallpaperId},
+    metrics::{FeedFreshness, FeedId, StatusCollector, StatusFeed},
+    wallpaper::{PanelGroup, StatusStyle, StyleAnchor, StyleArea, StyleArrangement},
 };
-
-/// Feed views for one wallpaper, with its expanded cards if open.
-#[derive(Clone, Copy)]
-pub(super) struct PagePanels<'a> {
-    pub(super) regular: &'a [Entity<FeedPanelView>],
-    pub(super) details: &'a FeedExpansions<FeedDetailsSession>,
-    /// Incoming wallpaper of a swipe page. `None` for the active page.
-    pub(super) incoming: Option<WallpaperId>,
-}
-
-impl PagePanels<'_> {
-    fn expanded_panel(&self, feed: FeedId) -> Option<&Entity<FeedPanelView>> {
-        let details = self.details.expanded_session(feed)?;
-        match self.incoming {
-            None => Some(&details.panel),
-            Some(id) => details
-                .incoming
-                .as_ref()
-                .filter(|(wallpaper, _)| *wallpaper == id)
-                .map(|(_, panel)| panel),
-        }
-    }
-}
 
 /// Alert for a feed that is stale or offline. Live feeds give none.
 fn feed_alert(
@@ -63,8 +37,7 @@ fn feed_alert(
             format!(
                 "Data is {} old. {}",
                 feed.last_success_age()
-                    .map(|age| redraw.status_age_text(age))
-                    .unwrap_or_default(),
+                    .map_or_else(String::new, |age| redraw.status_age_text(age)),
                 feed.last_poll_error().unwrap_or_default(),
             ),
         ),
@@ -81,13 +54,7 @@ fn feed_alert(
     Some(alert_row(s, theme, color, title, detail))
 }
 
-pub(super) fn alert_row(
-    s: Scale,
-    theme: StatusTheme,
-    color: Hsla,
-    title: String,
-    detail: String,
-) -> Div {
+fn alert_row(s: Scale, theme: StatusTheme, color: Hsla, title: String, detail: String) -> Div {
     status_column()
         .occlude()
         .max_w_full()
@@ -133,44 +100,29 @@ pub(super) struct StatusControls<'a> {
 }
 
 impl StatusControls<'_> {
-    /// Button with a tap guard for the slideshow gesture.
     pub(super) fn control_button(
         self,
         id: &'static str,
         label: &'static str,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        self.toolbar_button(id, label, CONTROL_HORIZONTAL_PADDING)
-            .when_some(self.button_width, |button, width| button.w(width))
+        let theme = self.theme;
+        self.toolbar_label(id, CONTROL_HORIZONTAL_PADDING)
+            .cursor_pointer()
+            .hover(move |style| style.text_color(theme.text()))
+            .when_some(self.button_width, Styled::w)
             .min_h(px(44.))
             .flex()
             .items_center()
             .justify_center()
             .border_1()
-            .border_color(self.theme.panel_border())
+            .border_color(theme.panel_border())
             .on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                if mouse_click_exceeded_slop(event) {
-                    return;
+                if !click_was_drag(event) {
+                    on_click(event, window, cx);
                 }
-                on_click(event, window, cx);
             })
             .child(label)
-    }
-
-    /// Shared appearance and pointer capture for top controls.
-    pub(super) fn toolbar_button(
-        self,
-        id: &'static str,
-        label: &'static str,
-        padding: f32,
-    ) -> Stateful<Div> {
-        let theme = self.theme;
-        self.toolbar_label(id, padding)
-            .role(Role::Button)
-            .aria_label(label)
-            .cursor_pointer()
-            .hover(move |style| style.text_color(theme.text()))
     }
 
     /// Text with the look of a button at rest. A press on it does nothing.
@@ -189,6 +141,14 @@ impl StatusControls<'_> {
     }
 }
 
+/// What the cards of one page share.
+struct PageCards<'a> {
+    page: &'a Page,
+    layout: StatusLayout,
+    s: Scale<'a>,
+    reveal: Option<FeedId>,
+}
+
 impl StatusView {
     /// Space for the T3 Code and Settings row, and a shown System update button,
     /// above the content at the top right.
@@ -197,251 +157,196 @@ impl StatusView {
         (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * rows
     }
 
-    /// A computer without agent sessions or a usage proxy shows no usage card
-    /// until the user opens it.
-    fn hides_empty_usage(&self, feed: &StatusFeed) -> bool {
-        matches!(feed.spec.collector, StatusCollector::Usage(_))
-            && self.details.expanded_session(feed.id).is_none()
-            && !matches!(feed.latest_reading(), Some(FeedData::Usage(usage)) if !usage.is_empty())
+    /// The feeds of the page that show, each with its card.
+    fn feed_cards<'a>(
+        &'a self,
+        page: &PageCards<'_>,
+        band: bool,
+        cx: &'a Context<Self>,
+    ) -> Vec<(&'a StatusFeed, AnyElement)> {
+        let feeds = self.parts.board.read(cx).status_feeds().iter();
+        feeds
+            .zip(&page.page.panels)
+            .filter(|(feed, _)| !self.hides_empty_usage(feed))
+            .map(|(feed, panel)| {
+                let collector = &feed.spec.collector;
+                if !band || collector.feed_expansion_group().is_some() {
+                    return (feed, self.stacked_card(page, feed, panel, cx));
+                }
+                let style = StyleRefinement::default().min_w_0();
+                let style = if matches!(collector, StatusCollector::TailnetHost(_)) {
+                    style.flex_none().h((page.s)(HOST_CARD_HEIGHT))
+                } else {
+                    style.flex_1().min_h((page.s)(self.card_height(feed, cx)))
+                };
+                (feed, panel.clone().cached(style).into_any_element())
+            })
+            .collect()
     }
 
-    /// Whether the collapsed card of a feed shows its failing services.
-    fn lists_failures(&self, feed: &StatusFeed) -> bool {
-        feed.spec
-            .collector
-            .feed_expansion_group()
-            .is_some_and(|group| self.details.leaves_room_for_failures(feed.id, group))
+    fn card_height(&self, feed: &StatusFeed, cx: &App) -> f32 {
+        let board = self.parts.board.read(cx);
+        let (freshness, _) = feed.feed_freshness();
+        side_panel_height(
+            board.status_feeds(),
+            feed,
+            freshness,
+            self.lists_failures(feed),
+        )
     }
 
-    /// Give each panel the same answer that sets the height of its card.
-    pub(super) fn update_listed_failures(&self, cx: &mut Context<Self>) {
-        let lists_failures: Vec<_> = self
-            .board
-            .read(cx)
-            .status_feeds()
-            .iter()
-            .map(|feed| self.lists_failures(feed))
-            .collect();
-        let incoming = self.incoming_panels.iter().map(|page| &page.panels);
-        for panels in std::iter::once(&self.panels).chain(incoming) {
-            for (panel, &lists_failures) in panels.iter().zip(&lists_failures) {
-                panel.update(cx, |panel, cx| panel.set_lists_failures(lists_failures, cx));
-            }
-        }
-    }
-
-    fn feed_card(
+    /// A card with its own height. A click expands it, if it has more to show.
+    fn stacked_card(
         &self,
+        page: &PageCards<'_>,
         feed: &StatusFeed,
         panel: &Entity<FeedPanelView>,
-        panels: PagePanels<'_>,
-        band: bool,
-        layout: StatusLayout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let expandable = feed.spec.collector.feed_expansion_group().is_some();
         let id = feed.id;
-        let collapsed_height = || {
-            let (freshness, _) = self.board.read(cx).feed_freshness(feed);
-            side_panel_height(feed, freshness, self.lists_failures(feed), &self.carded)
-        };
-        if band && !expandable {
-            let style = StyleRefinement::default().min_w_0();
-            let style = if matches!(feed.spec.collector, StatusCollector::TailnetHost(_)) {
-                style.flex_none().h(layout.scale(HOST_CARD_HEIGHT))
-            } else {
-                style.flex_1().min_h(layout.scale(collapsed_height()))
-            };
-            return panel.clone().cached(style).into_any_element();
-        }
-        let detail = panels.expanded_panel(id).filter(|_| expandable);
-        let height = if detail.is_some() {
-            expanded_panel_height(feed, layout)
-        } else {
-            collapsed_height()
-        };
         let card = div()
+            .id(("feed-card", id.0))
             .block_mouse_except_scroll()
-            .w_full()
-            .h(layout.scale(height))
-            .flex_none()
-            // An expanded card scrolls, so it can leave room for the other cards.
-            .when_some(detail.cloned(), |card, detail| {
-                card.flex_shrink(1.)
-                    .min_h(layout.scale(height.min(MIN_EXPANDED_HEIGHT)))
-                    // The card stack scrolls only after the content of the card.
-                    .on_scroll(move |_, _, cx| {
-                        if detail.read(cx).detail_scrolls_further() {
-                            cx.stop_propagation();
-                        }
-                    })
-            });
-        let panel = detail
-            .unwrap_or(panel)
-            .clone()
-            .cached(StyleRefinement::default().size_full());
-        if !expandable {
-            return card.child(panel).into_any_element();
-        }
-        card.id(("feed-card", id.0))
-            .when(detail.is_none(), |card| {
-                card.role(Role::Button)
-                    .aria_label(format!("Expand {}", feed.spec.title))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if !view.swipe_consumed && !view.swipe_in_motion() {
-                            view.open_feed_details(id, window, cx)
-                        }
-                    }))
+            .w_full();
+        let fill = StyleRefinement::default().size_full();
+        let Some(detail) = page.page.expanded_panel(id) else {
+            return card
+                .h((page.s)(self.card_height(feed, cx)))
+                .flex_none()
+                .when(
+                    feed.spec.collector.feed_expansion_group().is_some(),
+                    |card| {
+                        card.cursor_pointer()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if !view.gesture.is_sliding() {
+                                    view.expand_card(id, window, cx);
+                                }
+                            }))
+                    },
+                )
+                .child(panel.clone().cached(fill))
+                .into_any_element();
+        };
+        let height = expanded_panel_height(feed, page.layout);
+        let scrolled = detail.clone();
+        // An expanded card scrolls, so it can leave room for the other cards.
+        card.h((page.s)(height))
+            .flex_grow(0.)
+            .flex_shrink(1.)
+            .min_h((page.s)(height.min(MIN_EXPANDED_HEIGHT)))
+            // The card stack scrolls only after the content of the card.
+            .on_scroll(move |_, _, cx| {
+                if scrolled.read(cx).detail_scrolls_further() {
+                    cx.stop_propagation();
+                }
             })
-            .child(panel)
+            .child(detail.clone().cached(fill))
             .into_any_element()
     }
 
-    pub(super) fn wallpaper_preview_bar(
-        &self,
-        s: Scale,
-        theme: StatusTheme,
-        preview: &WallpaperPreview,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let controls = StatusControls {
-            s,
-            theme,
-            button_width: None,
+    fn alerts(&self, s: Scale, theme: StatusTheme, cx: &Context<Self>) -> Vec<Div> {
+        let warn = |title: &str, detail: &str| {
+            alert_row(s, theme, theme.warn(), title.into(), detail.into())
         };
-        let ready = preview.loaded;
-        let message = self.preview_error.clone().unwrap_or_else(|| {
-            if ready {
-                preview.title.clone()
-            } else {
-                "Loading preview…".into()
+        let carousel = self.parts.carousel.read(cx);
+        let mut alerts = Vec::new();
+        if let Some(notice) = &carousel.config_notice {
+            alerts.push(warn(&notice.title, &notice.detail));
+        }
+        if self.preview().is_none() && carousel.playback_art_unavailable() {
+            alerts.push(warn(
+                "Wallpaper unavailable",
+                "Open Settings to check the image or choose another.",
+            ));
+        }
+        let board = self.parts.board.read(cx);
+        for feed in board.status_feeds() {
+            let (freshness, next_change) = feed.feed_freshness();
+            if let Some(change) = next_change {
+                self.redraw.redraw_after(change);
             }
-        });
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .justify_center()
-            .items_end()
-            .pb(s(10.))
-            .child(
-                centered_row()
-                    .gap(s(12.))
-                    .max_w_full()
-                    .flex_wrap()
-                    .p(s(8.))
-                    .rounded(s(8.))
-                    .bg(rgb(0x1e2630))
-                    .text_color(rgb(0xf3f5f7))
-                    .child(
-                        div()
-                            .px(s(6.))
-                            .text_size(s(14.))
-                            .max_w(s(520.))
-                            .child(message),
-                    )
-                    .child(controls.control_button(
-                        "cancel-wallpaper-preview",
-                        "Back",
-                        cx.listener(|view, _, window, cx| view.cancel_preview(window, cx)),
-                    ))
-                    .when(ready, |bar| {
-                        bar.child(controls.control_button(
-                            "apply-wallpaper-preview",
-                            "Use wallpaper",
-                            cx.listener(|view, _, window, cx| view.apply_preview(window, cx)),
-                        ))
-                    }),
-            )
-            .into_any_element()
+            alerts.extend(feed_alert(s, theme, feed, freshness, &self.redraw));
+        }
+        alerts
     }
 
     /// Render the clock and live feed cards in the wallpaper's layout.
     pub(super) fn dashboard_content(
         &self,
+        page: &Page,
         layout: StatusLayout,
         now: OffsetDateTime,
-        style: StatusStyle,
-        panels: PagePanels<'_>,
+        reveal: Option<FeedId>,
         cx: &Context<Self>,
     ) -> Div {
-        let scale = move |value| layout.scale(value);
-        let s: Scale = &scale;
-        let theme = StatusTheme(style.palette);
-        let warn = |title: &str, detail: &str| {
-            alert_row(s, theme, theme.warn(), title.into(), detail.into()).into_any_element()
-        };
-        let mut alerts: Vec<_> = [
-            self.carousel
-                .read(cx)
-                .config_notice
-                .as_ref()
-                .map(|notice| warn(&notice.title, &notice.detail)),
-            (self.preview.is_none() && self.carousel.read(cx).playback_art_unavailable()).then(
-                || {
-                    warn(
-                        "Wallpaper unavailable",
-                        "Open Settings to check the image or choose another.",
-                    )
-                },
-            ),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let board = self.board.read(cx);
-        for feed in board.status_feeds() {
-            let (freshness, next_change) = board.feed_freshness(feed);
-            if let Some(change) = next_change {
-                self.redraw.redraw_after(change);
-            }
-            if let Some(alert) = feed_alert(s, theme, feed, freshness, &self.redraw) {
-                alerts.push(alert.into_any_element());
-            }
-        }
-
+        let s: Scale = &|value| layout.scale(value);
+        let style = page.style;
         let clock = status_clock(s, style, now, cx.global::<DisplayFormats>().clock);
-        let notices = status_column().w_full().gap(s(8.)).children(alerts);
-        let page = panels.incoming.unwrap_or(self.wallpaper.shown);
-        let stacks = PageStacks {
+        let notices = status_column().w_full().gap(s(8.)).children(self.alerts(
             s,
-            scrolls: self.card_stacks.page_scrolls(page),
-            reveal: self.card_stacks.reveal.take(),
-            mark: theme.clock().opacity(0.35),
+            StatusTheme(style.palette),
+            cx,
+        ));
+        let page = PageCards {
+            page,
+            layout,
+            s,
+            reveal,
         };
         let arrangement = style.arrangement;
         #[cfg(debug_assertions)]
         let arrangement = qa_corner_arrangement().unwrap_or(arrangement);
         match arrangement {
-            StyleArrangement::Band => {
-                self.band_content(stacks, layout, clock, notices.w(relative(0.5)), panels, cx)
+            StyleArrangement::Band => self.band_content(&page, clock, notices, cx),
+            StyleArrangement::Sides { left, right } => {
+                self.sides_content(&page, clock.child(notices), [left, right], cx)
             }
-            StyleArrangement::Sides { left, right } => self.sides_content(
-                stacks,
-                layout,
-                clock.child(notices),
-                [left, right],
-                panels,
-                cx,
-            ),
         }
+        .relative()
+        .size_full()
+        .p(s(SCREEN_PADDING))
     }
 
     /// Band arrangement: the clock and the notices at the top, all panels in
     /// a band at the bottom.
     fn band_content(
         &self,
-        stacks: PageStacks<'_>,
-        layout: StatusLayout,
+        page: &PageCards<'_>,
         clock: Div,
         notices: Div,
-        panels: PagePanels<'_>,
         cx: &Context<Self>,
     ) -> Div {
-        let s = stacks.s;
-        let board = self.board.read(cx);
+        let s = page.s;
+        let mut hosts = Vec::new();
+        let mut services = Vec::new();
+        let mut others = Vec::new();
+        for (feed, card) in self.feed_cards(page, true, cx) {
+            let column = match &feed.spec.collector {
+                StatusCollector::Glances(_)
+                | StatusCollector::Local
+                | StatusCollector::TailnetHost(_) => &mut hosts,
+                StatusCollector::Kuma(_) | StatusCollector::Usage(_) => &mut services,
+                StatusCollector::Scrutiny(_) | StatusCollector::Tailscale(_) => &mut others,
+            };
+            column.push((feed.id, card));
+        }
+        let (second_host, host_grow) = if hosts.len() == 2 {
+            (hosts.split_off(1), 1.)
+        } else {
+            (Vec::new(), 1.3)
+        };
+        // Each stack keeps its scroll handle when the number of host columns changes.
+        let columns = [
+            (0, hosts, host_grow),
+            (1, second_host, 1.),
+            (2, services, 1.),
+            (3, others, 1.),
+        ];
+        let columns = columns
+            .into_iter()
+            .filter(|(_, cards, _)| !cards.is_empty());
+        let band =
+            columns.map(|(index, cards, grow)| page.card_stack(panel_column(grow), index, cards));
         let top = div()
             .flex_1()
             .min_h_0()
@@ -450,138 +355,96 @@ impl StatusView {
             .items_start()
             .gap(s(32.))
             .child(clock)
-            .child(notices.items_end().pt(self.permanent_controls_space(s, cx)));
-        let mut host_panels = Vec::new();
-        let mut service_panels = Vec::new();
-        let mut side_panels = Vec::new();
-        for (feed, panel) in board.status_feeds().iter().zip(panels.regular) {
-            if self.hides_empty_usage(feed) {
-                continue;
-            }
-            let panel = (
-                feed.id,
-                self.feed_card(feed, panel, panels, true, layout, cx),
+            .child(
+                notices
+                    .w(relative(0.5))
+                    .items_end()
+                    .pt(self.permanent_controls_space(s, cx)),
             );
-            match &feed.spec.collector {
-                StatusCollector::Glances(_)
-                | StatusCollector::Local(_)
-                | StatusCollector::TailnetHost(_) => host_panels.push(panel),
-                StatusCollector::Kuma(_) | StatusCollector::Usage(_) => service_panels.push(panel),
-                StatusCollector::Scrutiny(_) | StatusCollector::Tailscale(_) => {
-                    side_panels.push(panel)
-                }
-            }
-        }
-        // Each stack keeps its scroll handle when the number of host columns changes.
-        let column = |index: usize, panels: Vec<StackCard>, grow: f32| {
-            (!panels.is_empty()).then(|| stacks.card_stack(panel_column(grow), index, panels))
-        };
-        let host_columns = if host_panels.len() == 2 {
-            host_panels
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, panel)| column(index, vec![panel], 1.))
-                .collect()
-        } else {
-            column(0, host_panels, 1.3).into_iter().collect::<Vec<_>>()
-        };
-        let panels = div()
-            .h(s(layout.panel_area))
-            .flex()
-            .gap(s(PANEL_GAP))
-            .children(host_columns)
-            .children(column(2, service_panels, 1.))
-            .children(column(3, side_panels, 1.));
-        status_column()
-            .relative()
-            .size_full()
-            .gap(s(24.))
-            .p(s(SCREEN_PADDING))
-            .child(top)
-            .child(panels)
+        status_column().gap(s(24.)).child(top).child(
+            div()
+                .h(s(page.layout.panel_area))
+                .flex()
+                .gap(s(PANEL_GAP))
+                .children(band),
+        )
     }
 
     /// Side arrangement: one column area at each edge, the middle free for
     /// the art. `clock` holds the clock and the notices.
     fn sides_content(
         &self,
-        stacks: PageStacks<'_>,
-        layout: StatusLayout,
+        page: &PageCards<'_>,
         clock: Div,
         [left, right]: [StyleArea; 2],
-        panels: PagePanels<'_>,
         cx: &Context<Self>,
     ) -> Div {
-        let s = stacks.s;
-        let board = self.board.read(cx);
-        let mut hosts = Vec::new();
-        let mut others = Vec::new();
-        for (feed, panel) in board.status_feeds().iter().zip(panels.regular) {
-            if self.hides_empty_usage(feed) {
-                continue;
-            }
-            let panel = (
-                feed.id,
-                self.feed_card(feed, panel, panels, false, layout, cx),
-            );
-            if feed.spec.collector.is_host_collector() {
-                hosts.push(panel);
-            } else {
-                others.push(panel);
-            }
-        }
-        let mut clock = Some(clock);
-        let mut area = |area: StyleArea, is_right: bool| {
-            (area.width > 0.).then(|| {
-                let area_clock = area
-                    .clock
-                    .and_then(|anchor| clock.take().map(|c| (anchor, c)));
-                let mut columns: Vec<SideColumn> = area
-                    .groups
-                    .iter()
-                    .map(|group| match group {
-                        PanelGroup::Hosts => (None, (0, std::mem::take(&mut hosts)), 1.),
-                        PanelGroup::Others => {
-                            (None, (1, std::mem::take(&mut others)), OTHERS_COLUMN_GROW)
-                        }
-                    })
-                    .collect();
-                // The clock stands on the host column, or alone.
-                let clock_column = area
-                    .groups
-                    .iter()
-                    .position(|group| *group == PanelGroup::Hosts)
-                    .unwrap_or(0);
-                match columns.get_mut(clock_column) {
-                    Some(column) => column.0 = area_clock,
-                    None => columns.push((area_clock, (0, Vec::new()), 1.)),
-                }
-                if is_right {
-                    columns.reverse();
-                }
-                div()
-                    .flex_none()
-                    .w(s(side_area_width(layout, area)))
-                    .h_full()
-                    .flex()
-                    .gap(s(PANEL_GAP))
-                    .children(columns.into_iter().map(|(clock, panels, grow)| {
-                        side_column(&stacks, clock, panels, area.panels, grow)
-                    }))
-            })
+        let s = page.s;
+        let (hosts, others): (Vec<_>, Vec<_>) = self
+            .feed_cards(page, false, cx)
+            .into_iter()
+            .partition(|(feed, _)| feed.spec.collector.is_host_collector());
+        let ids = |cards: Vec<(&StatusFeed, AnyElement)>| -> Vec<StackCard> {
+            cards
+                .into_iter()
+                .map(|(feed, card)| (feed.id, card))
+                .collect()
         };
+        let (mut hosts, mut others, mut clock) = (ids(hosts), ids(others), Some(clock));
         // The left area takes its groups first. The right area gets the rest.
-        let left_area = area(left, false);
-        let right_area = area(right, true);
+        let mut side = |area: StyleArea| {
+            if area.width <= 0. {
+                return None;
+            }
+            let mut area_clock = area.clock.and_then(|anchor| Some((anchor, clock.take()?)));
+            // The clock stands on the host column, or alone.
+            let with_clock = area
+                .groups
+                .iter()
+                .position(|group| *group == PanelGroup::Hosts);
+            let mut columns: Vec<_> = area
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| {
+                    let clock = area_clock.take_if(|_| index == with_clock.unwrap_or(0));
+                    let (stack, cards, grow) = match group {
+                        PanelGroup::Hosts => (0, std::mem::take(&mut hosts), 1.),
+                        PanelGroup::Others => (1, std::mem::take(&mut others), OTHERS_COLUMN_GROW),
+                    };
+                    let stack = (!cards.is_empty()).then(|| {
+                        let column = status_column().w_full().min_h_0().flex_shrink(1.);
+                        page.card_stack(column, stack, cards)
+                    });
+                    side_column(s, clock, stack, area.panels, grow)
+                })
+                .collect();
+            if area_clock.is_some() {
+                columns.push(side_column(s, area_clock, None, area.panels, 1.));
+            }
+            Some((area, columns))
+        };
+        let (left, right) = (side(left), side(right));
+        let area = |(area, columns): (StyleArea, Vec<Div>)| {
+            div()
+                .flex_none()
+                .w(s(side_area_width(page.layout, area)))
+                .h_full()
+                .flex()
+                .gap(s(PANEL_GAP))
+                .children(columns)
+        };
+        // Groups go from the outer edge inward.
+        let right = right.map(|(area, mut columns)| {
+            columns.reverse();
+            (area, columns)
+        });
         div()
-            .relative()
-            .size_full()
             .flex()
             .gap(s(PANEL_GAP))
-            .p(s(SCREEN_PADDING))
-            .children(left_area)
+            .children(left.map(area))
             .child(div().flex_1())
-            .children(right_area.map(|area| area.pt(self.permanent_controls_space(s, cx))))
+            .children(right.map(|right| area(right).pt(self.permanent_controls_space(s, cx))))
     }
 }
 
@@ -626,25 +489,17 @@ fn qa_corner_arrangement() -> Option<StyleArrangement> {
 /// A feed and its card.
 type StackCard = (FeedId, AnyElement);
 
-/// What the card stacks of one page share.
-struct PageStacks<'a> {
-    s: Scale<'a>,
-    scrolls: StackScrolls,
-    reveal: Option<FeedId>,
-    /// Color of the mark beside a stack with hidden cards.
-    mark: Hsla,
-}
-
-impl PageStacks<'_> {
+impl PageCards<'_> {
     /// Put cards in `column`. They scroll when they are higher than the column.
     fn card_stack(&self, column: Div, index: usize, cards: Vec<StackCard>) -> Div {
-        let scroll = &self.scrolls[index];
-        if let Some(card) = cards
+        let scroll = &self.page.scrolls[index];
+        let revealed = cards
             .iter()
-            .position(|(feed, _)| Some(*feed) == self.reveal)
-        {
+            .position(|(feed, _)| Some(*feed) == self.reveal);
+        if let Some(card) = revealed {
             scroll.scroll_to_item(card);
         }
+        let mark = StatusTheme(self.page.style.palette).clock().opacity(0.35);
         column
             .child(
                 status_column()
@@ -658,7 +513,7 @@ impl PageStacks<'_> {
                     .track_scroll(scroll)
                     .children(cards.into_iter().map(|(_, card)| card)),
             )
-            .child(scroll_mark(self.s, scroll.clone(), self.mark))
+            .child(scroll_mark(self.s, scroll.clone(), mark))
     }
 }
 
@@ -676,9 +531,6 @@ fn scroll_mark(s: Scale, scroll: ScrollHandle, color: Hsla) -> impl IntoElement 
     )
     .absolute()
 }
-
-/// The clock, the stack index with its cards, and the width share.
-type SideColumn = (Option<(StyleAnchor, Div)>, (usize, Vec<StackCard>), f32);
 
 /// Width share of the services, disks, and tailnet column next to a host
 /// column. Its rows have more columns than the host cards.
@@ -702,37 +554,30 @@ fn panel_column(grow: f32) -> Div {
 
 /// One column of a side area: the clock block, if any, and a panel stack.
 fn side_column(
-    stacks: &PageStacks<'_>,
+    s: Scale,
     clock: Option<(StyleAnchor, Div)>,
-    (index, panels): (usize, Vec<StackCard>),
+    stack: Option<Div>,
     anchor: StyleAnchor,
     grow: f32,
 ) -> Div {
-    let stack = (!panels.is_empty()).then(|| {
-        let stack = status_column().w_full().min_h_0().flex_shrink(1.);
-        stacks.card_stack(stack, index, panels)
-    });
-    let column = panel_column(grow).gap((stacks.s)(24.));
-    match (clock, stack) {
-        (Some((clock_anchor, clock)), Some(stack)) => {
-            let clock = clock.flex_none();
-            // A free space between the two blocks puts each at its own edge.
-            let spacer = div().flex_1();
-            match clock_anchor {
-                StyleAnchor::Top => column.child(clock).child(spacer).child(stack),
-                StyleAnchor::Bottom => column.child(stack).child(spacer).child(clock),
-            }
-        }
-        (Some((clock_anchor, clock)), None) => column
-            .when(clock_anchor == StyleAnchor::Bottom, |column| {
-                column.justify_end()
-            })
-            .child(clock),
-        (None, Some(stack)) => column
-            .when(anchor == StyleAnchor::Bottom, |column| column.justify_end())
-            .child(stack),
-        (None, None) => column,
-    }
+    let column = panel_column(grow);
+    let Some((anchor, clock)) = clock else {
+        return column
+            .children(stack)
+            .when(anchor == StyleAnchor::Bottom, Styled::justify_end);
+    };
+    let clock = Some(clock.flex_none());
+    let blocks = match anchor {
+        StyleAnchor::Top => [clock, stack],
+        StyleAnchor::Bottom => [stack, clock],
+    };
+    // The two blocks stand at opposite edges. A clock alone stands at its own.
+    let alone = blocks.iter().flatten().count() == 1;
+    column
+        .gap(s(48.))
+        .justify_between()
+        .when(alone && anchor == StyleAnchor::Bottom, Styled::justify_end)
+        .children(blocks.into_iter().flatten())
 }
 
 /// Text with a thin contrasting edge around its letters, for text directly on a wallpaper.

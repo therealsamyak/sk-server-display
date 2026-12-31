@@ -1,216 +1,185 @@
-//! Poll the configured T3 environments, then combine their session histories.
+//! Usage of the configured T3 servers, added up.
 
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
-    net::{TcpStream, ToSocketAddrs as _},
-    sync::Mutex,
+    net::TcpStream,
     thread,
     time::{Duration as Timeout, Instant},
 };
 
 use anyhow::{Context as _, ensure};
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{Date, Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
-use tungstenite::{Message, client::IntoClientRequest as _, protocol::WebSocketConfig};
-use url::{Host, Url};
-
-use super::{
-    Tokens, UsageHistory, UsageRange, UsageSummary, hours_since, proxy::is_tailscale_address,
+use tungstenite::{
+    Error as SocketError, HandshakeError, Message, client::IntoClientRequest as _,
+    handshake::client::Request, protocol::WebSocketConfig,
 };
+use url::Url;
 
 use crate::config::T3UsageConfig;
 
+use super::{
+    Provider, Tokens, UsageHistory, UsageRange, UsageSummary, direct_agent, is_plain_url,
+    is_safe_scheme, usage_day,
+};
+
 mod auth;
-#[cfg(test)]
-mod tests;
 
 const TIMEOUT: Timeout = Timeout::from_secs(12);
 const MAX_SERVERS: usize = 8;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const USAGE_CONTRACT: u32 = 6;
 
-time::serde::format_description!(usage_day, Date, "[year]-[month]-[day]");
-
-pub(super) struct T3Usage {
-    agent: ureq::Agent,
-    peers: Vec<Peer>,
-    zone: TimeZone,
-    time_zone: String,
+pub(crate) fn pair_t3_usage(
+    config: &T3UsageConfig,
+    server: usize,
+    code: &str,
+) -> anyhow::Result<()> {
+    let server = server
+        .checked_sub(1)
+        .and_then(|index| config.servers.get(index))
+        .context("no T3 server at that position in the profile")?;
+    let base = endpoint(server, config.allow_http)?;
+    let path = auth::credential_path(&base).map_err(anyhow::Error::msg)?;
+    auth::pair(&direct_agent(TIMEOUT), &base, code, &path).map_err(anyhow::Error::msg)
 }
 
-struct Peer {
-    base: Url,
-    // Range changes can overlap a poll. Serialize reads and credential renewal per server.
-    reading: Mutex<()>,
+pub(crate) fn check_t3_usage(config: &T3UsageConfig) -> anyhow::Result<()> {
+    for range in UsageRange::ALL {
+        read(config, range).map_err(anyhow::Error::msg)?;
+        println!("T3 Usage OK · {}", range.label());
+    }
+    Ok(())
 }
 
-impl T3Usage {
-    pub fn new(config: T3UsageConfig) -> anyhow::Result<Self> {
-        if let Some((_, problem)) = check_t3_servers(&config).into_iter().next() {
-            anyhow::bail!("{problem}");
-        }
-        let zone = check_t3_time_zone(&config.time_zone)?;
-        let peers = config
-            .servers
-            .iter()
-            .map(|server| {
-                Ok(Peer {
-                    base: endpoint(server, config.allow_http)?,
-                    reading: Mutex::new(()),
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
-        Ok(Self {
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(TIMEOUT))
-                .max_redirects(0)
-                .proxy(None)
-                .build()
-                .into(),
-            peers,
-            zone,
-            time_zone: config.time_zone,
-        })
+pub(super) fn read(
+    config: &T3UsageConfig,
+    range: UsageRange,
+) -> Result<UsageSummary, &'static str> {
+    let zone = check_t3_time_zone(&config.time_zone).map_err(|_| "Invalid T3 time zone.")?;
+    let now = OffsetDateTime::now_utc().truncate_to_second();
+    let summary = UsageSummary::new(UsageHistory::T3(zone), range, now);
+    let input = usage_request(&summary, range, now, &config.time_zone);
+    let read_server = |server: &String| {
+        let base = endpoint(server, config.allow_http).map_err(|_| "Invalid T3 server URL.")?;
+        read_server(&base, &input)
+    };
+    // The total must cover all servers, so one failure fails the reading.
+    let replies = thread::scope(|scope| {
+        let servers = config.servers.iter();
+        let tasks: Vec<_> = servers
+            .map(|server| scope.spawn(move || read_server(server)))
+            .collect();
+        let replies = tasks.into_iter().map(|task| {
+            let joined = task.join();
+            joined.unwrap_or(Err("T3 usage could not be read."))
+        });
+        replies.collect::<Result<Vec<_>, _>>()
+    })?;
+    if replies.iter().any(|reply| !reply.covers(&input)) {
+        return Err("A T3 server reported usage for a different window.");
     }
+    add_replies(summary, &replies)
+}
 
-    pub fn reads_same_servers(&self, other: &Self) -> bool {
-        let same_servers = self
-            .peers
-            .iter()
-            .map(|peer| &peer.base)
-            .eq(other.peers.iter().map(|peer| &peer.base));
-        same_servers && self.time_zone == other.time_zone
+/// The window of an empty `summary`, as T3 takes it.
+fn usage_request(
+    summary: &UsageSummary,
+    range: UsageRange,
+    now: OffsetDateTime,
+    zone: &str,
+) -> Value {
+    let today = summary.start + Duration::days(range.days() as i64 - 1);
+    let mut input = json!({
+        "sinceDay": summary.start.to_string(), "untilDay": today.to_string(),
+        "timeZone": zone, "resolution": "day",
+    });
+    if let Some(midnight) = summary.hourly_start {
+        // T3 accepts more than zero and at most 24 hours. The last hour of a day
+        // with 25 hours is not counted.
+        let until = now.clamp(midnight + Duration::SECOND, midnight + Duration::DAY);
+        let format = |at: OffsetDateTime| at.to_offset(UtcOffset::UTC).format(&Rfc3339).ok();
+        input["resolution"] = json!("hour");
+        input["sinceTime"] = json!(format(midnight));
+        input["untilTime"] = json!(format(until));
     }
+    input
+}
 
-    pub fn pair(&self, server: usize, code: &str) -> anyhow::Result<()> {
-        let peer = server
-            .checked_sub(1)
-            .and_then(|index| self.peers.get(index))
-            .context("no T3 server at that position in the profile")?;
-        auth::pair(&self.agent, &peer.base, code)
-    }
-
-    pub fn read(&self, range: UsageRange) -> Result<UsageSummary, &'static str> {
-        let window = Window::new(range, OffsetDateTime::now_utc(), &self.zone);
-        let input = window.input(&self.time_zone);
-        let summaries = thread::scope(|scope| {
-            let tasks: Vec<_> = self
-                .peers
-                .iter()
-                .map(|peer| {
-                    let input = &input;
-                    scope.spawn(move || self.read_peer(peer, input))
-                })
-                .collect();
-            // Join every read even if one failed. The total must cover all selected environments.
-            tasks
-                .into_iter()
-                .map(|task| task.join().unwrap_or(Err("T3 usage could not be read.")))
-                .collect::<Vec<_>>()
-        })
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-
-        pool(&window, &self.zone, &self.time_zone, &summaries)
-    }
-
-    fn read_peer(&self, peer: &Peer, input: &Value) -> Result<Summary, &'static str> {
-        let _guard = peer
-            .reading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let credentials = auth::credentials(&self.agent, &peer.base)?;
-        let mut url = peer.base.join("/ws").expect("a validated T3 server URL");
-        let proof = credentials.proof("GET", url.as_str(), true)?;
-        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
-            .expect("compatible WebSocket scheme");
-        url.set_query(Some("orchestrationProtocol=2"));
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|_| "Invalid T3 usage connection.")?;
-        request.headers_mut().insert(
-            "authorization",
-            format!("DPoP {}", credentials.token())
-                .parse()
-                .map_err(|_| "Invalid T3 usage credential.")?,
-        );
-        request.headers_mut().insert(
-            "dpop",
-            proof
-                .parse()
-                .map_err(|_| "Could not sign the T3 usage request.")?,
-        );
-
-        let address = (
-            url.host_str()
-                .expect("validated host")
-                .trim_matches(['[', ']']),
-            url.port_or_known_default().expect("validated port"),
-        );
-        let started = Instant::now();
-        let stream = address
-            .to_socket_addrs()
-            .ok()
-            .and_then(|mut addresses| {
-                addresses.find_map(|address| {
-                    let left = TIMEOUT.checked_sub(started.elapsed())?;
-                    TcpStream::connect_timeout(&address, left).ok()
-                })
-            })
-            .ok_or("A T3 usage server is unreachable.")?;
-        stream
-            .set_read_timeout(Some(TIMEOUT))
-            .map_err(|_| "Could not open the T3 usage connection.")?;
-        stream
-            .set_write_timeout(Some(TIMEOUT))
-            .map_err(|_| "Could not open the T3 usage connection.")?;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let (mut socket, _) =
-            tungstenite::client_tls_with_config(request, stream, Some(config), None).map_err(
-                |error| match error {
-                    tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))
-                        if matches!(response.status().as_u16(), 401 | 403) =>
-                    {
-                        "T3 denied usage access. Pair the display again."
-                    }
-                    tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))
-                        if response.status().as_u16() == 426 =>
-                    {
-                        "The T3 server uses a different connection protocol."
-                    }
-                    _ => "Could not connect to T3 usage.",
-                },
-            )?;
-
-        socket
-            .send(Message::Text(
-                json!({
-                    "_tag": "Request", "id": "1", "tag": "server.getUsageSummary",
-                    "payload": input, "headers": [],
-                })
-                .to_string()
-                .into(),
-            ))
-            .map_err(|_| "Could not request T3 usage.")?;
-        let requested = Instant::now();
-        while requested.elapsed() < TIMEOUT {
-            let message = socket
-                .read()
-                .map_err(|_| "T3 did not return usage in time.")?;
-            if let Message::Text(text) = message
-                && let Some(summary) = decode_reply(&text)?
-            {
-                let _ = socket.close(None);
-                return Ok(summary);
+fn read_server(base: &Url, input: &Value) -> Result<Reply, &'static str> {
+    let credentials = auth::load(&direct_agent(TIMEOUT), base, &auth::credential_path(base)?)?;
+    let (request, stream) = connect(base, &credentials)?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None)
+        .map_err(|error| {
+            let status = match error {
+                HandshakeError::Failure(SocketError::Http(response)) => response.status().as_u16(),
+                HandshakeError::Failure(_) | HandshakeError::Interrupted(_) => 0,
+            };
+            match status {
+                401 | 403 => "T3 denied usage access. Pair the display again.",
+                426 => "The T3 server uses a different connection protocol.",
+                _ => "Could not connect to T3 usage.",
             }
+        })?;
+    let request = json!({
+        "_tag": "Request", "id": "1", "tag": "server.getUsageSummary",
+        "payload": input, "headers": [],
+    });
+    socket
+        .send(Message::text(request.to_string()))
+        .map_err(|_| "Could not request T3 usage.")?;
+    let requested = Instant::now();
+    let late = "T3 did not return usage in time.";
+    while requested.elapsed() < TIMEOUT {
+        if let Message::Text(text) = socket.read().map_err(|_| late)?
+            && let Some(reply) = decode_reply(&text)?
+        {
+            socket.close(None).ok();
+            return Ok(reply);
         }
-        Err("T3 did not return usage in time.")
     }
+    Err(late)
+}
+
+/// Opens the connection, and signs the WebSocket request for it.
+fn connect(
+    base: &Url,
+    credentials: &auth::Credentials,
+) -> Result<(Request, TcpStream), &'static str> {
+    let invalid = "Invalid T3 usage connection.";
+    let mut url = base.join("/ws").map_err(|_| invalid)?;
+    let proof = credentials.proof("GET", url.as_str(), true)?;
+    let addresses = url.socket_addrs(|| None);
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme).map_err(|()| invalid)?;
+    url.set_query(Some("orchestrationProtocol=2"));
+    let mut request = url.as_str().into_client_request().map_err(|_| invalid)?;
+    let authorization = format!("DPoP {}", credentials.token());
+    for (name, value) in [("authorization", authorization), ("dpop", proof)] {
+        let value = value.parse().map_err(|_| "Invalid T3 usage credential.")?;
+        request.headers_mut().insert(name, value);
+    }
+
+    let started = Instant::now();
+    let stream = addresses
+        .into_iter()
+        .flatten()
+        .find_map(|address| {
+            let left = TIMEOUT.checked_sub(started.elapsed())?;
+            TcpStream::connect_timeout(&address, left).ok()
+        })
+        .ok_or("A T3 usage server is unreachable.")?;
+    stream
+        .set_read_timeout(Some(TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(TIMEOUT)))
+        .map_err(|_| "Could not open the T3 usage connection.")?;
+    Ok((request, stream))
 }
 
 pub(crate) fn check_t3_time_zone(name: &str) -> anyhow::Result<TimeZone> {
@@ -226,140 +195,56 @@ pub(crate) fn check_t3_servers(config: &T3UsageConfig) -> Vec<(Option<usize>, St
     }
     let mut seen = HashSet::new();
     for (index, server) in config.servers.iter().enumerate() {
-        match endpoint(server, config.allow_http) {
-            Ok(base) => {
-                if !seen.insert(base) {
-                    problems.push((Some(index), "this server is listed twice".into()));
-                }
-            }
-            Err(error) => problems.push((Some(index), format!("{error:#}"))),
-        }
+        let problem = match endpoint(server, config.allow_http) {
+            Ok(base) if seen.insert(base.clone()) => continue,
+            Ok(_) => "this server is listed twice".into(),
+            Err(error) => format!("{error:#}"),
+        };
+        problems.push((Some(index), problem));
     }
     problems
 }
 
 fn endpoint(value: &str, allow_http: bool) -> anyhow::Result<Url> {
-    let url = Url::parse(value).map_err(|_| anyhow::anyhow!("expected a T3 Code server URL"))?;
-    let private = match url.host() {
-        Some(Host::Domain(host)) => host == "localhost" || host.ends_with(".ts.net"),
-        Some(Host::Ipv4(ip)) => ip.is_loopback() || is_tailscale_address(ip.into()),
-        Some(Host::Ipv6(ip)) => ip.is_loopback() || is_tailscale_address(ip.into()),
-        None => false,
-    };
+    let url = Url::parse(value).context("expected a T3 Code server URL")?;
     ensure!(
-        url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none(),
+        is_plain_url(&url) && url.path() == "/",
         "use a T3 server origin without credentials, a path, a query or a fragment"
     );
     ensure!(
-        url.scheme() == "https" || (url.scheme() == "http" && (private || allow_http)),
+        is_safe_scheme(&url, allow_http),
         "T3 usage requires HTTPS, or HTTP over loopback or Tailscale. Set allow_http = true to use HTTP on a network you trust"
     );
     Ok(url)
 }
 
-#[derive(Clone, Copy)]
-struct Window {
-    start: Date,
-    end: Date,
-    hours: Option<(OffsetDateTime, OffsetDateTime)>,
-    count: usize,
-}
-
-impl Window {
-    fn new(range: UsageRange, now: OffsetDateTime, zone: &TimeZone) -> Self {
-        let now = now.replace_nanosecond(0).expect("valid UTC timestamp");
-        let offset = |instant: OffsetDateTime| {
-            let stamp =
-                Timestamp::from_second(instant.unix_timestamp()).expect("current timestamp");
-            UtcOffset::from_whole_seconds(zone.to_offset(stamp).seconds()).unwrap_or(UtcOffset::UTC)
-        };
-        let end = now.to_offset(offset(now)).date();
-        let start = end - Duration::days(range.days() as i64 - 1);
-        let hours = (range == UsageRange::Hours).then(|| {
-            // The offset can change between midnight and now.
-            let midnight = end.midnight().assume_offset(offset(now));
-            let midnight = end
-                .midnight()
-                .assume_offset(offset(midnight))
-                .to_offset(UtcOffset::UTC);
-            // T3 accepts more than zero and at most 24 hours. The last hour of
-            // a day with 25 hours is not counted.
-            let until = now.clamp(midnight + Duration::SECOND, midnight + Duration::DAY);
-            (midnight, until)
-        });
-        Self {
-            start,
-            end,
-            hours,
-            count: hours.map_or(range.days(), |(midnight, until)| {
-                hours_since(midnight, until - Duration::SECOND)
-            }),
-        }
-    }
-
-    fn input(self, zone: &str) -> Value {
-        let mut input = json!({
-            "sinceDay": self.start.to_string(), "untilDay": self.end.to_string(),
-            "timeZone": zone, "resolution": if self.hours.is_some() { "hour" } else { "day" },
-        });
-        if let Some((since, until)) = self.hours {
-            input["sinceTime"] = json!(since.format(&Rfc3339).expect("current UTC timestamp"));
-            input["untilTime"] = json!(until.format(&Rfc3339).expect("current UTC timestamp"));
-        }
-        input
-    }
-
-    fn index(self, bucket: &Bucket) -> Option<usize> {
-        let index = match (self.hours, bucket.hour_start) {
-            (Some((start, _)), Some(hour)) => {
-                let elapsed = hour - start;
-                if elapsed != Duration::hours(elapsed.whole_hours()) {
-                    return None;
-                }
-                elapsed.whole_hours()
-            }
-            (None, None) => (bucket.day - self.start).whole_days(),
-            _ => return None,
-        };
-        (0..self.count as i64)
-            .contains(&index)
-            .then_some(index as usize)
-    }
-}
-
-fn decode_reply(text: &str) -> Result<Option<Summary>, &'static str> {
-    let frame: Value = serde_json::from_str(text).map_err(|_| "Invalid T3 usage response.")?;
-    let frames = frame
+/// Finds the usage reply in one message, which can hold several frames.
+fn decode_reply(text: &str) -> Result<Option<Reply>, &'static str> {
+    let invalid = "Invalid T3 usage response.";
+    let message: Value = serde_json::from_str(text).map_err(|_| invalid)?;
+    let frames = message
         .as_array()
-        .map_or(std::slice::from_ref(&frame), Vec::as_slice);
-    for frame in frames {
-        if frame["_tag"] == "Defect" {
-            return Err("T3 could not read usage.");
-        }
-        if frame["_tag"] == "Exit" && frame["requestId"] == "1" {
-            if frame["exit"]["_tag"] != "Success" {
-                return Err("T3 rejected the usage request.");
-            }
-            let value = &frame["exit"]["value"];
-            if value["contractVersion"].as_u64() != Some(u64::from(USAGE_CONTRACT)) {
-                return Err("The T3 server uses a different usage format.");
-            }
-            return Summary::deserialize(value)
-                .map(Some)
-                .map_err(|_| "Invalid T3 usage response.");
-        }
+        .map_or(std::slice::from_ref(&message), Vec::as_slice);
+    if frames.iter().any(|frame| frame["_tag"] == "Defect") {
+        return Err("T3 could not read usage.");
     }
-    Ok(None)
+    let is_reply = |frame: &&Value| frame["_tag"] == "Exit" && frame["requestId"] == "1";
+    let Some(frame) = frames.iter().find(is_reply) else {
+        return Ok(None);
+    };
+    if frame["exit"]["_tag"] != "Success" {
+        return Err("T3 rejected the usage request.");
+    }
+    let reply = &frame["exit"]["value"];
+    if reply["contractVersion"] != USAGE_CONTRACT {
+        return Err("The T3 server uses a different usage format.");
+    }
+    Reply::deserialize(reply).map(Some).map_err(|_| invalid)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Summary {
+struct Reply {
     #[serde(with = "time::serde::rfc3339")]
     read_at: OffsetDateTime,
     time_zone: String,
@@ -369,13 +254,22 @@ struct Summary {
     buckets: Vec<Bucket>,
 }
 
+impl Reply {
+    fn covers(&self, input: &Value) -> bool {
+        input["timeZone"] == *self.time_zone
+            && input["sinceDay"] == *self.since_day
+            && input["untilDay"] == *self.until_day
+    }
+}
+
 #[derive(Deserialize)]
 struct Source {
     fingerprint: Fingerprint,
     status: SourceStatus,
 }
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+/// Ordered from the most to the least complete.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 enum SourceStatus {
     Ok,
@@ -403,135 +297,199 @@ struct Bucket {
     provider: String,
     model: String,
     source_path: Option<String>,
-    totals: T3Tokens,
+    /// The separate count of reasoning tokens overlaps the output.
+    totals: Tokens,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct T3Tokens {
-    uncached_input_tokens: u64,
-    cached_input_tokens: u64,
-    cache_creation_tokens: u64,
-    output_tokens: u64,
+impl Bucket {
+    fn is_from(&self, source: &Fingerprint) -> bool {
+        let path = self.source_path.as_ref();
+        source.provider == self.provider
+            && path.is_none_or(|path| *path == source.resolved_home_path)
+    }
 }
 
-impl From<&T3Tokens> for Tokens {
-    fn from(value: &T3Tokens) -> Self {
-        // T3's total excludes the separate reasoning count, which overlaps output.
-        Self {
-            input: value.uncached_input_tokens,
-            cached: value.cached_input_tokens,
-            written: value.cache_creation_tokens,
-            output: value.output_tokens,
+/// Adds the buckets of all replies. Several servers can read the same source, so
+/// only its most complete and then newest scan counts. A newer partial scan can add
+/// buckets that a complete scan does not have yet.
+fn add_replies(mut summary: UsageSummary, replies: &[Reply]) -> Result<UsageSummary, &'static str> {
+    let rank = |reply: &Reply, source: &Source| (source.status, Reverse(reply.read_at));
+    let mut best = HashMap::new();
+    for reply in replies {
+        for source in &reply.sources {
+            let rank = rank(reply, source);
+            let held = best.entry(&source.fingerprint).or_insert(rank);
+            *held = rank.min(*held);
         }
     }
-}
-
-fn pool(
-    window: &Window,
-    zone: &TimeZone,
-    time_zone: &str,
-    summaries: &[Summary],
-) -> Result<UsageSummary, &'static str> {
-    let start = window.start.to_string();
-    let end = window.end.to_string();
-    if summaries.iter().any(|summary| {
-        summary.time_zone != time_zone || summary.since_day != start || summary.until_day != end
-    }) {
-        return Err("A T3 server reported usage for a different window.");
-    }
-
-    // T3 prefers complete sources, then the newest snapshot of a shared source.
-    let mut newest: Vec<_> = (0..summaries.len()).collect();
-    newest.sort_by_key(|&i| std::cmp::Reverse(summaries[i].read_at));
-    let mut owners = HashMap::new();
-    for status in [
-        SourceStatus::Ok,
-        SourceStatus::Partial,
-        SourceStatus::Failed,
-    ] {
-        for &index in &newest {
-            for source in summaries[index]
-                .sources
-                .iter()
-                .filter(|source| source.status == status)
-            {
-                owners
-                    .entry(&source.fingerprint)
-                    .or_insert((index, &source.status));
+    let mut buckets = Vec::new();
+    for reply in replies {
+        for bucket in &reply.buckets {
+            let is_source = |source: &&Source| {
+                source.status != SourceStatus::Missing && bucket.is_from(&source.fingerprint)
+            };
+            let sources: Vec<_> = reply.sources.iter().filter(is_source).collect();
+            let [source] = sources[..] else {
+                return Err("A T3 usage bucket has no clear source.");
+            };
+            let rank = rank(reply, source);
+            let best = best[&source.fingerprint];
+            let adds_to_best = (best.0, rank.0) == (SourceStatus::Ok, SourceStatus::Partial)
+                && reply.read_at > best.1.0;
+            if rank == best || adds_to_best {
+                buckets.push((source, rank, bucket));
             }
         }
     }
+    buckets.sort_by_key(|&(_, rank, _)| rank);
+    let mut counted = HashSet::new();
+    for (source, _, bucket) in buckets {
+        // An hourly summary has no slot for a bucket without an hour.
+        let at = bucket.hour_start.unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        let slot = summary
+            .slot(bucket.day, at)
+            .ok_or("A T3 usage bucket is outside the requested window.")?;
+        let hour = bucket.hour_start;
+        if !counted.insert((&source.fingerprint, bucket.day, hour, &bucket.model)) {
+            continue;
+        }
+        let provider = match bucket.provider.as_str() {
+            "codex" => Some(Provider::Codex),
+            "claude" => Some(Provider::Claude),
+            "antigravity" => Some(Provider::Antigravity),
+            _ => None,
+        };
+        summary.add(slot, provider, bucket.totals);
+    }
+    Ok(summary)
+}
 
-    let mut result = UsageSummary {
-        start: window.start,
-        hourly_start: window.hours.map(|(start, _)| start),
-        history: UsageHistory::T3(zone.clone()),
-        days: vec![0; window.count],
-        codex: vec![0; window.count],
-        claude: vec![0; window.count],
-        antigravity: vec![0; window.count],
-        tokens: Some(Tokens::default()),
-        incomplete: false,
-    };
-    let mut tokens = Tokens::default();
-    let mut used = HashSet::new();
-    // A newer partial scan may add buckets absent from the older complete scan.
-    for supplemental in [false, true] {
-        for &index in &newest {
-            let summary = &summaries[index];
-            for bucket in &summary.buckets {
-                let mut sources = summary.sources.iter().filter(|source| {
-                    source.status != SourceStatus::Missing
-                        && source.fingerprint.provider == bucket.provider
-                        && bucket
-                            .source_path
-                            .as_ref()
-                            .is_none_or(|path| path == &source.fingerprint.resolved_home_path)
-                });
-                let source = sources.next().ok_or("A T3 usage bucket has no source.")?;
-                if sources.next().is_some() {
-                    return Err("A T3 usage bucket has an ambiguous source.");
-                }
-                let (owner, status) = owners[&source.fingerprint];
-                let include = if supplemental {
-                    index != owner
-                        && *status == SourceStatus::Ok
-                        && source.status == SourceStatus::Partial
-                        && summary.read_at > summaries[owner].read_at
-                } else {
-                    index == owner
-                };
-                if !include {
-                    continue;
-                }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
 
-                let slot = window
-                    .index(bucket)
-                    .ok_or("A T3 usage bucket is outside the requested window.")?;
-                let key = (
-                    &source.fingerprint,
-                    bucket.day,
-                    bucket.hour_start,
-                    &bucket.model,
-                );
-                if !used.insert(key) {
-                    continue;
-                }
-                let breakdown = Tokens::from(&bucket.totals);
-                let total = breakdown.total();
-                tokens.add(breakdown);
-                result.days[slot] = result.days[slot].saturating_add(total);
-                let provider = match bucket.provider.as_str() {
-                    "codex" => &mut result.codex,
-                    "claude" => &mut result.claude,
-                    "antigravity" => &mut result.antigravity,
-                    _ => continue,
-                };
-                provider[slot] = provider[slot].saturating_add(total);
-            }
+    const ZONE: &str = "America/Los_Angeles";
+    const NOW: OffsetDateTime = datetime!(2026-11-02 05:01:00 UTC);
+
+    fn empty(range: UsageRange) -> UsageSummary {
+        let zone = check_t3_time_zone(ZONE).unwrap();
+        UsageSummary::new(UsageHistory::T3(zone), range, NOW)
+    }
+
+    /// Reply of a server, with one source for each provider in `buckets`: the
+    /// provider, the model and the output tokens.
+    fn reply(host: &str, status: &str, minute: i64, buckets: &[(&str, &str, u64)]) -> Reply {
+        let sources: Vec<_> = buckets
+            .iter()
+            .map(|(provider, ..)| provider)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .map(|provider| {
+                json!({"status": status, "fingerprint": {
+                    "hostId": host, "provider": provider, "resolvedHomePath": "home", "volumeId": null,
+                }})
+            })
+            .collect();
+        let buckets: Vec<_> = buckets
+            .iter()
+            .map(|(provider, model, output)| {
+                json!({
+                    "day": "2026-11-01", "provider": provider, "model": model, "sourcePath": "home",
+                    "totals": {
+                        "uncachedInputTokens": 1, "cachedInputTokens": 2, "cacheCreationTokens": 3,
+                        "outputTokens": output, "reasoningTokens": output,
+                    },
+                })
+            })
+            .collect();
+        let read_at = (NOW + Duration::minutes(minute)).format(&Rfc3339).unwrap();
+        let value = json!({
+            "contractVersion": 6, "readAt": read_at, "timeZone": ZONE,
+            "sinceDay": "2026-10-03", "untilDay": "2026-11-01",
+            "sources": sources, "buckets": buckets,
+        });
+        let frame = json!([{"_tag": "Exit", "requestId": "1",
+            "exit": {"_tag": "Success", "value": value}}]);
+        decode_reply(&frame.to_string()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn combines_hosts_and_counts_a_shared_source_once() {
+        let complete = || reply("first", "ok", 0, &[("codex", "a", 12)]);
+        let partial = |minute| {
+            let buckets = [("codex", "a", 14), ("codex", "b", 4)];
+            reply("first", "partial", minute, &buckets)
+        };
+        let second = || reply("second", "ok", 0, &[("codex", "a", 6)]);
+        for (name, replies, total) in [
+            ("two hosts", vec![complete(), second()], 30),
+            (
+                "newer partial scan",
+                vec![partial(1), complete(), second()],
+                40,
+            ),
+            ("older partial scan", vec![partial(-1), complete()], 18),
+            ("two partial scans", vec![partial(0), partial(1)], 30),
+        ] {
+            let summary = add_replies(empty(UsageRange::Month), &replies).unwrap();
+            assert_eq!((summary.days[28], summary.days[29]), (0, total), "{name}");
+            assert_eq!(summary.codex, summary.days);
         }
     }
-    result.tokens = Some(tokens);
-    Ok(result)
+
+    #[test]
+    fn a_reply_must_cover_the_requested_window() {
+        let reply = reply("first", "ok", 0, &[]);
+        for (range, zone, covers) in [
+            (UsageRange::Month, ZONE, true),
+            (UsageRange::Week, ZONE, false),
+            (UsageRange::Month, "UTC", false),
+        ] {
+            let input = usage_request(&empty(range), range, NOW, zone);
+            assert_eq!(reply.covers(&input), covers, "{range:?} {zone}");
+        }
+    }
+
+    #[test]
+    fn groups_usage_by_provider_and_not_by_model() {
+        let providers = ["codex", "claude", "antigravity", "opencode"];
+        let buckets = providers.map(|provider| (provider, "gemini-example", 4));
+        let replies = [reply("first", "ok", 0, &buckets)];
+        let summary = add_replies(empty(UsageRange::Week), &replies).unwrap();
+        assert_eq!(summary.days[6], 40);
+        for days in [&summary.codex, &summary.claude, &summary.antigravity] {
+            assert_eq!(days[6], 10);
+        }
+    }
+
+    #[test]
+    fn hourly_window_stays_within_the_limits_of_t3() {
+        let hours = empty(UsageRange::Hours);
+        let midnight = hours.hourly_start.unwrap();
+        for (elapsed, until) in [
+            (Duration::ZERO, "2026-11-01T07:00:01Z"),
+            (Duration::minutes(61), "2026-11-01T08:01:00Z"),
+            (Duration::minutes(24 * 60 + 30), "2026-11-02T07:00:00Z"),
+        ] {
+            let input = usage_request(&hours, UsageRange::Hours, midnight + elapsed, ZONE);
+            assert_eq!(input["sinceDay"], "2026-11-01");
+            assert_eq!(input["untilDay"], "2026-11-01");
+            assert_eq!(input["sinceTime"], "2026-11-01T07:00:00Z");
+            assert_eq!(input["untilTime"], until);
+        }
+        let mut reply = reply("first", "ok", 0, &[("codex", "model-a", 12)]);
+        assert!(add_replies(hours.clone(), std::slice::from_ref(&reply)).is_err());
+        reply.buckets[0].hour_start = Some(datetime!(2026-11-02 05:00 UTC));
+        assert_eq!(add_replies(hours, &[reply]).unwrap().days[22], 18);
+    }
+
+    #[test]
+    fn rejects_an_unknown_usage_format() {
+        let frame = json!({"_tag": "Exit", "requestId": "1", "exit": {
+            "_tag": "Success", "value": {"contractVersion": 7},
+        }});
+        let error = decode_reply(&frame.to_string()).err();
+        assert_eq!(error, Some("The T3 server uses a different usage format."));
+    }
 }

@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::{SecureRandom as _, SystemRandom},
@@ -20,6 +19,7 @@ use url::Url;
 
 const SCOPE: &str = "diagnostics:read";
 const MAX_CREDENTIAL: u64 = 16 * 1024;
+const INVALID: &str = "Invalid T3 usage credential. Pair the display again.";
 const REPAIR: &str = "T3 usage authorization expired or was revoked. Pair the display again.";
 
 #[derive(Serialize, Deserialize)]
@@ -42,7 +42,7 @@ impl Credentials {
             .and_then(|bytes| {
                 EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &bytes, &rng).ok()
             })
-            .ok_or("Invalid T3 usage key. Pair the display again.")?;
+            .ok_or(INVALID)?;
         let public = key.public_key().as_ref();
         let mut nonce = [0; 16];
         rng.fill(&mut nonce)
@@ -78,23 +78,17 @@ impl Credentials {
         base: &Url,
         pairing_code: Option<&str>,
     ) -> Result<(), &'static str> {
-        let url = base.join("/oauth/token").expect("validated T3 URL");
-        let access_token_type = "urn:ietf:params:oauth:token-type:access_token";
+        let url = join(base, "/oauth/token")?;
+        const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
+        const PAIRING_CODE: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
+        let (token, token_type) =
+            pairing_code.map_or((&*self.token, ACCESS_TOKEN), |code| (code, PAIRING_CODE));
+        let grant_type = "urn:ietf:params:oauth:grant-type:token-exchange";
         let mut payload = vec![
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            ("subject_token", pairing_code.unwrap_or(&self.token)),
-            (
-                "subject_token_type",
-                if pairing_code.is_some() {
-                    "urn:t3:params:oauth:token-type:environment-bootstrap"
-                } else {
-                    access_token_type
-                },
-            ),
-            ("requested_token_type", access_token_type),
+            ("grant_type", grant_type),
+            ("subject_token", token),
+            ("subject_token_type", token_type),
+            ("requested_token_type", ACCESS_TOKEN),
         ];
         if pairing_code.is_some() {
             payload.extend([("scope", SCOPE), ("client_label", "Server Status Display")]);
@@ -103,12 +97,13 @@ impl Credentials {
             .post(url.as_str())
             .header("DPoP", self.proof("POST", url.as_str(), false)?)
             .send_form(payload)
-            .map_err(|error| match error {
-                ureq::Error::StatusCode(400 | 401 | 403) if pairing_code.is_some() => {
-                    "T3 rejected the pairing code or its read scope."
+            .map_err(|error| {
+                let is_rejected = matches!(error, ureq::Error::StatusCode(400 | 401 | 403));
+                match (is_rejected, pairing_code) {
+                    (true, Some(_)) => "T3 rejected the pairing code or its read scope.",
+                    (true, None) => REPAIR,
+                    (false, _) => "Could not contact T3 for usage authorization.",
                 }
-                ureq::Error::StatusCode(400 | 401 | 403) => REPAIR,
-                _ => "Could not contact T3 for usage authorization.",
             })?;
         if !response.status().is_success() {
             return Err("Unexpected T3 usage authorization response.");
@@ -143,24 +138,18 @@ struct Access {
     scope: String,
 }
 
-fn path(base: &Url) -> Option<PathBuf> {
-    Some(
-        dirs::data_local_dir()?
-            .join("server-status-display")
-            .join("t3-usage")
-            .join(format!(
-                "{:x}.json",
-                Sha256::digest(base.as_str().as_bytes())
-            )),
-    )
+pub(super) fn credential_path(base: &Url) -> Result<PathBuf, &'static str> {
+    let data = dirs::data_local_dir().ok_or("Could not find the T3 usage credential directory.")?;
+    let name = format!("{:x}.json", Sha256::digest(base.as_str().as_bytes()));
+    Ok(data.join("server-status-display/t3-usage").join(name))
 }
 
-pub(super) fn credentials(agent: &ureq::Agent, base: &Url) -> Result<Credentials, &'static str> {
-    let path = path(base).ok_or("Could not find the T3 usage credential directory.")?;
-    load_at(agent, base, &path)
-}
-
-fn load_at(agent: &ureq::Agent, base: &Url, path: &Path) -> Result<Credentials, &'static str> {
+/// Loads the saved credentials, and renews them shortly before they expire.
+pub(super) fn load(
+    agent: &ureq::Agent,
+    base: &Url,
+    path: &Path,
+) -> Result<Credentials, &'static str> {
     let file = fs::File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "A T3 usage server needs pairing."
@@ -168,15 +157,9 @@ fn load_at(agent: &ureq::Agent, base: &Url, path: &Path) -> Result<Credentials, 
             "Could not open the T3 usage credential."
         }
     })?;
-    let mut bytes = Vec::new();
-    file.take(MAX_CREDENTIAL + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Could not read the T3 usage credential.")?;
-    if bytes.len() as u64 > MAX_CREDENTIAL {
-        return Err("Invalid T3 usage credential. Pair the display again.");
-    }
-    let mut saved: Credentials = serde_json::from_slice(&bytes)
-        .map_err(|_| "Invalid T3 usage credential. Pair the display again.")?;
+    // Cut-off JSON does not parse, so the limit needs no other check.
+    let mut saved: Credentials =
+        serde_json::from_reader(file.take(MAX_CREDENTIAL)).map_err(|_| INVALID)?;
     if saved.expires_at <= OffsetDateTime::now_utc().unix_timestamp() + 300 {
         saved.exchange(agent, base, None)?;
         save(path, &saved).map_err(|_| "Could not save the renewed T3 usage credential.")?;
@@ -184,57 +167,50 @@ fn load_at(agent: &ureq::Agent, base: &Url, path: &Path) -> Result<Credentials, 
     Ok(saved)
 }
 
-pub(super) fn pair(agent: &ureq::Agent, base: &Url, code: &str) -> anyhow::Result<()> {
-    let path = path(base).context("could not find the T3 usage credential directory")?;
-    pair_at(agent, base, code, &path)
-}
-
-fn pair_at(agent: &ureq::Agent, base: &Url, code: &str, path: &Path) -> anyhow::Result<()> {
-    let descriptor = base
-        .join("/.well-known/t3/environment")
-        .expect("validated T3 URL");
+pub(super) fn pair(
+    agent: &ureq::Agent,
+    base: &Url,
+    code: &str,
+    path: &Path,
+) -> Result<(), &'static str> {
+    let url = join(base, "/.well-known/t3/environment")?;
     let descriptor: Value = agent
-        .get(descriptor.as_str())
+        .get(url.as_str())
         .call()
-        .map_err(|_| anyhow::anyhow!("could not verify the T3 environment"))?
+        .map_err(|_| "could not verify the T3 environment")?
         .body_mut()
         .with_config()
         .limit(64 * 1024)
         .read_json()
-        .map_err(|_| anyhow::anyhow!("invalid T3 environment descriptor"))?;
-    ensure!(
-        descriptor["capabilities"]["accessTokenRenewal"] == true,
-        "this T3 server does not support automatic pairing renewal"
-    );
+        .map_err(|_| "invalid T3 environment descriptor")?;
+    if descriptor["capabilities"]["accessTokenRenewal"] != true {
+        return Err("this T3 server does not support automatic pairing renewal");
+    }
+    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+        .map_err(|_| "could not create the T3 usage proof key")?;
     let mut credentials = Credentials {
-        key: URL_SAFE_NO_PAD.encode(
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-                .map_err(|_| anyhow::anyhow!("could not create the T3 usage proof key"))?
-                .as_ref(),
-        ),
+        key: URL_SAFE_NO_PAD.encode(key),
         token: String::new(),
         expires_at: 0,
     };
-    credentials
-        .exchange(agent, base, Some(code))
-        .map_err(|error| anyhow::anyhow!(error))?;
+    credentials.exchange(agent, base, Some(code))?;
     // Confirm the one-time code issued a renewable session before reporting success.
-    credentials
-        .exchange(agent, base, None)
-        .map_err(|error| anyhow::anyhow!(error))?;
-    save(path, &credentials).context("could not save the paired T3 usage credential")
+    credentials.exchange(agent, base, None)?;
+    save(path, &credentials).map_err(|_| "could not save the paired T3 usage credential")
 }
 
-fn save(path: &Path, credentials: &Credentials) -> anyhow::Result<()> {
-    let directory = path
-        .parent()
-        .context("missing T3 usage credential directory")?;
+fn join(base: &Url, path: &str) -> Result<Url, &'static str> {
+    base.join(path).map_err(|_| "Invalid T3 server URL.")
+}
+
+fn save(path: &Path, credentials: &Credentials) -> std::io::Result<()> {
+    let directory = path.parent().unwrap_or(path);
     fs::create_dir_all(directory)?;
     // tempfile uses mode 0600 on Unix. On Windows the directory inherits the user's AppData ACL.
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(file.as_file_mut(), credentials)?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
+    file.persist(path)?;
     Ok(())
 }
 

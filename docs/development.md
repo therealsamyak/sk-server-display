@@ -25,6 +25,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+Clippy also runs strict rules against the usual faults of generated code: matches must name each variant of an enum, functions have limits for length, nesting and complexity, and hidden errors, stubs and silent exceptions fail. The rules are in `[lints]` in `Cargo.toml`, with their limits in `clippy.toml`. If a rule is wrong for one line, use `#[expect(clippy::rule, reason = "...")]` there.
+
 GitHub Actions runs no checks. Its only workflow builds and publishes a release, so run the checks on your own computer before you merge. Before a release, also run these commands:
 
 ```sh

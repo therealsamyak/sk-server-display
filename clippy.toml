@@ -1,0 +1,10 @@
+# Limits for the lints in Cargo.toml.
+cognitive-complexity-threshold = 15
+excessive-nesting-threshold = 6
+max-fn-params-bools = 2
+max-struct-bools = 3
+too-many-arguments-threshold = 6
+too-many-lines-threshold = 100
+
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

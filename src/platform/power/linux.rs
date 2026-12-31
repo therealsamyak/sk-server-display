@@ -1,6 +1,6 @@
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use ashpd::{
     desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
     zbus::{
@@ -9,139 +9,102 @@ use ashpd::{
     },
 };
 use futures_lite::{StreamExt as _, future::race};
-use gpui::{BackgroundExecutor, Context, Task};
 
-use super::{BatteryReading, IdlePowerState, IdleRequest, StatusPower, system_battery_reading};
+use super::{BatteryReading, IdleRequest, battery::BatteryPowerState};
 
 mod display;
 pub(crate) use display::set_display_power;
 
-const UPOWER: &str = "org.freedesktop.UPower";
-const UPOWER_PATH: &str = "/org/freedesktop/UPower";
-const ON_BATTERY: &str = "OnBattery";
+const PORTAL_DEADLINE: Duration = Duration::from_secs(5);
 
-/// Reads the system battery from UPower's combined display device.
-pub(super) async fn read_battery_status(
-    system_bus: &mut Option<Connection>,
-) -> Option<BatteryReading> {
-    match read_upower_battery(system_bus).await {
-        Ok(status) => status,
-        Err(error) => {
-            log::debug!("could not read local battery status: {error}");
-            None
-        }
-    }
+pub(crate) fn connected_display_count(cx: &gpui::App) -> usize {
+    cx.displays().len()
 }
 
-async fn read_upower_battery(
-    system_bus: &mut Option<Connection>,
-) -> zbus::Result<Option<BatteryReading>> {
-    const UPOWER_CHARGING: u32 = 1;
-    let connection = match system_bus {
-        Some(connection) if !connection.is_closed() => connection,
-        _ => system_bus.insert(
-            zbus::connection::Builder::system()?
-                .method_timeout(Duration::from_secs(2))
-                .build()
-                .await?,
-        ),
+pub(crate) fn display_sleep_power_limit() -> Option<String> {
+    None
+}
+
+/// A Linux desktop locks after its idle time, which the app can block.
+pub(crate) fn stay_signed_in_supported() -> bool {
+    true
+}
+
+/// Reads the system battery from UPower's combined display device.
+pub(super) async fn read_battery_status() -> Option<BatteryReading> {
+    read_upower_battery().await.unwrap_or_else(|error| {
+        log::debug!("could not read local battery status: {error}");
+        None
+    })
+}
+
+/// The system bus for the battery, which stays open between two readings.
+async fn battery_bus() -> zbus::Result<Connection> {
+    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+    let lock = || {
+        BUS.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    let power = uncached_proxy(connection, UPOWER, UPOWER_PATH, UPOWER).await?;
-    let display = uncached_proxy(
-        connection,
-        UPOWER,
-        "/org/freedesktop/UPower/devices/DisplayDevice",
-        "org.freedesktop.UPower.Device",
-    )
-    .await?;
-    let on_battery = power.get_property::<bool>(ON_BATTERY).await?;
-    if !display.get_property::<bool>("IsPresent").await? {
-        return Ok(system_battery_reading(!on_battery, false, false, None));
+    let open = lock().clone().filter(|bus| !bus.is_closed());
+    if let Some(bus) = open {
+        return Ok(bus);
     }
-    let percent = display.get_property::<f64>("Percentage").await?;
-    let charging = display.get_property::<u32>("State").await? == UPOWER_CHARGING;
-    let Some(mut reading) = system_battery_reading(!on_battery, true, charging, Some(percent))
-    else {
+    let bus = zbus::connection::Builder::system()?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .await?;
+    *lock() = Some(bus.clone());
+    Ok(bus)
+}
+
+async fn read_upower_battery() -> zbus::Result<Option<BatteryReading>> {
+    const UPOWER: &str = "org.freedesktop.UPower";
+    const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
+    const CHARGING: u32 = 1;
+    let bus = battery_bus().await?;
+    let power = dbus_proxy(&bus, UPOWER, "/org/freedesktop/UPower", UPOWER).await?;
+    let interface = "org.freedesktop.UPower.Device";
+    let device = dbus_proxy(&bus, UPOWER, DISPLAY_DEVICE, interface).await?;
+    let on_battery: bool = power.get_property("OnBattery").await?;
+    if !device.get_property::<bool>("IsPresent").await? {
+        let mains = (!on_battery).then(BatteryReading::without_battery);
+        return Ok(mains.flatten());
+    }
+    let percent = device.get_property("Percentage").await?;
+    let charging = device.get_property::<u32>("State").await? == CHARGING;
+    let state = BatteryPowerState::from_flags(charging, !on_battery);
+    let Some(mut reading) = BatteryReading::new(Some(percent), Some(state)) else {
         return Ok(None);
     };
-    reading.net_watts = display
-        .get_property::<f64>("EnergyRate")
-        .await
-        .ok()
-        .filter(|rate| rate.is_finite() && *rate >= 0.0)
-        .and_then(|rate| match (charging, on_battery) {
-            (true, _) => Some(rate),
-            (false, true) => Some(-rate),
-            (false, false) => (rate == 0.0).then_some(0.0),
-        });
+    reading.on_battery = on_battery;
+    let rate = device.get_property::<f64>("EnergyRate").await.ok();
+    let rate = rate.filter(|rate| rate.is_finite() && *rate >= 0.0);
+    reading.net_watts = match state {
+        BatteryPowerState::Charging => rate,
+        BatteryPowerState::OnBattery => rate.map(|rate| -rate),
+        BatteryPowerState::PluggedIn => rate.filter(|rate| *rate == 0.0),
+    };
     if on_battery {
-        reading.remaining_seconds = display
-            .get_property::<i64>("TimeToEmpty")
-            .await
-            .ok()
+        let seconds = device.get_property::<i64>("TimeToEmpty").await.ok();
+        reading.remaining_seconds = seconds
             .and_then(|seconds| u64::try_from(seconds).ok())
             .filter(|seconds| *seconds > 0);
     }
     Ok(Some(reading))
 }
 
-/// Owns the desktop idle inhibition request.
-pub(super) struct DisplayPowerMonitor {
-    _monitor: Task<()>,
-}
-
-impl DisplayPowerMonitor {
-    /// Requests idle inhibition and reports its state to the toolbar.
-    pub(super) fn start(
-        request: IdleRequest,
-        reason: &'static str,
-        cx: &Context<StatusPower>,
-    ) -> Self {
-        let executor = cx.background_executor().clone();
-        let monitor = cx.spawn(async move |power, cx| {
-            let error = match request_idle_inhibition(&executor, request, reason).await {
-                Ok((session, mut owner_changes)) => {
-                    if power
-                        .update(cx, |power, cx| {
-                            power.state = IdlePowerState::Active;
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    race(session.closed(), async {
-                        owner_changes.next().await;
-                    })
-                    .await;
-                    anyhow::anyhow!("desktop idle inhibition connection closed")
-                }
-                Err(error) => error,
-            };
-            log::warn!("idle inhibition unavailable: {error:#}");
-            if let Err(error) = power.update(cx, |power, cx| {
-                power.monitor = None;
-                power.state = IdlePowerState::Failed;
-                cx.notify();
-            }) {
-                log::debug!("idle inhibition view closed: {error}");
-            }
-        });
-        Self { _monitor: monitor }
-    }
-}
-
-async fn request_idle_inhibition(
-    executor: &BackgroundExecutor,
+/// Asks the desktop portal to block idle sleep. The returned future holds the request, and
+/// ends with the reason if the desktop drops it.
+pub(super) async fn hold_idle_request(
     request: IdleRequest,
     reason: &'static str,
-) -> Result<(Connection, zbus::proxy::OwnerChangedStream<'static>)> {
+) -> Result<impl Future<Output = anyhow::Error>> {
     let flags = match request {
         IdleRequest::DisplayAndSystem => InhibitFlags::Idle | InhibitFlags::Suspend,
         IdleRequest::SystemOnly => InhibitFlags::Suspend.into(),
     };
-    // The dedicated connection releases the request when the task is cancelled.
     let acquire = async {
+        // The portal releases the request when its connection closes, so it has its own.
         let session = Connection::session()
             .await
             .context("could not open the desktop session bus")?;
@@ -154,20 +117,28 @@ async fn request_idle_inhibition(
             .context("desktop portal rejected idle inhibition")?;
         Ok((session, owner_changes))
     };
-    race(acquire, async {
-        executor.timer(Duration::from_secs(5)).await;
+    let (session, mut owner_changes) = race(acquire, async {
+        async_io::Timer::after(PORTAL_DEADLINE).await;
         bail!("desktop portal did not confirm idle inhibition")
     })
-    .await
+    .await?;
+    Ok(async move {
+        race(session.closed(), async {
+            owner_changes.next().await;
+        })
+        .await;
+        anyhow!("desktop idle inhibition connection closed")
+    })
 }
 
-async fn uncached_proxy(
-    connection: &Connection,
-    destination: &'static str,
-    path: &'static str,
-    interface: &'static str,
-) -> zbus::Result<Proxy<'static>> {
-    Builder::<Proxy<'_>>::new(connection)
+/// A proxy that reads each property from the service.
+pub(in crate::platform) async fn dbus_proxy<'a>(
+    bus: &Connection,
+    destination: &'a str,
+    path: &'a str,
+    interface: &'a str,
+) -> zbus::Result<Proxy<'a>> {
+    Builder::<Proxy<'_>>::new(bus)
         .destination(destination)?
         .path(path)?
         .interface(interface)?

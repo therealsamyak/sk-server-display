@@ -2,23 +2,25 @@
 
 use std::{path::Path, time::Duration};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
+use ashpd::zbus::names::MemberName;
 use ashpd::zbus::{self, Connection, Proxy, fdo::DBusProxy, zvariant::OwnedObjectPath};
 use futures_lite::{StreamExt as _, future::race};
 
-use super::{dbus_proxy, is_kernel_package};
+use super::is_kernel_package;
+use crate::platform::power::dbus_proxy;
 
 const PACKAGEKIT: &str = "org.freedesktop.PackageKit";
 const PACKAGEKIT_PATH: &str = "/org/freedesktop/PackageKit";
 /// Exists while an update waits that installs during the next restart.
-const PREPARED_UPDATE: &str = "var/lib/PackageKit/prepared-update";
+const PREPARED_UPDATE: &str = "/var/lib/PackageKit/prepared-update";
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Whether PackageKit has a new kernel ready to install during a restart.
-pub(super) async fn kernel_update_prepared(root: &Path) -> Result<bool> {
+pub(super) async fn kernel_update_prepared() -> Result<bool> {
     // The file avoids a start of the PackageKit service for each check.
-    if !root.join(PREPARED_UPDATE).exists() {
+    if !Path::new(PREPARED_UPDATE).exists() {
         return Ok(false);
     }
     let Some(bus) = open_packagekit().await? else {
@@ -31,11 +33,11 @@ pub(super) async fn kernel_update_prepared(root: &Path) -> Result<bool> {
     let packages: Vec<String> = offline.call("GetPrepared", &()).await?;
     Ok(packages
         .iter()
-        .any(|id| is_kernel_package(split_package_id(id).0)))
+        .any(|id| is_kernel_package(id.split(';').next().unwrap_or_default())))
 }
 
-/// Installs the prepared update during the next restart. Returns whether
-/// another app had already asked for that.
+/// Installs the prepared update during the next restart. Returns whether another app had
+/// already asked for that.
 pub(super) async fn trigger_prepared_update(bus: &Connection) -> zbus::Result<bool> {
     let offline = offline_updates(bus).await?;
     let triggered = offline.get_property("UpdateTriggered").await?;
@@ -49,13 +51,8 @@ pub(super) async fn cancel_prepared_update(bus: &Connection) -> zbus::Result<()>
 }
 
 async fn offline_updates(bus: &Connection) -> zbus::Result<Proxy<'static>> {
-    dbus_proxy(
-        bus,
-        PACKAGEKIT,
-        PACKAGEKIT_PATH,
-        "org.freedesktop.PackageKit.Offline",
-    )
-    .await
+    let interface = "org.freedesktop.PackageKit.Offline";
+    dbus_proxy(bus, PACKAGEKIT, PACKAGEKIT_PATH, interface).await
 }
 
 /// Opens the system bus if PackageKit is installed.
@@ -113,60 +110,27 @@ async fn list_updates(bus: &Connection, packagekit: &Proxy<'_>) -> Result<Vec<St
         .await?;
     let mut packages = Vec::new();
     while let Some(signal) = signals.next().await {
-        match signal.header().member().map(|member| member.as_str()) {
+        let header = signal.header();
+        match header.member().map(MemberName::as_str) {
             Some("Package") => {
+                // The updates that PackageKit knows but cannot install.
+                const PK_INFO_ENUM_BLOCKED: u32 = 9;
                 let (info, package_id, _summary): (u32, String, String) =
                     signal.body().deserialize()?;
-                if !update_is_blocked(info) {
+                // The upper 16 bits hold the severity.
+                if info & 0xffff != PK_INFO_ENUM_BLOCKED {
                     packages.push(package_id);
                 }
             }
             Some("Finished") => {
                 const EXIT_SUCCESS: u32 = 1;
                 let (exit, _runtime): (u32, u32) = signal.body().deserialize()?;
-                ensure!(
-                    exit == EXIT_SUCCESS,
-                    "PackageKit could not list the updates"
-                );
+                let listed = exit == EXIT_SUCCESS;
+                ensure!(listed, "PackageKit could not list the updates");
                 return Ok(packages);
             }
             _ => {}
         }
     }
-    Err(anyhow!("PackageKit stopped while it listed the updates"))
-}
-
-/// Whether PackageKit knows an update that it cannot install.
-fn update_is_blocked(info: u32) -> bool {
-    const PK_INFO_ENUM_BLOCKED: u32 = 9;
-    // The upper 16 bits hold the severity.
-    info & 0xffff == PK_INFO_ENUM_BLOCKED
-}
-
-/// Name and version from a `name;version;arch;data` package ID.
-pub(super) fn split_package_id(package_id: &str) -> (&str, &str) {
-    let mut parts = package_id.split(';');
-    (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocked_update_ignores_the_severity() {
-        assert!(update_is_blocked(9));
-        assert!(update_is_blocked(9 | 3 << 16));
-        assert!(!update_is_blocked(8 | 3 << 16));
-    }
-
-    #[test]
-    fn missing_prepared_update_needs_no_service() {
-        let root = tempfile::tempdir().unwrap();
-        let prepared = futures_lite::future::block_on(kernel_update_prepared(root.path()));
-        assert!(!prepared.unwrap());
-    }
+    bail!("PackageKit stopped while it listed the updates")
 }

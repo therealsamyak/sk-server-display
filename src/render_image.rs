@@ -6,16 +6,14 @@ use gpui::RenderImage;
 use image::{DynamicImage, Frame, RgbImage, RgbaImage};
 
 pub(crate) fn from_image(image: DynamicImage) -> Arc<RenderImage> {
-    match image {
-        DynamicImage::ImageRgb8(rgb) => from_rgb(&rgb, false),
-        other => {
-            let mut pixels = other.into_rgba8();
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            from_bgra(pixels)
-        }
+    if let DynamicImage::ImageRgb8(rgb) = image {
+        return from_rgb(&rgb, false);
     }
+    let mut pixels = image.into_rgba8();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    from_bgra(pixels)
 }
 
 /// Add alpha, swap red and blue, and optionally mirror a camera preview
@@ -23,13 +21,12 @@ pub(crate) fn from_image(image: DynamicImage) -> Arc<RenderImage> {
 pub(crate) fn from_rgb(rgb: &RgbImage, mirror: bool) -> Arc<RenderImage> {
     let mut bytes = Vec::with_capacity(rgb.len() / 3 * 4);
     let mut push = |&[r, g, b]: &[u8; 3]| bytes.extend_from_slice(&[b, g, r, 255]);
-    let pixels = rgb.as_chunks::<3>().0;
-    if mirror && rgb.width() > 0 {
-        for row in pixels.chunks_exact(rgb.width() as usize) {
+    for row in rgb.as_chunks::<3>().0.chunks(rgb.width().max(1) as usize) {
+        if mirror {
             row.iter().rev().for_each(&mut push);
+        } else {
+            row.iter().for_each(&mut push);
         }
-    } else {
-        pixels.iter().for_each(push);
     }
     let pixels = RgbaImage::from_raw(rgb.width(), rgb.height(), bytes)
         .expect("one BGRA pixel for each RGB pixel");

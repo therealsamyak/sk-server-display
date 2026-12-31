@@ -11,8 +11,6 @@
 use anyhow::{Context as _, Result};
 use windows_registry::{CURRENT_USER, Key};
 
-const DESKTOP_KEY: &str = r"Control Panel\Desktop";
-const APP_KEY: &str = r"Software\server-status-display";
 /// Seconds from display off to the lock. Windows Settings shows it as "If
 /// you've been away, when should Windows require you to sign in again?".
 const DELAY_VALUE: &str = "DelayLockInterval";
@@ -23,33 +21,23 @@ const SAVED_DELAY_VALUE: &str = "SavedDelayLockInterval";
 const SAVED_DELAY_UNSET: u64 = u64::MAX;
 const FILE_NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 
-/// Stops the lock after display off until [`restore_sign_in_delay`].
-pub(super) fn suspend_sign_in_delay() -> Result<()> {
-    SignInDelay::open(DESKTOP_KEY, APP_KEY)?.suspend()
-}
-
-/// Puts back the user's delay, if the app changed it.
-pub(super) fn restore_sign_in_delay() -> Result<()> {
-    SignInDelay::open(DESKTOP_KEY, APP_KEY)?.restore()
-}
-
-/// Whether an earlier run ended before it put back the user's delay.
-pub(crate) fn sign_in_delay_suspended() -> bool {
-    SignInDelay::open(DESKTOP_KEY, APP_KEY)
-        .and_then(|setting| setting.saved_delay())
-        .unwrap_or_else(|error| {
-            log::warn!("{error:#}");
-            None
-        })
-        .is_some()
-}
-
-struct SignInDelay {
+pub(super) struct SignInDelay {
     desktop: Key,
     app: Key,
 }
 
+/// Whether an earlier run ended before it put back the user's delay.
+pub(crate) fn sign_in_delay_suspended() -> bool {
+    SignInDelay::of_user()
+        .and_then(|setting| setting.saved_delay())
+        .is_ok_and(|saved| saved.is_some())
+}
+
 impl SignInDelay {
+    pub(super) fn of_user() -> Result<Self> {
+        Self::open(r"Control Panel\Desktop", r"Software\server-status-display")
+    }
+
     fn open(desktop: &str, app: &str) -> Result<Self> {
         let open = |path| {
             CURRENT_USER
@@ -70,7 +58,8 @@ impl SignInDelay {
         existing_value(self.app.get_u64(SAVED_DELAY_VALUE))
     }
 
-    fn suspend(&self) -> Result<()> {
+    /// Stops the lock after display off until [`Self::restore`].
+    pub(super) fn suspend(&self) -> Result<()> {
         let delay = self.delay()?;
         if delay == Some(DELAY_NEVER) {
             return Ok(());
@@ -87,7 +76,8 @@ impl SignInDelay {
             .context("could not change the Windows sign-in setting")
     }
 
-    fn restore(&self) -> Result<()> {
+    /// Puts back the user's delay, if the app changed it.
+    pub(super) fn restore(&self) -> Result<()> {
         let Some(saved) = self.saved_delay()? else {
             return Ok(());
         };
