@@ -272,6 +272,6 @@ fn count(usage: &Value, name: &str) -> u64 {
     usage[name].as_u64().unwrap_or(0)
 }
 
-fn hash(value: impl Hash) -> u64 {
+pub(super) fn hash(value: impl Hash) -> u64 {
     BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
 }

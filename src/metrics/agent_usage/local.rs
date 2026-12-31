@@ -13,10 +13,11 @@ use time::{Duration, OffsetDateTime};
 
 use super::{
     LocalRecords, UsageHistory, UsageRange, UsageSummary,
-    records::{CodexSession, Event, Parser, Unreadable},
+    records::{CodexSession, Event, Parser, Unreadable, hash},
 };
 
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+const BOUNDARY_BYTES: usize = 256;
 
 /// Reads only what the transcripts gained since the last poll.
 #[derive(Default)]
@@ -180,12 +181,13 @@ impl UsageReader {
 struct Transcript {
     /// Size and time of the file at the last read.
     seen: Option<(u64, SystemTime)>,
-    /// End of the last complete line.
+    /// End of the last complete record, even when it has no line ending yet.
     offset: u64,
+    boundary: u64,
     parser: Parser,
     events: Vec<Event>,
     has_unreadable_record: bool,
-    /// The file ends without a newline. The next poll reads that line again.
+    /// The last line ends before a complete record.
     has_cut_line: bool,
 }
 
@@ -194,6 +196,7 @@ impl Transcript {
         Self {
             seen: None,
             offset: 0,
+            boundary: 0,
             parser: match folder {
                 Folder::CodexSessions | Folder::CodexArchive => {
                     Parser::Codex(CodexSession::default())
@@ -213,9 +216,11 @@ impl Transcript {
         }
         let mut reader = BufReader::new(File::open(&file.path)?);
         if let Some((size, _)) = self.seen
-            && (file.size <= size || !starts_new_line(&mut reader, self.offset)?)
+            && (file.size <= size
+                || self.offset > 0
+                    && read_boundary(&mut reader, self.offset)? != (self.boundary, true))
         {
-            // Another file has this name now.
+            // The prefix changed, or a record we counted lacked a line ending.
             *self = Self::new(file.folder);
         }
         reader.seek(SeekFrom::Start(self.offset))?;
@@ -223,8 +228,14 @@ impl Transcript {
         self.has_cut_line = false;
         loop {
             let (length, fits) = read_line(&mut reader, &mut line)?;
-            if !line.ends_with(b"\n") {
-                self.has_cut_line = length > 0;
+            if length == 0 {
+                break;
+            }
+            let ends_line = line.ends_with(b"\n");
+            if !ends_line
+                && (!fits || serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_err())
+            {
+                self.has_cut_line = true;
                 break;
             }
             self.offset += length;
@@ -235,26 +246,28 @@ impl Transcript {
             };
             match record {
                 Ok(event) => self.events.extend(event),
-                Err(Unreadable) => self.has_unreadable_record = true,
+                Err(Unreadable) if ends_line => self.has_unreadable_record = true,
+                Err(Unreadable) => self.has_cut_line = true,
+            }
+            if !ends_line {
+                break;
             }
         }
+        self.boundary = read_boundary(&mut reader, self.offset)?.0;
         self.seen = Some(now);
         Ok(())
     }
 }
 
-fn starts_new_line(file: &mut BufReader<File>, offset: u64) -> io::Result<bool> {
-    let Some(last) = offset.checked_sub(1) else {
-        return Ok(true);
-    };
-    let mut byte = [0];
-    file.seek(SeekFrom::Start(last))?;
-    file.read_exact(&mut byte)?;
-    Ok(byte == *b"\n")
+fn read_boundary(file: &mut BufReader<File>, offset: u64) -> io::Result<(u64, bool)> {
+    let mut bytes = [0; BOUNDARY_BYTES];
+    let length = offset.min(BOUNDARY_BYTES as u64) as usize;
+    let tail = &mut bytes[..length];
+    file.seek(SeekFrom::Start(offset - length as u64))?;
+    file.read_exact(tail)?;
+    Ok((hash(&*tail), tail.ends_with(b"\n")))
 }
 
-/// Reads one line, and returns its length and whether it fits the size limit.
-/// Of a longer line, `line` gets only the end.
 fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<(u64, bool)> {
     let mut length = 0;
     loop {

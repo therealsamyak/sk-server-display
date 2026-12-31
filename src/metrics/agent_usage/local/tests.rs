@@ -308,6 +308,19 @@ fn unreadable_records_make_the_usage_incomplete() {
 }
 
 #[test]
+fn complete_final_records_count_before_a_newline_and_only_once_after_it() {
+    for name in ["sessions/a.jsonl", "archived_sessions/a.jsonl"] {
+        let mut home = Home::new();
+        home.write(name, &snapshot(TODAY, 0, 1).to_string());
+        assert_eq!(home.read_week(), (115, 115, Complete));
+        home.append(name, "\n");
+        assert_eq!(home.read_week(), (115, 115, Complete));
+        home.append(name, &lines(&[snapshot(TODAY, 1, 2)]));
+        assert_eq!(home.read_week(), (230, 230, Complete));
+    }
+}
+
+#[test]
 fn copies_of_a_request_share_its_input() {
     let mut home = Home::new();
     let copy = |extra| request("a", 3, extra);
