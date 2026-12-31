@@ -113,8 +113,61 @@ fn newest_release(agent: &Agent, api: &str) -> anyhow::Result<Option<GithubRelea
         .flatten()
         .filter(|release| !release.draft)
         .filter_map(|release| Some((release_version(&release).ok()?, release)))
-        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
+        .max_by(|(a, _), (b, _)| compare_release_versions(a, b))
         .map(|(_, release)| release))
+}
+
+/// Compare two release versions, ordering `rc<N>` labels numerically so
+/// `0.3.0-rc10` is newer than `0.3.0-rc9`.
+fn compare_release_versions(a: &Version, b: &Version) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    (a.major, a.minor, a.patch)
+        .cmp(&(b.major, b.minor, b.patch))
+        .then_with(|| match (a.pre.is_empty(), b.pre.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => compare_prerelease(a.pre.as_str(), b.pre.as_str()),
+        })
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let mut left = a.split('.');
+    let mut right = b.split('.');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(lhs), Some(rhs)) => {
+                let order = match (rc_number(lhs), rc_number(rhs)) {
+                    (Some(lhs), Some(rhs)) => lhs.cmp(&rhs),
+                    _ => compare_prerelease_id(lhs, rhs),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+        }
+    }
+}
+
+fn rc_number(id: &str) -> Option<u64> {
+    id.strip_prefix("rc")?.parse::<u64>().ok()
+}
+
+fn compare_prerelease_id(lhs: &str, rhs: &str) -> std::cmp::Ordering {
+    let lhs_num = lhs.bytes().all(|byte| byte.is_ascii_digit());
+    let rhs_num = rhs.bytes().all(|byte| byte.is_ascii_digit());
+    match (lhs_num, rhs_num) {
+        (true, true) => lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs)),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => lhs.cmp(rhs),
+    }
 }
 
 fn release_version(release: &GithubRelease) -> anyhow::Result<Version> {
@@ -159,7 +212,7 @@ fn select_release_update(
     };
     let version = release_version(&release)?;
     let tag = &release.tag_name;
-    if version.cmp_precedence(installed).is_le() {
+    if compare_release_versions(&version, installed).is_le() {
         return Ok(ReleaseCheck::Current);
     }
     let binary = release
@@ -350,6 +403,24 @@ mod tests {
         // The final version replaces its release candidates.
         let releases = json!([release("v0.3.0", false), release("v0.3.0-rc3", false)]);
         assert_eq!(offered(&releases, "0.3.0-rc3").as_deref(), Some("0.3.0"));
+
+        // Multi-digit rc numbers order numerically after rc9.
+        let releases = json!([
+            release("v0.3.0-rc9", false),
+            release("v0.3.0-rc10", false),
+            release("v0.3.0-rc11", false),
+        ]);
+        assert_eq!(
+            offered(&releases, "0.3.0-rc9").as_deref(),
+            Some("0.3.0-rc11")
+        );
+        assert_eq!(
+            offered(&releases, "0.3.0-rc10").as_deref(),
+            Some("0.3.0-rc11")
+        );
+        assert_eq!(offered(&releases, "0.3.0-rc11"), None);
+        let releases = json!([release("v0.3.0", false), release("v0.3.0-rc10", false)]);
+        assert_eq!(offered(&releases, "0.3.0-rc10").as_deref(), Some("0.3.0"));
 
         let candidate = release("v0.3.0-rc3", false);
         assert!(matches!(
