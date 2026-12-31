@@ -14,19 +14,10 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libgles2 libgbm1 | tail -1
           sudo modprobe vgem || { sudo apt-get install -y -q linux-modules-extra-$(uname -r) | tail -1; sudo modprobe vgem; }; sleep 1; ls -la /dev/dri; sudo chmod a+rw /dev/dri/card* /dev/dri/render* || true
           export XDG_RUNTIME_DIR=/run/user/$(id -u); ls -ld $XDG_RUNTIME_DIR
-          cat > try.sh <<'S'
-          export QT_LOGGING_RULES="kwin_core*=true;kwin_xkb*=false" KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
-          kwin_wayland --virtual --no-lockscreen --socket $1 --width 1280 --height 720 > kwin.log 2>&1 &
-          p=$!
-          sleep 4
-          grep -i "screenshot\|screen shot\|not supported" kwin.log
-          busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>&1 | head -12
-          busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 2>&1 | head -4
-          env | grep -i "xdg\|desktop\|kde\|QT_"
-          for extra in A=1 XDG_CURRENT_DESKTOP=KDE "XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_QPA_PLATFORM=wayland"; do echo "--- $extra"; env $extra WAYLAND_DISPLAY=$1 timeout 12 spectacle -b -n -f -o $PWD/shot.png 2>&1 | head -4; ls -la shot.png; rm -f shot.png; done
-          kill $p; wait $p
-          S
           set +e
-          spectacle --version; kwin_wayland --version; find /usr/lib -path "*kwin*" -iname "*screenshot*"; dpkg -l | grep -i "kwin\|spectacle" | cut -c1-110
-          echo "=== vgem"; timeout 70 dbus-run-session bash try.sh a
+          apt-cache policy kwin-wayland libkwin6 kwin-common kwin-addons kwin-x11 plasma-workspace | grep -v "^ .*http" | head -40
+          apt-cache depends kwin-wayland libkwin6 kde-spectacle; apt-cache search kwin | head -40
+          for p in kwin-wayland libkwin6; do echo "== $p"; dpkg -L $p | grep "\.so" ; done
+          grep -rl "ScreenShot2" /usr/lib/x86_64-linux-gnu/qt6/plugins /usr/lib/x86_64-linux-gnu/libkwin* /usr/bin/kwin_wayland /usr/share/dbus-1 /usr/share/kwin* 2>/dev/null
+          echo "== strings"; strings /usr/lib/x86_64-linux-gnu/libkwin.so.6 | grep -i screenshot | head -20
           true
