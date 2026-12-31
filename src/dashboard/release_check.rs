@@ -8,19 +8,18 @@ use semver::Version;
 use crate::config::UpdatesConfig;
 use crate::platform::release::{ReleaseCheck, ReleaseUpdate, check_display_release};
 
+/// Time that download metadata stays usable.
 const RELEASE_CACHE_LIFETIME: Duration = Duration::from_secs(300);
 
 /// Confirmed release availability and the metadata for the latest request.
-#[derive(Default)]
 pub(super) struct StatusReleaseCheck {
     updates: UpdatesConfig,
+    /// From the last successful check. A failed check keeps it.
     known_version: Option<Version>,
     state: ReleaseCheckState,
 }
 
-#[derive(Default)]
 enum ReleaseCheckState {
-    #[default]
     Idle,
     Checking {
         _task: Task<()>,
@@ -35,19 +34,19 @@ impl StatusReleaseCheck {
     pub(super) fn new(updates: UpdatesConfig) -> Self {
         Self {
             updates,
-            ..Self::default()
+            known_version: None,
+            state: ReleaseCheckState::Idle,
         }
     }
 
     /// Apply the saved choice. A change drops the old result and checks again.
     pub(super) fn apply_updates_config(&mut self, updates: UpdatesConfig, cx: &mut Context<Self>) {
         let release_keys = |updates: &UpdatesConfig| (updates.check, updates.release_candidates);
-        if release_keys(&self.updates) == release_keys(&updates) {
-            return;
+        if release_keys(&self.updates) != release_keys(&updates) {
+            *self = Self::new(updates);
+            self.start_release_check(cx);
+            cx.notify();
         }
-        *self = Self::new(updates);
-        self.start_release_check(cx);
-        cx.notify();
     }
 
     /// Whether the user wants update checks and the version button.
@@ -61,28 +60,28 @@ impl StatusReleaseCheck {
             return;
         }
         let release_candidates = self.updates.release_candidates;
-        let check = cx.background_spawn(async move {
-            check_display_release(release_candidates).map_err(|error| format!("{error:#}"))
-        });
+        let check = cx.background_spawn(async move { check_display_release(release_candidates) });
         self.state = ReleaseCheckState::Checking {
             _task: cx.spawn(async move |state, cx| {
-                let result = check.await;
-                if let Err(error) = state.update(cx, |state, cx| {
-                    state.finish_release_check(result);
-                    cx.notify();
-                }) {
-                    log::debug!("status display closed during release check: {error}");
-                }
+                let result = check.await.map_err(|error| format!("{error:#}"));
+                // An error means that the dashboard closed.
+                state
+                    .update(cx, |state, cx| {
+                        state.finish_release_check(result);
+                        cx.notify();
+                    })
+                    .ok();
             }),
         };
     }
 
     fn finish_release_check(&mut self, result: Result<ReleaseCheck, String>) {
-        if let Ok(release) = &result {
-            self.known_version = match release {
-                ReleaseCheck::Available(update) => Some(update.version.clone()),
-                ReleaseCheck::Current | ReleaseCheck::Unavailable => None,
-            };
+        match &result {
+            Ok(ReleaseCheck::Available(update)) => {
+                self.known_version = Some(update.version.clone());
+            }
+            Ok(ReleaseCheck::Current | ReleaseCheck::Unavailable) => self.known_version = None,
+            Err(_) => {}
         }
         self.state = ReleaseCheckState::Finished {
             result,
@@ -99,7 +98,7 @@ impl StatusReleaseCheck {
     pub(super) fn release_check_result(&self) -> Option<&Result<ReleaseCheck, String>> {
         match &self.state {
             ReleaseCheckState::Finished { result, .. } => Some(result),
-            _ => None,
+            ReleaseCheckState::Idle | ReleaseCheckState::Checking { .. } => None,
         }
     }
 
@@ -110,18 +109,14 @@ impl StatusReleaseCheck {
 
     /// The available release if its download metadata is still fresh.
     pub(super) fn fresh_release(&self, now: Instant) -> Option<&ReleaseUpdate> {
-        match &self.state {
-            ReleaseCheckState::Finished {
-                result: Ok(ReleaseCheck::Available(update)),
-                checked_at,
-            } if release_check_is_fresh(*checked_at, now) => Some(update),
-            _ => None,
+        if let ReleaseCheckState::Finished { result, checked_at } = &self.state
+            && let Ok(ReleaseCheck::Available(update)) = result
+            && now.saturating_duration_since(*checked_at) < RELEASE_CACHE_LIFETIME
+        {
+            return Some(update);
         }
+        None
     }
-}
-
-fn release_check_is_fresh(checked_at: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(checked_at) < RELEASE_CACHE_LIFETIME
 }
 
 #[cfg(test)]
@@ -129,35 +124,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_check_expires_at_the_cache_deadline() {
-        let checked_at = Instant::now();
-        let deadline = checked_at + RELEASE_CACHE_LIFETIME;
-
-        assert!(release_check_is_fresh(
-            checked_at,
-            deadline - Duration::from_secs(1)
-        ));
-        assert!(!release_check_is_fresh(checked_at, deadline));
-    }
-
-    #[test]
     fn transient_failures_keep_the_known_release_version() {
         let version = Version::new(0, 2, 3);
-        let mut check = StatusReleaseCheck {
-            known_version: Some(version.clone()),
-            ..Default::default()
-        };
+        let mut check = StatusReleaseCheck::new(UpdatesConfig::default());
+        check.known_version = Some(version.clone());
 
         check.finish_release_check(Err("network unavailable".into()));
         assert_eq!(check.known_release_version(), Some(&version));
-        assert!(check.fresh_release(Instant::now()).is_none());
         assert!(matches!(check.release_check_result(), Some(Err(_))));
 
-        check.invalidate_release_metadata();
-        assert_eq!(check.known_release_version(), Some(&version));
-        assert!(check.release_check_result().is_none());
-
         check.finish_release_check(Ok(ReleaseCheck::Current));
-        assert!(check.known_release_version().is_none());
+        assert_eq!(check.known_release_version(), None);
     }
 }

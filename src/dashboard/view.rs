@@ -38,7 +38,7 @@ use crate::{
 use super::{
     btop::BtopWindowView,
     format::status_clock_text_valid_for,
-    panel::{CardedTailnetDevices, FeedPanelView},
+    panel::FeedPanelView,
     quit_status_display,
     redraw::StatusRedrawTimer,
     release_check::StatusReleaseCheck,
@@ -118,8 +118,6 @@ pub struct StatusView {
     focus_handle: FocusHandle,
     /// One panel view for each feed, in feed order.
     panels: Vec<Entity<FeedPanelView>>,
-    /// Devices with a host card. The tailnet panel leaves them out.
-    carded: CardedTailnetDevices,
     wallpaper: StatusWallpaper,
     picker: Option<PickerSession>,
     preview: Option<WallpaperPreview>,
@@ -198,7 +196,6 @@ impl StatusView {
             settings,
             focus_handle,
             panels: Vec::new(),
-            carded: CardedTailnetDevices::default(),
             wallpaper: StatusWallpaper::default(),
             picker: None,
             preview: None,

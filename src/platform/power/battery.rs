@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Context, EventEmitter, Task};
+use gpui::{Context, Task};
 
 use super::platform;
 
@@ -12,11 +12,6 @@ pub(crate) struct LocalBatteryStatus {
     reading: Option<BatteryReading>,
     _poll: Task<()>,
 }
-
-/// The compact battery label changed.
-pub(crate) struct BatteryLabelChanged;
-
-impl EventEmitter<BatteryLabelChanged> for LocalBatteryStatus {}
 
 /// Local battery status and optional estimates from the operating system.
 #[derive(PartialEq)]
@@ -56,14 +51,6 @@ impl LocalBatteryStatus {
                 if status
                     .update(cx, |status, cx| {
                         if status.reading != reading {
-                            let old_label = status
-                                .reading
-                                .as_ref()
-                                .map(|reading| reading.label.as_str());
-                            let new_label = reading.as_ref().map(|reading| reading.label.as_str());
-                            if old_label != new_label {
-                                cx.emit(BatteryLabelChanged);
-                            }
                             status.reading = reading;
                             cx.notify();
                         }

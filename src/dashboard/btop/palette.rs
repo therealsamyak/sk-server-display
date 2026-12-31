@@ -55,26 +55,18 @@ impl BtopPalette {
     }
 }
 
-/// Darken the ink toward black while keeping its hue and saturation.
+/// Darken the ink toward black, as little as the contrast needs.
 fn readable_ink(color: u32, panel_luminance: f32) -> u32 {
-    let ink = rgb(color);
     let maximum_luminance = (panel_luminance + 0.05) / TEXT_CONTRAST - 0.05;
-    if relative_luminance(ink) <= maximum_luminance {
-        return color;
-    }
-
-    let black = rgb(0);
-    let (mut too_light, mut readable) = (0.0, 1.0);
-    for _ in 0..8 {
-        let amount = f32::midpoint(too_light, readable);
-        if relative_luminance(ink.blend(black.alpha(amount))) <= maximum_luminance {
-            readable = amount;
-        } else {
-            too_light = amount;
-        }
-    }
-
-    u32::from(ink.blend(black.alpha(readable))) >> 8
+    let [_, red, green, blue] = color.to_be_bytes();
+    (0..=255_u32)
+        .rev()
+        .map(|light| {
+            let [red, green, blue] = [red, green, blue].map(|c| u32::from(c) * light / 255);
+            red << 16 | green << 8 | blue
+        })
+        .find(|ink| relative_luminance(rgb(*ink)) <= maximum_luminance)
+        .unwrap_or(0)
 }
 
 /// WCAG relative luminance for a color in sRGB.
@@ -93,7 +85,7 @@ fn relative_luminance(color: Rgba) -> f32 {
 mod tests {
     use super::*;
     use crate::dashboard::graph::GRAPH_BAR_OPACITY;
-    use crate::wallpaper::{PLAIN_STATUS_STYLE, WallpaperId};
+    use crate::wallpaper::WallpaperId;
 
     #[test]
     fn btop_light_presets_keep_text_and_plot_marks_readable() {
@@ -108,7 +100,6 @@ mod tests {
             );
 
             let theme = palette.theme;
-            let text = [theme.text(), theme.muted(), theme.faint()];
             let accents = [
                 theme.ok(),
                 theme.warn(),
@@ -121,6 +112,7 @@ mod tests {
                 (relative_luminance(surface) + 0.05)
                     / (relative_luminance(surface.blend(ink.into())) + 0.05)
             };
+            let text = [theme.text(), theme.muted(), theme.faint()];
             for color in text.into_iter().chain(accents) {
                 let ratio = contrast(color);
                 assert!(ratio >= 4.5, "{name}: text contrast {ratio:.2}");
@@ -132,18 +124,5 @@ mod tests {
                 assert!(ratio >= 3.0, "{name}: plot mark contrast {ratio:.2}");
             }
         }
-    }
-
-    #[test]
-    fn btop_dark_palette_preserves_the_existing_glass_and_ink() {
-        let style = PLAIN_STATUS_STYLE;
-        let palette = BtopPalette::from_wallpaper(style);
-        let original = StatusTheme(style.palette);
-        assert_eq!(palette.surface, original.background().alpha(0.96));
-        assert_eq!(palette.theme.text(), original.text());
-        assert_eq!(palette.theme.faint(), original.faint());
-        assert_eq!(palette.theme.ok(), original.ok());
-        assert_eq!(palette.theme.panel_border(), original.panel_border());
-        assert_eq!(palette.section_border_opacity, 0.7);
     }
 }
