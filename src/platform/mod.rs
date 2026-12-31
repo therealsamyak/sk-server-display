@@ -3,6 +3,8 @@ mod display;
 mod display_select;
 #[cfg(target_os = "windows")]
 mod display_windows;
+#[cfg(target_os = "macos")]
+mod macos_fullscreen;
 mod power;
 mod presence;
 pub(crate) mod release;
@@ -14,9 +16,13 @@ pub(crate) mod update;
 pub(crate) mod wayland;
 mod window_front;
 
-pub(crate) use app_icon::{CAN_HIDE_APP_ICON, set_app_icon_hidden};
+pub(crate) use app_icon::{
+    CAN_HIDE_APP_ICON, set_app_icon_hidden, toggle_window_fullscreen, window_is_fullscreen,
+};
 pub(crate) use display::DisplaySelector;
 pub(crate) use display_select::{DisplayChoice, StatusDisplays};
+#[cfg(target_os = "macos")]
+pub(crate) use macos_fullscreen::update_cover_level;
 pub(crate) use power::{
     BatteryLabelChanged, BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower,
     stay_signed_in_supported,

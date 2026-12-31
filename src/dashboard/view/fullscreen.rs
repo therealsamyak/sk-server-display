@@ -1,4 +1,5 @@
 use super::{ExitFullscreen, StatusView, ToggleFullscreen};
+use crate::platform::{toggle_window_fullscreen, window_is_fullscreen};
 use crate::wallpaper::StatusPicker;
 use gpui::{App, Context, EntityId, WeakEntity, Window};
 
@@ -6,7 +7,7 @@ impl StatusView {
     /// Whether the status window covers its display, as a fullscreen
     /// window or as a layer-shell surface.
     pub(crate) fn status_is_fullscreen(&self, window: &Window) -> bool {
-        self.settings.layer_fullscreen || window.is_fullscreen()
+        self.settings.layer_fullscreen || window_is_fullscreen(window)
     }
 
     pub(super) fn wallpaper_browse_pending(&self, cx: &App) -> bool {
@@ -31,7 +32,8 @@ impl StatusView {
             || (!window.is_fullscreen() && cx.compositor_name() == "Wayland");
         if !reopen {
             let next = !self.status_is_fullscreen(window);
-            window.toggle_fullscreen();
+            let icon_hidden = self.carousel.read(cx).config.window.hide_app_icon;
+            toggle_window_fullscreen(icon_hidden, window);
             let _ = self
                 .controller
                 .update(cx, |app, _| app.set_fullscreen(next));

@@ -244,6 +244,8 @@ impl StatusView {
                     view.pointer_pressed = false;
                     view.swipe = None;
                 }
+                #[cfg(target_os = "macos")]
+                crate::platform::update_cover_level(window);
                 cx.notify();
             }),
         ]

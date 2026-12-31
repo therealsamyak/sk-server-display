@@ -9,51 +9,13 @@ use gpui::{App, Window};
 /// Whether the platform can hide the app icon.
 pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// Probe.
+/// Shows or hides the Dock icon, and keeps the window fullscreen if `fullscreen` is true.
 #[cfg(target_os = "macos")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
-    use std::time::Duration;
-    let handle = window.window_handle();
-    let policy = if hidden { gpui::ActivationPolicy::Accessory } else { gpui::ActivationPolicy::Regular };
-    let strategy = std::env::var("QA_STRATEGY").unwrap_or_default();
-    log::info!("probe {strategy} hidden {hidden} fullscreen {}", window.is_fullscreen());
-    if strategy == "C" {
-        window.toggle_fullscreen();
-    } else {
-        cx.set_activation_policy(policy);
-        cx.activate(true);
-    }
-    cx.spawn(async move |cx| {
-        let timer = cx.background_executor().clone();
-        let wait = move |ms| timer.timer(Duration::from_millis(ms));
-        match strategy.as_str() {
-            "A" => {
-                wait(300).await;
-                let _ = handle.update(cx, |_, window, _| window.toggle_fullscreen());
-                wait(1500).await;
-                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.toggle_fullscreen(); });
-            }
-            "C" => {
-                wait(1500).await;
-                cx.update(|cx| { cx.set_activation_policy(policy); cx.activate(true); });
-                wait(300).await;
-                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.toggle_fullscreen(); });
-            }
-            "F" => {
-                wait(300).await;
-                let _ = handle.update(cx, |_, window, _| if window.is_fullscreen() { window.toggle_fullscreen() });
-                wait(1500).await;
-                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); if !window.is_simple_fullscreen() { window.toggle_simple_fullscreen(); } });
-            }
-            _ => { wait(500).await; cx.update(|cx| cx.activate(true)); }
-        }
-    })
-    .detach();
-}
+pub(crate) use super::macos_fullscreen::set_app_icon_hidden;
 
 /// Shows or hides the window's taskbar button.
 #[cfg(target_os = "windows")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, _: &mut App) {
+pub(crate) fn set_app_icon_hidden(hidden: bool, _fullscreen: bool, window: &Window, _: &mut App) {
     if let Err(error) = set_taskbar_button_hidden(hidden, window) {
         log::warn!("could not change the taskbar button: {error:#}");
     }
@@ -61,7 +23,20 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, _: &mut App) {
 
 /// Leaves the app icon under compositor control.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn set_app_icon_hidden(_: bool, _: &Window, _: &mut App) {}
+pub(crate) fn set_app_icon_hidden(_: bool, _fullscreen: bool, _: &Window, _: &mut App) {}
+
+/// Whether the window covers its display.
+pub(crate) fn window_is_fullscreen(window: &Window) -> bool {
+    window.is_fullscreen() || window.is_simple_fullscreen()
+}
+
+/// Makes the window fullscreen, or ends it, in the way that the system needs for the icon choice.
+#[cfg(target_os = "macos")]
+pub(crate) use super::macos_fullscreen::toggle_window_fullscreen;
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn toggle_window_fullscreen(_icon_hidden: bool, window: &Window) {
+    window.toggle_fullscreen();
+}
 
 #[cfg(target_os = "windows")]
 #[expect(unsafe_code, reason = "GPUI has no option to hide the taskbar button")]

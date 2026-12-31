@@ -98,9 +98,10 @@ impl StatusDisplayApp {
             ),
             cx,
         );
+        let hide_app_icon = CAN_HIDE_APP_ICON && self.carousel.read(cx).config.window.hide_app_icon;
         let window_bounds = if layer_fullscreen {
             WindowBounds::Windowed(Bounds::new(Default::default(), choice.bounds.size))
-        } else if fullscreen {
+        } else if fullscreen && !(cfg!(target_os = "macos") && hide_app_icon) {
             WindowBounds::Fullscreen(windowed)
         } else {
             WindowBounds::Windowed(windowed)
@@ -146,15 +147,12 @@ impl StatusDisplayApp {
         let system_update_check = self.system_update_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        let hide_app_icon = CAN_HIDE_APP_ICON && carousel.read(cx).config.window.hide_app_icon;
-        #[cfg(target_os = "macos")]
-        if hide_app_icon && std::env::var("QA_STRATEGY").as_deref() == Ok("E") {
-            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
-        }
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.
-                window.on_next_frame(|window, cx| set_app_icon_hidden(true, window, cx));
+                window.on_next_frame(move |window, cx| {
+                    set_app_icon_hidden(true, fullscreen, window, cx);
+                });
             }
             if let Some((view, focus)) = existing_view {
                 view.update(cx, |view, cx| {
