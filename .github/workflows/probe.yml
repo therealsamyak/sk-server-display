@@ -18,14 +18,15 @@ jobs:
           export QT_LOGGING_RULES="kwin_core*=true;kwin_xkb*=false" KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
           kwin_wayland --virtual --no-lockscreen --socket $1 --width 1280 --height 720 > kwin.log 2>&1 &
           p=$!
-          for i in $(seq 1 40); do [ -S $XDG_RUNTIME_DIR/$1 ] && break; kill -0 $p 2>/dev/null || { wait $p; echo "kwin ended with $?"; break; }; sleep 0.25; done; echo "socket after $i quarter seconds"; sleep 2
-          WAYLAND_DISPLAY=$1 timeout 15 spectacle -b -n -f -o $PWD/shot.png 2>&1 | head -3; ls -la shot.png
-          grep -v "^$\|xkb" kwin.log | head -20
-          kill $p; wait $p; rm -f shot.png
+          sleep 4
+          grep -i "screenshot\|screen shot\|not supported" kwin.log
+          busctl --user introspect org.kde.KWin /org/kde/KWin/ScreenShot2 2>&1 | head -12
+          busctl --user introspect org.kde.KWin.ScreenShot2 /org/kde/KWin/ScreenShot2 2>&1 | head -4
+          env | grep -i "xdg\|desktop\|kde\|QT_"
+          for extra in A=1 XDG_CURRENT_DESKTOP=KDE "XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_QPA_PLATFORM=wayland"; do echo "--- $extra"; env $extra WAYLAND_DISPLAY=$1 timeout 12 spectacle -b -n -f -o $PWD/shot.png 2>&1 | head -4; ls -la shot.png; rm -f shot.png; done
+          kill $p; wait $p
           S
           set +e
-          echo "=== vgem CI=$CI"; timeout 40 dbus-run-session bash try.sh a
-          echo "=== vgem no CI"; env -u CI timeout 40 dbus-run-session bash try.sh b
-          echo "=== software"; LIBGL_ALWAYS_SOFTWARE=1 timeout 40 dbus-run-session bash try.sh c
-          echo "=== swrast"; MESA_LOADER_DRIVER_OVERRIDE=kms_swrast timeout 40 dbus-run-session bash try.sh d
+          spectacle --version; kwin_wayland --version; find /usr/lib -path "*kwin*" -iname "*screenshot*"; dpkg -l | grep -i "kwin\|spectacle" | cut -c1-110
+          echo "=== vgem"; timeout 70 dbus-run-session bash try.sh a
           true
