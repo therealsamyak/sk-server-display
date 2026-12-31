@@ -1,18 +1,22 @@
-//! Decides when an edit of `config.toml` by another program is ready to use.
+//! Decides when an edit of `config.toml` or a change in the presets folder is
+//! ready to use.
 
 use std::{
-    path::Path,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-/// Time between two looks at the file.
+use crate::wallpaper::style_wallpaper_files;
+
+/// Time between two looks at the files.
 const LOOK_INTERVAL: Duration = Duration::from_secs(1);
 /// Time without a change before the app reads a changed file.
 const SETTLE_TIME: Duration = Duration::from_millis(250);
 
 /// What one look at the file shows, without a read. A link shows its target.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum FileFacts {
+enum FileFacts {
     Missing,
     File {
         modified: Option<SystemTime>,
@@ -23,7 +27,7 @@ pub(crate) enum FileFacts {
 }
 
 impl FileFacts {
-    pub(crate) fn of(path: &Path) -> Self {
+    fn of(path: &Path) -> Self {
         let Ok(file) = std::fs::metadata(path) else {
             return Self::Missing;
         };
@@ -42,22 +46,47 @@ impl FileFacts {
     }
 }
 
-/// What to do after a look at the file.
+/// One look at the configuration file and at the images in the presets folder.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WatchedFiles {
+    config: FileFacts,
+    /// Empty without a folder, or while the app cannot read it.
+    presets: BTreeMap<PathBuf, FileFacts>,
+}
+
+impl WatchedFiles {
+    pub(crate) fn look_at_files(config: &Path, presets: Option<&Path>) -> Self {
+        let images = presets.and_then(|folder| style_wallpaper_files(folder).ok());
+        Self {
+            config: FileFacts::of(config),
+            presets: images
+                .into_iter()
+                .flatten()
+                .map(|(_, path)| {
+                    let facts = FileFacts::of(&path);
+                    (path, facts)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What to do after a look at the files.
 #[derive(Debug, PartialEq)]
 pub(crate) enum ConfigStep {
     LookAgain(Duration),
-    /// The file changed and is quiet now. Read it, and pass the result to
+    /// A file changed, and all are quiet now. Read them, and pass the result to
     /// [`ConfigWatch::accepts`].
     Read,
 }
 
-/// Follows the configuration file with one cheap look per second.
+/// Follows the configuration file and the presets with one cheap look per second.
 #[derive(Debug, Default)]
 pub(crate) struct ConfigWatch {
-    /// The file whose settings or mistake the app shows.
-    used: Option<FileFacts>,
-    /// The file at the last look, if it is not in use yet.
-    changed: Option<FileFacts>,
+    /// The files whose settings, images or mistake the app shows.
+    used: Option<WatchedFiles>,
+    /// The files at the last look, if they are not in use yet.
+    changed: Option<WatchedFiles>,
     /// Result of the last read that the next look must confirm.
     unconfirmed: Option<String>,
 }
@@ -65,13 +94,13 @@ pub(crate) struct ConfigWatch {
 impl ConfigWatch {
     pub(crate) const LOOK_AGAIN: ConfigStep = ConfigStep::LookAgain(LOOK_INTERVAL);
 
-    pub(crate) fn look_at(&mut self, file: FileFacts) -> ConfigStep {
-        if self.used == Some(file) {
+    pub(crate) fn look_at(&mut self, files: WatchedFiles) -> ConfigStep {
+        if self.used.as_ref() == Some(&files) {
             self.changed = None;
             self.unconfirmed = None;
             Self::LOOK_AGAIN
-        } else if self.changed != Some(file) {
-            self.changed = Some(file);
+        } else if self.changed.as_ref() != Some(&files) {
+            self.changed = Some(files);
             self.unconfirmed = None;
             ConfigStep::LookAgain(SETTLE_TIME)
         } else {
@@ -84,7 +113,10 @@ impl ConfigWatch {
     /// the next look.
     pub(crate) fn accepts(&mut self, error: Option<&anyhow::Error>) -> bool {
         let mistake = error.map(|error| format!("{error:#}"));
-        let empty = self.changed.is_some_and(FileFacts::is_empty_file);
+        let empty = self
+            .changed
+            .as_ref()
+            .is_some_and(|files| files.config.is_empty_file());
         if mistake.is_some() || empty {
             let result = mistake.as_deref().unwrap_or_default();
             if self.unconfirmed.as_deref() != Some(result) {

@@ -1,4 +1,4 @@
-//! Follows `config.toml`, and applies the tables that changed.
+//! Follows `config.toml` and the presets folder, and applies what changed.
 
 use std::{
     collections::HashMap,
@@ -11,7 +11,7 @@ use gpui::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 
 use super::StatusDisplayApp;
 use crate::{
-    config::{ConfigNotice, ConfigStep, ConfigWatch, FileFacts, StatusConfig, StatusConfigFile},
+    config::{ConfigNotice, ConfigStep, ConfigWatch, StatusConfig, StatusConfigFile, WatchedFiles},
     dashboard::{format::DisplayFormats, view::ToggleFullscreen},
     metrics::{StatusFeedSpec, build_status_feeds},
     platform::set_app_icon_hidden,
@@ -43,8 +43,8 @@ impl LoadedConfig {
 }
 
 impl StatusDisplayApp {
-    /// Looks at the configuration file about once per second and applies the
-    /// edits of other programs.
+    /// Looks at the configuration file and the presets folder about once per
+    /// second, and applies the edits of other programs.
     pub(super) fn watch_config_file(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(ConfigStep::LookAgain(delay)) = Self::follow_config_file(&this, cx).await {
@@ -53,21 +53,24 @@ impl StatusDisplayApp {
         })
     }
 
-    /// One look at the file, and a read if it changed. An error means that the
+    /// One look at the files, and a read if one changed. An error means that the
     /// app closed.
     async fn follow_config_file(
         this: &WeakEntity<Self>,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<ConfigStep> {
-        let path = this.read_with(cx, |app, cx| {
-            let config_file = &app.carousel.read(cx).config_file;
-            config_file.path().map(Path::to_owned)
+        let (path, presets) = this.read_with(cx, |app, cx| {
+            let carousel = app.carousel.read(cx);
+            (
+                carousel.config_file.path().map(Path::to_owned),
+                carousel.config.wallpapers.presets.clone(),
+            )
         })?;
         let path = path.context("no configuration folder")?;
-        let file = cx
-            .background_spawn(async move { FileFacts::of(&path) })
+        let files = cx
+            .background_spawn(async move { WatchedFiles::look_at_files(&path, presets.as_deref()) })
             .await;
-        let step = this.update(cx, |app, _| app.config_watch.look_at(file))?;
+        let step = this.update(cx, |app, _| app.config_watch.look_at(files))?;
         if step != ConfigStep::Read {
             return Ok(step);
         }
@@ -85,7 +88,10 @@ impl StatusDisplayApp {
             }
             if app.config_watch.accepts(result.as_ref().err()) {
                 match result {
-                    Ok(loaded) if loaded.config == old => app.show_config_notice(None, cx),
+                    Ok(loaded) if loaded.config == old => {
+                        app.show_config_notice(None, cx);
+                        app.apply_wallpaper_presets(loaded.presets, &old, cx);
+                    }
                     Ok(loaded) => app.apply_loaded_config(loaded, &old, cx),
                     Err(error) => app.show_config_notice(Some(&error), cx),
                 }
@@ -146,6 +152,23 @@ impl StatusDisplayApp {
         self.carousel
             .update(cx, |carousel, _| carousel.config_notice = notice);
         self.update_status_view(cx, |view, _, cx| view.config_notice_changed(cx));
+    }
+
+    /// Shows images that came to the presets folder, or left it.
+    fn apply_wallpaper_presets(
+        &mut self,
+        presets: Option<HashMap<StatusStyleName, PathBuf>>,
+        config: &StatusConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.carousel.update(cx, |carousel, _| {
+            carousel.replace_wallpaper_presets(presets)
+        });
+        if changed {
+            self.update_status_view(cx, |view, window, cx| {
+                view.apply_status_profile(config, true, window, cx);
+            });
+        }
     }
 
     fn apply_loaded_config(
