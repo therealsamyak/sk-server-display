@@ -1,115 +1,121 @@
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use ashpd::zbus;
+use gpui::{App, AppContext as _, Task};
 
-use super::super::{
-    DisplayPowerWindow, DisplaySleepRefused, ensure_one_active_display, run_display_power_command,
-    run_display_query_command,
-};
-use super::uncached_proxy;
+use super::super::{DisplayPowerError, dbus_proxy, helper::run_display_helper};
 
 /// Desktop service that can turn the display off and on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinuxDisplayPower {
-    /// KDE Plasma on Wayland, through `kscreen-doctor --dpms`.
+enum DisplayPowerService {
     KdeWayland,
-    /// GNOME, through the Mutter `PowerSaveMode` D-Bus property.
-    Gnome,
-    /// Any X11 desktop, through `xset dpms force`.
+    GnomeWayland,
+    GnomeX11,
     X11,
 }
 
-/// Selects the display power service for the current desktop session.
-fn linux_display_power(desktop: &str, wayland: bool, x11: bool) -> Option<LinuxDisplayPower> {
-    let has_desktop = |name: &str| {
-        desktop
-            .split(':')
-            .any(|entry| entry.eq_ignore_ascii_case(name))
-    };
-    if has_desktop("GNOME") {
-        Some(LinuxDisplayPower::Gnome)
-    } else if wayland && has_desktop("KDE") {
-        Some(LinuxDisplayPower::KdeWayland)
-    } else if !wayland && x11 {
-        Some(LinuxDisplayPower::X11)
-    } else {
-        None
+impl DisplayPowerService {
+    fn of_session(desktop: &str, wayland: bool, x11: bool) -> Option<Self> {
+        let is = |name| {
+            let mut names = desktop.split(':');
+            names.any(|entry| entry.eq_ignore_ascii_case(name))
+        };
+        match (wayland, x11) {
+            (true, _) if is("GNOME") => Some(Self::GnomeWayland),
+            (false, _) if is("GNOME") => Some(Self::GnomeX11),
+            (true, _) if is("KDE") => Some(Self::KdeWayland),
+            (false, true) => Some(Self::X11),
+            (true, _) | (false, false) => None,
+        }
+    }
+
+    /// Counts the lit displays where GPUI can see several cloned ones as one. The power
+    /// command turns all of them off.
+    fn active_display_count(self) -> Result<usize> {
+        match self {
+            Self::GnomeWayland => Ok(1),
+            Self::KdeWayland => {
+                let json = run_display_helper("kscreen-doctor", &["--json"])
+                    .context("could not count displays with kscreen-doctor")?;
+                kscreen_display_count(&json)
+            }
+            Self::GnomeX11 | Self::X11 => {
+                let listing = run_display_helper("xrandr", &["--query"])
+                    .context("could not count monitors with xrandr")?;
+                Ok(xrandr_display_count(&String::from_utf8_lossy(&listing)))
+            }
+        }
     }
 }
 
 /// Turns the display off or on with the desktop's display power service.
-pub(crate) async fn set_display_power(on: bool, _: bool, _: DisplayPowerWindow) -> Result<()> {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
-    let x11 = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-    let backend = linux_display_power(&desktop, wayland, x11).ok_or_else(|| {
-        DisplaySleepRefused(anyhow::anyhow!(
-            "display sleep is not supported on this desktop"
-        ))
-    })?;
-    // KWin and X11 can show several physical monitors as one output.
-    // KDE DPMS, X11 DPMS, and Mutter on X11 turn them all off.
-    if !on {
-        check_display_sleep_scope(backend, wayland).map_err(DisplaySleepRefused)?;
+pub(crate) fn set_display_power(
+    on: bool,
+    _stay_signed_in: bool,
+    cx: &App,
+) -> Task<Result<(), DisplayPowerError>> {
+    cx.background_spawn(async move {
+        let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let service =
+            DisplayPowerService::of_session(&desktop, set("WAYLAND_DISPLAY"), set("DISPLAY"))
+                .ok_or_else(|| anyhow!("display sleep is not supported on this desktop"))
+                .map_err(DisplayPowerError::Refused)?;
+        if !on {
+            let count = service
+                .active_display_count()
+                .map_err(DisplayPowerError::Refused)?;
+            if count != 1 {
+                let error = anyhow!("sleep needs one display, and {count} are active");
+                return Err(DisplayPowerError::Refused(error));
+            }
+        }
+        let mode = if on { "on" } else { "off" };
+        match service {
+            DisplayPowerService::KdeWayland => {
+                run_display_helper("kscreen-doctor", &["--dpms", mode]).map(drop)
+            }
+            DisplayPowerService::GnomeWayland | DisplayPowerService::GnomeX11 => {
+                set_mutter_power_save(on).await
+            }
+            DisplayPowerService::X11 => {
+                run_display_helper("xset", &["dpms", "force", mode]).map(drop)
+            }
+        }
+        .map_err(DisplayPowerError::Failed)
+    })
+}
+
+/// Counts the outputs that are on in `kscreen-doctor --json`.
+fn kscreen_display_count(json: &[u8]) -> Result<usize> {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        outputs: Vec<Output>,
     }
-    let mode = if on { "on" } else { "off" };
-    match backend {
-        LinuxDisplayPower::KdeWayland => {
-            run_display_power_command("kscreen-doctor", &["--dpms", mode])
-        }
-        LinuxDisplayPower::Gnome => set_mutter_power_save(on).await,
-        LinuxDisplayPower::X11 => run_display_power_command("xset", &["dpms", "force", mode]),
+    #[derive(serde::Deserialize)]
+    struct Output {
+        #[serde(default)]
+        connected: bool,
+        /// KScreen omits it for an output that is always on.
+        #[serde(default = "always_on")]
+        enabled: bool,
     }
+    fn always_on() -> bool {
+        true
+    }
+    let config: Config =
+        serde_json::from_slice(json).context("kscreen-doctor did not report the displays")?;
+    let on = config.outputs.iter();
+    Ok(on
+        .filter(|output| output.connected && output.enabled)
+        .count())
 }
 
-/// Counts connected, enabled outputs in `kscreen-doctor --json`.
-///
-/// KScreen omits `enabled` for outputs that cannot be disabled, and treats
-/// them as enabled, so a missing field counts as enabled.
-fn kde_enabled_output_count(json: &[u8]) -> Option<usize> {
-    let config: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let outputs = config.get("outputs")?.as_array()?;
-    let flag = |output: &serde_json::Value, name: &str| {
-        output.get(name).and_then(serde_json::Value::as_bool)
-    };
-    Some(
-        outputs
-            .iter()
-            .filter(|output| {
-                flag(output, "connected") == Some(true) && flag(output, "enabled") != Some(false)
-            })
-            .count(),
-    )
-}
-
-/// Checks the output count for display power commands that affect the whole session.
-fn check_display_sleep_scope(backend: LinuxDisplayPower, wayland: bool) -> Result<()> {
-    let count = match backend {
-        LinuxDisplayPower::KdeWayland => {
-            let stdout = run_display_query_command("kscreen-doctor", &["--json"])
-                .context("could not count displays with kscreen-doctor")?;
-            kde_enabled_output_count(&stdout)
-                .context("kscreen-doctor did not report the displays")?
-        }
-        LinuxDisplayPower::Gnome if wayland => return Ok(()),
-        LinuxDisplayPower::Gnome | LinuxDisplayPower::X11 => {
-            let stdout = run_display_query_command("xrandr", &["--query"])
-                .context("could not count monitors with xrandr")?;
-            let count = x11_active_output_count(&String::from_utf8_lossy(&stdout));
-            anyhow::ensure!(count != 0, "xrandr reported no active display");
-            count
-        }
-    };
-    ensure_one_active_display(count)
-}
-
-/// Counts outputs that show an image in `xrandr --query`: outputs with a
-/// position, such as `HDMI-1 connected 1920x1080+0+0`. The connection state
-/// can be `connected`, `unknown connection`, or `disconnected` while the
-/// output still shows an image, so only the position counts.
-fn x11_active_output_count(listing: &str) -> usize {
-    let geometry = |word: &str| {
+/// Counts the outputs that show an image in `xrandr --query`. They have a position, such as
+/// `HDMI-1 connected 1920x1080+0+0`. Some drivers cannot tell whether one is connected.
+fn xrandr_display_count(listing: &str) -> usize {
+    let has_position = |word: &str| {
         word.starts_with(|first: char| first.is_ascii_digit())
             && word.contains('x')
             && word.contains('+')
@@ -117,93 +123,84 @@ fn x11_active_output_count(listing: &str) -> usize {
     listing
         .lines()
         .filter(|line| !line.starts_with(char::is_whitespace) && !line.starts_with("Screen "))
-        .filter(|line| line.split_whitespace().skip(1).take(4).any(geometry))
+        .filter(|line| line.split_whitespace().skip(1).take(4).any(has_position))
         .count()
 }
 
 async fn set_mutter_power_save(on: bool) -> Result<()> {
+    const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
     const POWER_SAVE_ON: i32 = 0;
     const POWER_SAVE_OFF: i32 = 3;
+    let mode = if on { POWER_SAVE_ON } else { POWER_SAVE_OFF };
     // A timeout keeps a stuck Mutter from blocking later wake commands.
     let session = zbus::connection::Builder::session()?
         .method_timeout(Duration::from_secs(5))
         .build()
         .await
         .context("could not open the desktop session bus")?;
-    const MUTTER: &str = "org.gnome.Mutter.DisplayConfig";
-    uncached_proxy(&session, MUTTER, "/org/gnome/Mutter/DisplayConfig", MUTTER)
+    dbus_proxy(&session, MUTTER, "/org/gnome/Mutter/DisplayConfig", MUTTER)
         .await?
-        .set_property(
-            "PowerSaveMode",
-            if on { POWER_SAVE_ON } else { POWER_SAVE_OFF },
-        )
+        .set_property("PowerSaveMode", mode)
         .await
         .context("GNOME did not change the display power mode")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LinuxDisplayPower, kde_enabled_output_count, linux_display_power, x11_active_output_count,
-    };
+    use super::{DisplayPowerService, kscreen_display_count, xrandr_display_count};
 
     #[test]
     fn kde_counts_enabled_outputs_including_mirrors() {
-        let mirrored = br#"{"outputs": [
-            {"name": "eDP-1", "connected": true, "enabled": true, "replicationSource": 0},
-            {"name": "HDMI-A-1", "connected": true, "enabled": true, "replicationSource": 1},
-            {"name": "DP-1", "connected": false, "enabled": false}
-        ]}"#;
-        assert_eq!(kde_enabled_output_count(mirrored), Some(2));
-        let one = br#"{"outputs": [
-            {"name": "eDP-1", "connected": true, "enabled": true},
-            {"name": "HDMI-A-1", "connected": true, "enabled": false}
-        ]}"#;
-        assert_eq!(kde_enabled_output_count(one), Some(1));
-        // KScreen omits `enabled` for an output that cannot be disabled.
-        let fixed = br#"{"outputs": [{"name": "eDP-1", "connected": true}]}"#;
-        assert_eq!(kde_enabled_output_count(fixed), Some(1));
-        assert_eq!(kde_enabled_output_count(b"not json"), None);
+        for (json, expected) in [
+            (
+                r#"{"outputs": [{"connected": true, "enabled": true}, {"connected": true, "enabled": true, "replicationSource": 1}, {"connected": false}]}"#,
+                Some(2),
+            ),
+            (
+                r#"{"outputs": [{"connected": true}, {"connected": true, "enabled": false}]}"#,
+                Some(1),
+            ),
+            ("not json", None),
+        ] {
+            assert_eq!(kscreen_display_count(json.as_bytes()).ok(), expected);
+        }
     }
 
     #[test]
     fn x11_counts_active_outputs_including_clones() {
-        let header = "Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n";
-        // Two outputs clone one image. RandR shows one monitor, but both screens light up.
-        let cloned = format!(
-            "{header}eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\n   1920x1080     60.00*+\nHDMI-1 connected 1920x1080+0+0 (normal) 527mm x 296mm\n   1920x1080     60.00*+\nDP-1 disconnected (normal left inverted right x axis y axis)\n"
-        );
-        assert_eq!(x11_active_output_count(&cloned), 2);
-        // A connected output with no mode shows no image.
-        let one = format!(
-            "{header}eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\nHDMI-1 connected (normal left inverted right x axis y axis)\n"
-        );
-        assert_eq!(x11_active_output_count(&one), 1);
-        // Hardware that cannot detect the connection still shows an image.
-        let unknown = format!(
-            "{header}eDP-1 connected primary 1920x1080+0+0 (normal)\nVGA-1 unknown connection 1920x1080+0+0 (normal)\n"
-        );
-        assert_eq!(x11_active_output_count(&unknown), 2);
-        assert_eq!(x11_active_output_count("garbage"), 0);
+        let first = "Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n\
+            eDP-1 connected primary 1920x1080+0+0 (normal) 344mm x 194mm\n   1920x1080  60.00*+\n";
+        for (second, expected) in [
+            ("HDMI-1 connected 1920x1080+0+0 (normal) 527mm x 296mm", 2),
+            ("VGA-1 unknown connection 1920x1080+0+0 (normal)", 2),
+            (
+                "HDMI-1 connected (normal left inverted right x axis y axis)",
+                1,
+            ),
+            (
+                "DP-1 disconnected (normal left inverted right x axis y axis)",
+                1,
+            ),
+        ] {
+            let listing = format!("{first}{second}\n");
+            assert_eq!(xrandr_display_count(&listing), expected, "{second}");
+        }
     }
 
     #[test]
     fn display_power_follows_the_desktop_session() {
-        let examples = [
-            ("KDE", true, true, Some(LinuxDisplayPower::KdeWayland)),
-            ("KDE", false, true, Some(LinuxDisplayPower::X11)),
-            ("ubuntu:GNOME", true, false, Some(LinuxDisplayPower::Gnome)),
-            ("GNOME", false, true, Some(LinuxDisplayPower::Gnome)),
-            ("XFCE", false, true, Some(LinuxDisplayPower::X11)),
+        use DisplayPowerService::{GnomeWayland, GnomeX11, KdeWayland, X11};
+        for (desktop, wayland, x11, expected) in [
+            ("KDE", true, true, Some(KdeWayland)),
+            ("KDE", false, true, Some(X11)),
+            ("ubuntu:GNOME", true, false, Some(GnomeWayland)),
+            ("GNOME", false, true, Some(GnomeX11)),
+            ("XFCE", false, true, Some(X11)),
             ("sway", true, false, None),
             ("", false, false, None),
-        ];
-        for (desktop, wayland, x11, expected) in examples {
-            assert_eq!(
-                linux_display_power(desktop, wayland, x11),
-                expected,
-                "{desktop}"
-            );
+        ] {
+            let service = DisplayPowerService::of_session(desktop, wayland, x11);
+            assert_eq!(service, expected, "{desktop}");
         }
     }
 }

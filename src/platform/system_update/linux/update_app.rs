@@ -11,17 +11,19 @@ use crate::t3_code::find_program;
 
 /// Update apps of single distributions: Arch Linux and CachyOS, and then Linux
 /// Mint. The desktop starts their entries, so an entry can open a terminal.
-const UPDATE_APP_ENTRIES: &[&str] = &["arch-update.desktop", "mintupdate.desktop"];
-/// Update apps of a desktop in `XDG_CURRENT_DESKTOP`, with the arguments that
-/// open their list of updates.
-const UPDATE_APPS: &[(&str, &str, &[&str])] = &[
+const UPDATE_APP_ENTRIES: [&str; 2] = ["arch-update.desktop", "mintupdate.desktop"];
+
+/// Desktop in `XDG_CURRENT_DESKTOP`, one of its programs, and the arguments for it.
+type DesktopProgram = (&'static str, &'static str, &'static [&'static str]);
+const ENTRY_LAUNCHERS: [DesktopProgram; 2] = [
+    ("KDE", "kioclient", &["exec"]),
+    ("GNOME", "gio", &["launch"]),
+];
+const UPDATE_APPS: [DesktopProgram; 3] = [
     ("KDE", "plasma-discover", &["--mode", "update"]),
     ("GNOME", "gnome-software", &["--mode=updates"]),
     ("GNOME", "update-manager", &[]),
 ];
-/// Programs that start a desktop entry.
-const ENTRY_LAUNCHERS: &[(&str, &str, &str)] =
-    &[("KDE", "kioclient", "exec"), ("GNOME", "gio", "launch")];
 
 /// Program and arguments that open the updates of this system, if there are any.
 pub(super) fn system_update_command() -> Option<Vec<PathBuf>> {
@@ -46,29 +48,30 @@ fn choose_update_command(
     only_entries: bool,
     find: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<Vec<PathBuf>> {
-    // Programs of the current desktop come first.
-    let other_desktop = |name: &str| !current_desktop.split(':').any(|desktop| desktop == name);
+    let choose = |programs: &[DesktopProgram]| {
+        let is_current = |name: &str| current_desktop.split(':').any(|desktop| desktop == name);
+        // Programs of the current desktop come first.
+        let (own, other): (Vec<_>, Vec<_>) = programs
+            .iter()
+            .partition(|(desktop, ..)| is_current(desktop));
+        own.into_iter().chain(other).find_map(|(_, program, args)| {
+            let args = args.iter().map(PathBuf::from);
+            Some([find(program)?].into_iter().chain(args).collect::<Vec<_>>())
+        })
+    };
     let entry = UPDATE_APP_ENTRIES.iter().find_map(|name| {
         let mut paths = entry_folders.iter().map(|folder| folder.join(name));
         paths.find(|path| path.is_file())
     });
-    if let Some(entry) = entry {
-        let mut launchers = ENTRY_LAUNCHERS.to_vec();
-        launchers.sort_by_key(|(desktop, ..)| other_desktop(desktop));
-        return launchers
-            .into_iter()
-            .find_map(|(_, program, verb)| Some(vec![find(program)?, verb.into(), entry.clone()]));
+    match entry {
+        Some(entry) => {
+            let mut command = choose(&ENTRY_LAUNCHERS)?;
+            command.push(entry);
+            Some(command)
+        }
+        None if only_entries => None,
+        None => choose(&UPDATE_APPS),
     }
-    if only_entries {
-        return None;
-    }
-    let mut apps = UPDATE_APPS.to_vec();
-    apps.sort_by_key(|(desktop, ..)| other_desktop(desktop));
-    apps.into_iter().find_map(|(_, program, args)| {
-        let mut command = vec![find(program)?];
-        command.extend(args.iter().map(PathBuf::from));
-        Some(command)
-    })
 }
 
 pub(in super::super) fn open_update_screen(_: &App) {
@@ -109,43 +112,53 @@ mod tests {
     }
 
     #[test]
-    fn update_app_of_the_current_desktop_comes_first() {
-        let both = ["plasma-discover", "gnome-software"];
-        assert_eq!(
-            choose("KDE", &[], false, &both),
-            "plasma-discover --mode update"
-        );
-        assert_eq!(
-            choose("ubuntu:GNOME", &[], false, &both),
-            "gnome-software --mode=updates"
-        );
-        let ubuntu = ["plasma-discover", "update-manager"];
-        assert_eq!(
-            choose("ubuntu:GNOME", &[], false, &ubuntu),
-            "update-manager"
-        );
-        assert_eq!(
-            choose("XFCE", &[], false, &["update-manager"]),
-            "update-manager"
-        );
-        assert_eq!(choose("KDE", &[], false, &[]), "");
-        assert_eq!(choose("KDE", &[], true, &both), "");
-    }
-
-    #[test]
-    fn update_app_of_the_distribution_starts_from_its_desktop_entry() {
+    fn update_app_of_the_distribution_or_the_desktop_opens() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("arch-update.desktop"), "").unwrap();
-        let folders = [folder.path().to_owned()];
-        let programs = ["plasma-discover", "gio", "kioclient"];
-        assert_eq!(
-            choose("KDE", &folders, true, &programs),
-            "kioclient exec arch-update.desktop"
-        );
-        assert_eq!(
-            choose("sway", &folders, true, &["gio"]),
-            "gio launch arch-update.desktop"
-        );
-        assert_eq!(choose("KDE", &folders, true, &["plasma-discover"]), "");
+        let entry = [folder.path().to_owned()];
+        let (discover, software) = ("plasma-discover", "gnome-software");
+        for (desktop, folders, pacman, programs, expected) in [
+            (
+                "KDE",
+                &[][..],
+                false,
+                &[software, discover][..],
+                "plasma-discover --mode update",
+            ),
+            (
+                "ubuntu:GNOME",
+                &[],
+                false,
+                &[discover, software],
+                "gnome-software --mode=updates",
+            ),
+            (
+                "ubuntu:GNOME",
+                &[],
+                false,
+                &[discover, "update-manager"],
+                "update-manager",
+            ),
+            ("XFCE", &[], false, &["update-manager"], "update-manager"),
+            ("KDE", &[], false, &[], ""),
+            ("KDE", &[], true, &[discover], ""),
+            (
+                "KDE",
+                &entry,
+                true,
+                &["gio", "kioclient"],
+                "kioclient exec arch-update.desktop",
+            ),
+            (
+                "sway",
+                &entry,
+                true,
+                &["gio"],
+                "gio launch arch-update.desktop",
+            ),
+            ("KDE", &entry, true, &[discover], ""),
+        ] {
+            assert_eq!(choose(desktop, folders, pacman, programs), expected);
+        }
     }
 }

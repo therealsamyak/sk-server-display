@@ -35,13 +35,8 @@ pub(super) fn restore_sign_in_delay() -> Result<()> {
 
 /// Whether an earlier run ended before it put back the user's delay.
 pub(crate) fn sign_in_delay_suspended() -> bool {
-    SignInDelay::open(DESKTOP_KEY, APP_KEY)
-        .and_then(|setting| setting.saved_delay())
-        .unwrap_or_else(|error| {
-            log::warn!("{error:#}");
-            None
-        })
-        .is_some()
+    let saved = SignInDelay::open(DESKTOP_KEY, APP_KEY).and_then(|setting| setting.saved_delay());
+    saved.is_ok_and(|saved| saved.is_some())
 }
 
 struct SignInDelay {

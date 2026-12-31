@@ -12,7 +12,7 @@ use crate::metrics::{
     DetailWatchGuard, FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed,
     StatusFeedUpdated,
 };
-use crate::platform::{BatteryLabelChanged, LocalBatteryStatus};
+use crate::platform::LocalBatteryStatus;
 use crate::wallpaper::StatusStyle;
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, Render, ScrollHandle, Subscription, WeakEntity,
@@ -88,7 +88,7 @@ impl FeedPanelView {
         });
         let battery_subscription = battery
             .as_ref()
-            .map(|battery| cx.subscribe(battery, |_, _, _: &BatteryLabelChanged, cx| cx.notify()));
+            .map(|battery| cx.observe(battery, |_, _, cx| cx.notify()));
         Self {
             board,
             feed,
