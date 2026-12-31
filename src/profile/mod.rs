@@ -80,11 +80,9 @@ fn copy_profile(
         .context("cannot stage portable profile")?;
     let staging_path = staging.path();
 
-    // Camera access needs consent on each device, and camera IDs belong to
-    // this device. A copied profile starts with sleep off and no chosen camera.
-    config.camera_sleep.enabled = false;
+    // Camera IDs belong to one device. Clear the chosen camera and keep the
+    // other [camera_sleep] settings.
     config.camera_sleep.camera = None;
-    config.camera_sleep.stay_signed_in = false;
     copy_images(&mut config, staging_path, portable_root)?;
     copy_presets(&mut config, staging_path, portable_root)?;
 

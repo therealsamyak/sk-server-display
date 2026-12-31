@@ -30,7 +30,11 @@ impl StatusView {
         let reopen = self.settings.layer_fullscreen
             || (!window.is_fullscreen() && cx.compositor_name() == "Wayland");
         if !reopen {
+            let next = !self.status_is_fullscreen(window);
             window.toggle_fullscreen();
+            let _ = self
+                .controller
+                .update(cx, |app, _| app.set_fullscreen(next));
             cx.notify();
             return;
         }
@@ -64,7 +68,10 @@ impl StatusView {
                         });
                     }
                 }
-                Ok(false) if fullscreen => window.toggle_fullscreen(),
+                Ok(false) if fullscreen => {
+                    window.toggle_fullscreen();
+                    let _ = controller.update(cx, |app, _| app.set_fullscreen(true));
+                }
                 Ok(false) => {
                     if let Some((picker, _)) = browse {
                         let _ = picker.update(cx, |picker, cx| {
