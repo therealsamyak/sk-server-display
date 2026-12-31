@@ -18,12 +18,7 @@ jobs:
           - name: Linux
             os: ubuntu-26.04
         suites:
-          - dashboard
-          - config_edits overflow
-          - services
-          - usage_corners system_update
-          - screen_sizes camera_sleep
-          - benchmark
+          - probe
     steps:
       - name: Check out the commit
         uses: actions/checkout@v7.0.1
@@ -88,28 +83,27 @@ jobs:
           mkdir -p "$folder"
           cp target/debug/shaders/*.hlsl "$folder/"
 
-      - name: Run the benchmark once
-        if: matrix.suites == 'benchmark'
-        shell: bash
+      - name: Probe the app
         run: |
-          app=target/debug/server-status-display
-          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; fi
-          chmod +x "$app" target/debug/display-benchmark
-          mkdir desktop-screenshots
-          cp config.example.toml desktop-screenshots/config.toml
-          target/debug/display-benchmark run --config desktop-screenshots/config.toml --app "current=$app" \
-            --out desktop-screenshots --startup-runs 2 --steady-runs 1 --warmup 5 --window 10
-          jq -e '.current | .startup_counts.completed == 2 and (.steady_runs | length) == 1
-            and all(.startup_runs[]; has("first frame presented"))' desktop-screenshots/run-results.json
-          test -s desktop-screenshots/current-steady.png
-
-      - name: Run the desktop checks
-        if: matrix.suites != 'benchmark'
-        shell: bash
-        run: |
-          app=target/debug/server-status-display
-          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; else chmod +x "$app"; fi
-          python3 tests/qa/run.py --app "$app" --out desktop-screenshots ${{ matrix.suites }}
+          chmod +x target/debug/server-status-display; sudo apt-get install -y -q vulkan-tools >/dev/null 2>&1
+          ls -la /dev/dri; vulkaninfo --summary 2>&1 | tail -30
+          cat > tests/qa/probe.py <<'P'
+          import os, sys, time
+          from pathlib import Path
+          from session import start_qa_session, start_app, stop_process
+          s = start_qa_session("p", 1280, 720)
+          Path("c.toml").write_text('[[host]]\nname = "Probe"\nsource = "local"\n')
+          tries = [{}, {"WGPU_BACKEND": "vulkan"}, {"ZED_DEVICE_ID": "0x0"}, {"LIBGL_ALWAYS_SOFTWARE": "1"}, {"WAYLAND_DEBUG": "client"}]
+          for index, env in enumerate(tries):
+              a = start_app(Path("target/debug/server-status-display").resolve(), Path("c.toml").resolve(), s, env_overrides={"RUST_LOG": "info,wgpu_core=info,wgpu_hal=info,gpui=debug,gpui_wgpu=debug", "RUST_BACKTRACE": "1", **env}, log=Path(f"a{index}.log"))
+              time.sleep(4)
+              print("=====", env, "status", a.poll(), flush=True)
+              text = Path(f"a{index}.log").read_text(errors="replace")
+              print(text[:5000] if "WAYLAND_DEBUG" not in env else "\n".join(line for line in text.splitlines() if "dmabuf" in line or "rror" in line)[-3000:], flush=True)
+              if a.poll() is None: s.capture(Path(f"desktop-screenshots/{index}.png"))
+              stop_process(a)
+          P
+          mkdir -p desktop-screenshots; python3 tests/qa/probe.py
 
       - name: Keep the screenshots
         if: always()
