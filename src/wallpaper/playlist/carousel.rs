@@ -254,6 +254,20 @@ impl StatusCarousel {
         self.slide_from(Some(self.current), forward)
     }
 
+    /// Only the current slide and its two neighbors can be part of a swipe.
+    /// Short playlists can have the same neighbor on both sides.
+    pub fn transition_images(&self) -> impl Iterator<Item = (WallpaperId, &Path)> + Clone {
+        let current = self.playing_playlist().map(|_| self.current);
+        let next = self.adjacent_slide(true).filter(|id| Some(*id) != current);
+        let previous = self
+            .adjacent_slide(false)
+            .filter(|id| Some(*id) != current && Some(*id) != next);
+        [next, previous, current]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some((id, self.wallpaper_path(id)?)))
+    }
+
     /// Show the next or previous slideshow wallpaper and restart its slide timer.
     pub fn step_slideshow(&mut self, forward: bool) {
         if self.playing_playlist().is_none() {

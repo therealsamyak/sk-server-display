@@ -209,6 +209,35 @@ fn editing_the_running_slideshow_replaces_a_removed_slide() {
 }
 
 #[test]
+fn transition_cache_follows_available_neighbors_in_large_and_short_lists() {
+    use crate::wallpaper::StatusStyleName::{FuXuanStars, Hills};
+    let names = [CyreneBow, FurinaDeep, Hills, FuXuanStars, YolandaKokomi];
+    let presets = names
+        .into_iter()
+        .map(|style| (style, PathBuf::from(style.style_name_text())))
+        .collect();
+    let mut config = playing(PlaylistChoice::Favorites);
+    config.wallpapers.favorites = names.map(Preset).to_vec();
+    let mut carousel = StatusCarousel::new(config, missing_config(), Some(presets));
+    let cached = |c: &StatusCarousel| c.transition_images().map(|(id, _)| id).collect::<Vec<_>>();
+    assert_eq!(
+        cached(&carousel),
+        [Preset(FurinaDeep), Preset(YolandaKokomi), Preset(CyreneBow)]
+    );
+    carousel.step_slideshow(true);
+    carousel.skip_failed_wallpaper(Preset(Hills));
+    assert_eq!(
+        cached(&carousel),
+        [Preset(FuXuanStars), Preset(CyreneBow), Preset(FurinaDeep)]
+    );
+    carousel.skip_failed_wallpaper(Preset(FuXuanStars));
+    carousel.skip_failed_wallpaper(Preset(YolandaKokomi));
+    assert_eq!(cached(&carousel), [Preset(CyreneBow), Preset(FurinaDeep)]);
+    carousel.config.wallpapers.play = None;
+    assert!(cached(&carousel).is_empty());
+}
+
+#[test]
 fn playing_a_slideshow_saves_its_interval() {
     let (_directory, mut file) = temporary_config();
     let night = PlaylistChoice::Custom("Night".into());

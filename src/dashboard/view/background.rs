@@ -152,29 +152,14 @@ impl StatusView {
             }))
     }
 
-    /// Decode the active playlist in the background, starting with both neighbors.
+    /// Keep a sliding window of decoded wallpapers, loading the next slide first.
     pub(super) fn warm_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker.is_some() || self.wallpaper.task.is_some() {
             return;
         }
         let carousel = self.carousel.read(cx);
         let target = wallpaper_decode_target(window.viewport_size(), window.scale_factor());
-        let adjacent = || {
-            (
-                carousel.adjacent_slide(true),
-                carousel.adjacent_slide(false),
-            )
-        };
-        let all_neighbors = carousel.playing_all().then(adjacent);
-        let transition =
-            all_neighbors.map(|(next, previous)| [Some(carousel.current), next, previous]);
-        // All can span the full preset gallery. Keep only the images used by the current transition.
-        let entries = carousel
-            .playing_playlist()
-            .into_iter()
-            .flat_map(|playlist| playlist.items)
-            .filter(|&&id| transition.is_none_or(|neighbors| neighbors.contains(&Some(id))))
-            .filter_map(|&id| Some((id, carousel.wallpaper_path(id)?)));
+        let entries = carousel.transition_images();
         if self.wallpaper.slideshow.as_ref().is_some_and(|cache| {
             cache.target == target
                 && cache.paths.len() == entries.clone().count()
@@ -184,7 +169,10 @@ impl StatusView {
         }) {
             return;
         }
-        let paths: HashMap<_, _> = entries.map(|(id, path)| (id, path.to_owned())).collect();
+        let paths: HashMap<_, _> = entries
+            .clone()
+            .map(|(id, path)| (id, path.to_owned()))
+            .collect();
         let mut images = HashMap::new();
         if let Some(cache) = self.wallpaper.slideshow.take() {
             for (id, image) in cache.images {
@@ -214,13 +202,10 @@ impl StatusView {
             images.entry(id).or_insert_with(|| image.clone());
         }
 
-        let mut queue: Vec<_> = paths
-            .iter()
+        let queue: Vec<_> = entries
             .filter(|(id, _)| !images.contains_key(id))
-            .map(|(&id, path)| (id, path.clone()))
+            .map(|(id, path)| (id, path.to_owned()))
             .collect();
-        let (next, previous) = all_neighbors.unwrap_or_else(adjacent);
-        queue.sort_by_key(|(id, _)| (Some(*id) != next, Some(*id) != previous));
         let loader = cx.spawn(async move |view, cx| {
             for (id, path) in queue {
                 let result = cx
