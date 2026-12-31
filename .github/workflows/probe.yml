@@ -1,0 +1,50 @@
+name: Probe
+on:
+  push:
+    branches: [scratch/ci-probe]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri qdbus-qt6 linux-modules-extra-$(uname -r) >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri | tail -3
+          uname -r; ls -la /dev/dri /dev/udmabuf 2>&1 || true
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); ls -ld $XDG_RUNTIME_DIR
+          cat > try.sh <<'S'
+          export QT_LOGGING_RULES="kwin*=true"
+          export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
+          kwin_wayland --virtual --no-lockscreen --socket probe --width 1280 --height 720 > kwin.log 2>&1 &
+          sleep 4
+          (qdbus6 org.kde.KWin /KWin supportInformation || /usr/lib/qt6/bin/qdbus org.kde.KWin /KWin supportInformation) 2>&1 | grep -i -A3 "compositing type\|OpenGL renderer\|screenshot" | head -20
+          WAYLAND_DISPLAY=probe spectacle -b -n -f -o shot.png; echo "spectacle $?"; ls -la shot.png
+          grep -v "^$" kwin.log | head -25
+          kill %1; rm -f shot.png
+          S
+          echo "=== plain"; dbus-run-session bash try.sh || true
+          echo "=== KWIN_COMPOSE=O2"; KWIN_COMPOSE=O2 dbus-run-session bash try.sh || true
+          echo "=== vgem"; sudo modprobe vgem && sleep 1; ls -la /dev/dri || true; sudo chmod a+rw /dev/dri/* || true; dbus-run-session bash try.sh || true
+          echo "=== vkms"; sudo modprobe vkms && sleep 1; ls -la /dev/dri || true; sudo chmod a+rw /dev/dri/* || true; dbus-run-session bash try.sh || true
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - run: |
+          cat > p.py <<'P'
+          import ctypes, subprocess, time
+          g = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+          d = g.CGMainDisplayID()
+          def show(tag):
+              n = ctypes.c_uint32(); g.CGGetOnlineDisplayList(0, None, ctypes.byref(n))
+              a = ctypes.c_uint32(); g.CGGetActiveDisplayList(0, None, ctypes.byref(a))
+              print(tag, "asleep", g.CGDisplayIsAsleep(d), "active", g.CGDisplayIsActive(d), "online", n.value, "actives", a.value, flush=True)
+          show("start")
+          print(subprocess.run(["pmset", "displaysleepnow"], capture_output=True, text=True))
+          for i in range(8): time.sleep(1); show(f"{i+1}s")
+          print(subprocess.run("pmset -g log | grep -i display | tail -8; pmset -g; pmset -g assertions; ioreg -n IODisplayWrangler -r -d1 | grep -i power; ioreg -l -w0 | grep -i 'CurrentPowerState' | sort | uniq -c | head", shell=True, capture_output=True, text=True).stdout)
+          subprocess.run(["caffeinate", "-u", "-t", "1"]); show("woken")
+          P
+          python3 p.py
