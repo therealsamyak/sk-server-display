@@ -797,8 +797,6 @@ fn the_first_change_creates_the_default_file() {
     fs::remove_file(&path).unwrap();
     assert!(file.load_status_config().is_err());
     assert!(file.change_status_config(&|_| Ok(())).is_err());
-    #[cfg(target_os = "linux")]
-    assert!(file.config_for_reload().load_status_config().is_ok());
 }
 
 #[test]
@@ -807,8 +805,6 @@ fn an_explicit_file_must_exist() {
     let mut file = StatusConfigFile::new(Some(folder.path().join("typo.toml")));
     let error = file.load_status_config().unwrap_err();
     assert!(error.to_string().contains("typo.toml"), "{error}");
-    #[cfg(target_os = "linux")]
-    assert!(file.config_for_reload().load_status_config().is_err());
 }
 
 #[test]

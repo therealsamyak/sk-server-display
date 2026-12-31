@@ -1,14 +1,16 @@
-//! Startup milestones consumed by the display benchmark.
+//! Startup times in the log. The display benchmark reads these lines.
 
 use std::{
     sync::{
         OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::Instant,
 };
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+/// One bit for each milestone that is in the log.
+static LOGGED: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Copy)]
 pub enum StartupMilestone {
@@ -18,36 +20,23 @@ pub enum StartupMilestone {
     AllFeedsPolled,
 }
 
-impl StartupMilestone {
-    fn milestone_text(self) -> &'static str {
-        match self {
-            Self::FirstViewBuilt => "first view built",
-            Self::FirstFramePresented => "first frame presented",
-            Self::AllFeedsPolled => "all feeds polled",
-        }
-    }
-}
-
-const MILESTONE_COUNT: usize = StartupMilestone::AllFeedsPolled as usize + 1;
-static LOGGED: [AtomicBool; MILESTONE_COUNT] = [const { AtomicBool::new(false) }; MILESTONE_COUNT];
-
-/// Records the start of dashboard initialization, before parsing its arguments.
 pub fn record_process_start() {
     PROCESS_START.get_or_init(Instant::now);
 }
 
-/// Logs the time from process start to a milestone. Only the first call for
-/// each milestone logs, so callers can call it on every frame.
+/// Logs the time from process start to a milestone, only the first time.
 pub fn log_startup_milestone(milestone: StartupMilestone) {
-    if LOGGED[milestone as usize].swap(true, Ordering::Relaxed) {
+    let bit = 1 << milestone as u8;
+    if LOGGED.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
         return;
     }
-    let Some(start) = PROCESS_START.get() else {
-        return;
+    let text = match milestone {
+        StartupMilestone::FirstViewBuilt => "first view built",
+        StartupMilestone::FirstFramePresented => "first frame presented",
+        StartupMilestone::AllFeedsPolled => "all feeds polled",
     };
-    log::info!(
-        "startup: {} after {:.1} ms",
-        milestone.milestone_text(),
-        start.elapsed().as_secs_f64() * 1000.0
-    );
+    if let Some(start) = PROCESS_START.get() {
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        log::info!("startup: {text} after {ms:.1} ms");
+    }
 }

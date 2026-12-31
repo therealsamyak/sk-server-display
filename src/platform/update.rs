@@ -15,8 +15,6 @@ use anyhow::{Context as _, ensure};
 use sha2::{Digest as _, Sha256};
 
 use super::release::ReleaseUpdate;
-#[cfg(not(target_os = "linux"))]
-use super::reload::status_startup_args;
 
 const WORKER_ARG: &str = "--status-update-worker";
 const STAGE_PREFIX: &str = ".server-status-update-";
@@ -75,14 +73,10 @@ pub(crate) fn prepare_app_update(update: &ReleaseUpdate) -> anyhow::Result<Prepa
     let worker = folder.path().join(WORKER_BINARY);
     fs::copy(&executable, &worker).context("Could not prepare the update worker.")?;
     let mut command = Command::new(worker);
-    #[cfg(target_os = "linux")]
-    let args = env::args_os().skip(1);
-    #[cfg(not(target_os = "linux"))]
-    let args = status_startup_args().1.skip(1);
     command
         .arg(WORKER_ARG)
         .arg(&executable)
-        .args(args)
+        .args(env::args_os().skip(1))
         .stdin(Stdio::piped());
     #[cfg(windows)]
     {

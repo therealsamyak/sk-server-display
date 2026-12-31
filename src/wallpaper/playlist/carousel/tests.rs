@@ -378,7 +378,6 @@ fn camera_sleep_stays_off_after_a_failed_save() {
         .unwrap();
     let saved = file.load_status_config().unwrap();
     assert!(!saved.camera_sleep.enabled && saved.power.keep_awake);
-    assert!(!carousel.camera_off_unsaved());
 }
 
 #[test]

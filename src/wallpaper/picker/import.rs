@@ -113,23 +113,6 @@ impl StatusPicker {
         }
     }
 
-    /// Open the file chooser from an ordinary dashboard window.
-    pub(crate) fn prompt_wallpaper_file(&self, cx: &mut Context<Self>) {
-        let Some(form) = self.wallpaper_import_form_id() else {
-            return;
-        };
-        let request = Self::choose_wallpaper_file(cx);
-        cx.spawn(async move |picker, cx| {
-            let chosen = request.await;
-            if let Err(error) = picker.update_in(cx, |picker, window, cx| {
-                picker.apply_wallpaper_file(form, chosen, window, cx);
-            }) {
-                log::debug!("wallpaper picker closed: {error:#}");
-            }
-        })
-        .detach();
-    }
-
     /// Apply the chooser result when its originating import form is still open.
     pub(crate) fn apply_wallpaper_file(
         &mut self,

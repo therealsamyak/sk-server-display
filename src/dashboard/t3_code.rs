@@ -803,27 +803,3 @@ pub(super) struct T3CodeSession {
     pub(super) open: bool,
     pub(super) _events: gpui::Subscription,
 }
-
-/// Progress of a file dialog for T3 Code.
-#[derive(Clone, Copy, Default)]
-pub(super) enum T3CodeFiles {
-    #[default]
-    Idle,
-    Requested,
-    LeavingFullscreen,
-    Choosing {
-        return_to_fullscreen: bool,
-    },
-    ReturningToFullscreen,
-}
-
-impl T3CodeFiles {
-    pub(super) fn finish(&mut self) {
-        *self = match self {
-            Self::Choosing {
-                return_to_fullscreen: true,
-            } => Self::ReturningToFullscreen,
-            _ => Self::Idle,
-        };
-    }
-}

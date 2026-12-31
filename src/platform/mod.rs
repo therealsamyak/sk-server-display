@@ -8,8 +8,6 @@ mod macos_fullscreen;
 mod power;
 mod presence;
 pub(crate) mod release;
-#[cfg(not(target_os = "linux"))]
-pub(crate) mod reload;
 mod system_update;
 mod touch_pan;
 pub(crate) mod update;

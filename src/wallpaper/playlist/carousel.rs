@@ -360,12 +360,6 @@ impl StatusCarousel {
         result
     }
 
-    /// Whether the user turned camera sleep off and the file does not say so.
-    #[cfg(any(target_os = "linux", test))]
-    pub fn camera_off_unsaved(&self) -> bool {
-        self.camera_off_unsaved
-    }
-
     /// Keep the camera off, although the file has it on.
     pub fn keep_camera_off(&mut self) {
         self.config.camera_sleep.enabled = false;

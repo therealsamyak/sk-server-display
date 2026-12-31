@@ -224,18 +224,6 @@ impl StatusPicker {
         // The status view applies the saved settings later, so show the new time directly.
         self.show_presence_timeout(absence_timeout_seconds, window, cx);
     }
-
-    /// Shows the saved app icon choice after a failed save.
-    pub fn show_app_icon_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        self.app_icon_hidden = hidden;
-        cx.notify();
-    }
-
-    /// Shows the saved release candidate choice after a failed save.
-    pub fn show_release_candidates(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.updates.release_candidates = enabled;
-        cx.notify();
-    }
 }
 
 #[cfg(test)]

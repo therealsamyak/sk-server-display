@@ -7,239 +7,230 @@ use std::{
 };
 
 use anyhow::Context as _;
-use gpui::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Context, WeakEntity};
 
 use super::StatusDisplayApp;
 use crate::{
     config::{ConfigNotice, ConfigStep, ConfigWatch, StatusConfig, StatusConfigFile, WatchedFiles},
-    dashboard::{format::DisplayFormats, view::ToggleFullscreen},
-    metrics::{StatusFeedSpec, build_status_feeds},
+    dashboard::{
+        format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusUpdateDialog,
+    },
+    metrics::{StatusBoard, StatusFeedSpec, build_status_feeds},
     platform::set_app_icon_hidden,
     wallpaper::{StatusStyleName, find_style_wallpapers},
 };
 
+/// Time between a read of the files and the next look at them.
+const LOOK_AFTER_READ: Duration = Duration::from_secs(1);
+
 /// A valid configuration, and what the app builds from it off the UI thread.
-struct LoadedConfig {
-    config_file: StatusConfigFile,
-    config: StatusConfig,
-    feeds: Vec<StatusFeedSpec>,
-    presets: Option<HashMap<StatusStyleName, PathBuf>>,
+pub(crate) struct LoadedConfig {
+    pub(super) config_file: StatusConfigFile,
+    pub(super) config: StatusConfig,
+    pub(super) feeds: Vec<StatusFeedSpec>,
+    pub(super) presets: Option<HashMap<StatusStyleName, PathBuf>>,
 }
 
 impl LoadedConfig {
-    fn load(mut config_file: StatusConfigFile) -> anyhow::Result<Self> {
+    pub(crate) fn load(mut config_file: StatusConfigFile) -> anyhow::Result<Self> {
         let config = config_file.load_status_config()?;
+        let presets = config.wallpapers.presets.as_deref();
         Ok(Self {
             feeds: build_status_feeds(&config)?,
-            presets: config
-                .wallpapers
-                .presets
-                .as_deref()
-                .map(find_style_wallpapers),
+            presets: presets.map(find_style_wallpapers),
             config,
             config_file,
         })
     }
 }
 
+/// Why the app reads the configuration.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::dashboard) enum ConfigRead {
+    /// Another program changed a file.
+    Edit,
+    /// The user pressed R, which also polls all feeds.
+    Refresh,
+    /// The user pressed Reload, which also starts with a new view and window.
+    Reload,
+}
+
 impl StatusDisplayApp {
-    /// Looks at the configuration file and the presets folder about once per
-    /// second, and applies the edits of other programs.
-    pub(super) fn watch_config_file(cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            while let Ok(ConfigStep::LookAgain(delay)) = Self::follow_config_file(&this, cx).await {
-                cx.background_executor().timer(delay).await;
+    /// Reads the files now, unless `read` only waits for an edit. Then looks at
+    /// them about once per second, and applies the edits of other programs.
+    pub(in crate::dashboard) fn read_config(&mut self, read: ConfigRead, cx: &mut Context<Self>) {
+        // This read can be in the middle of a save, so the watch starts again.
+        self.config_watch = ConfigWatch::default();
+        self.config_task = cx.spawn(async move |app, cx| {
+            if let Err(error) = Self::follow_config_file(&app, read, cx).await {
+                log::debug!("the configuration is not watched: {error:#}");
             }
-        })
+        });
     }
 
-    /// One look at the files, and a read if one changed. An error means that the
-    /// app closed.
     async fn follow_config_file(
-        this: &WeakEntity<Self>,
+        app: &WeakEntity<Self>,
+        read: ConfigRead,
         cx: &mut AsyncApp,
-    ) -> anyhow::Result<ConfigStep> {
-        let (path, presets) = this.read_with(cx, |app, cx| {
-            let carousel = app.carousel.read(cx);
-            (
-                carousel.config_file.path().map(Path::to_owned),
-                carousel.config.wallpapers.presets.clone(),
-            )
-        })?;
-        let path = path.context("no configuration folder")?;
-        let files = cx
-            .background_spawn(async move { WatchedFiles::look_at_files(&path, presets.as_deref()) })
-            .await;
-        let step = this.update(cx, |app, _| app.config_watch.look_at(files))?;
-        if step != ConfigStep::Read {
-            return Ok(step);
+    ) -> anyhow::Result<()> {
+        while read != ConfigRead::Edit && !Self::use_config_file(app, read, cx).await? {}
+        loop {
+            let (path, presets) = app.read_with(cx, |app, cx| {
+                let carousel = app.parts.carousel.read(cx);
+                (
+                    carousel.config_file.path().map(Path::to_owned),
+                    carousel.config.wallpapers.presets.clone(),
+                )
+            })?;
+            let path = path.context("no configuration folder")?;
+            let files = cx
+                .background_spawn(
+                    async move { WatchedFiles::look_at_files(&path, presets.as_deref()) },
+                )
+                .await;
+            let delay = match app.update(cx, |app, _| app.config_watch.look_at(files))? {
+                ConfigStep::LookAgain(delay) => delay,
+                ConfigStep::Read => {
+                    Self::use_config_file(app, ConfigRead::Edit, cx).await?;
+                    LOOK_AFTER_READ
+                }
+            };
+            cx.background_executor().timer(delay).await;
         }
-        let (config_file, old) = this.read_with(cx, |app, cx| {
-            let carousel = app.carousel.read(cx);
+    }
+
+    /// Reads the file and applies it. Gives `false` if the user changed a setting
+    /// after this read.
+    async fn use_config_file(
+        app: &WeakEntity<Self>,
+        read: ConfigRead,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<bool> {
+        let (config_file, old) = app.read_with(cx, |app, cx| {
+            let carousel = app.parts.carousel.read(cx);
             (carousel.config_file.clone(), carousel.config.clone())
         })?;
-        let result = cx
+        let loaded = cx
             .background_spawn(async move { LoadedConfig::load(config_file) })
             .await;
-        this.update(cx, |app, cx| {
-            // The user changed a setting after this read of the file.
-            if app.carousel.read(cx).config != old {
-                return ConfigStep::LookAgain(Duration::ZERO);
+        app.update(cx, |app, cx| {
+            let current = app.parts.carousel.read(cx).config == old;
+            if current
+                && (read != ConfigRead::Edit || app.config_watch.accepts(loaded.as_ref().err()))
+            {
+                app.use_loaded_config(read, loaded, &old, cx);
             }
-            if app.config_watch.accepts(result.as_ref().err()) {
-                match result {
-                    Ok(loaded) if loaded.config == old => {
-                        app.show_config_notice(None, cx);
-                        app.apply_wallpaper_presets(loaded.presets, &old, cx);
-                    }
-                    Ok(loaded) => app.apply_loaded_config(loaded, &old, cx),
-                    Err(error) => app.show_config_notice(Some(&error), cx),
-                }
-            }
-            ConfigWatch::LOOK_AGAIN
+            current
         })
     }
 
-    /// Read the configuration again, apply it if it is valid, and poll all feeds.
-    pub fn refresh_status_profile(&mut self, cx: &mut Context<Self>) {
-        if self.refresh_task.is_some() {
-            self.refresh_queued = true;
-            return;
-        }
-        let carousel = self.carousel.read(cx);
-        let config_file = carousel.config_file.clone();
-        let old = carousel.config.clone();
-        let load = cx.background_spawn(async move { LoadedConfig::load(config_file) });
-        self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let result = load.await;
-            if let Err(error) = this.update(cx, |app, cx| {
-                app.refresh_task = None;
-                // The user changed a setting after this read of the file.
-                let outdated = app.carousel.read(cx).config != old;
-                match result {
-                    _ if outdated => app.refresh_queued = true,
-                    Ok(loaded) => {
-                        app.apply_loaded_config(loaded, &old, cx);
-                        app.board
-                            .update(cx, |board, cx| board.refresh_all_feeds(cx));
-                    }
-                    Err(error) => {
-                        // This read can be in the middle of a save, so the
-                        // watch must read the file again.
-                        app.config_watch = ConfigWatch::default();
-                        app.show_config_notice(Some(&error), cx);
-                    }
-                }
-                if std::mem::take(&mut app.refresh_queued) {
-                    app.refresh_status_profile(cx);
-                }
-            }) {
-                log::debug!("status display closed during refresh: {error:#}");
+    fn use_loaded_config(
+        &mut self,
+        read: ConfigRead,
+        loaded: anyhow::Result<LoadedConfig>,
+        old: &StatusConfig,
+        cx: &mut Context<Self>,
+    ) {
+        match (read, loaded) {
+            (ConfigRead::Edit, Ok(loaded)) => self.apply_config(loaded, old, cx),
+            (ConfigRead::Refresh, Ok(loaded)) => {
+                self.apply_config(loaded, old, cx);
+                self.parts.board.update(cx, StatusBoard::refresh_all_feeds);
             }
-        }));
+            (ConfigRead::Reload, Ok(loaded)) => {
+                self.apply_config_to_parts(loaded, old, cx);
+                self.reload_view(cx);
+                self.parts.board.update(cx, StatusBoard::refresh_all_feeds);
+                let check = &self.parts.release_check;
+                check.update(cx, StatusReleaseCheck::start_release_check);
+            }
+            (ConfigRead::Edit | ConfigRead::Refresh, Err(error)) => {
+                self.show_config_notice(Some(&error), cx);
+            }
+            (ConfigRead::Reload, Err(error)) => self.show_reload_error(format!("{error:#}"), cx),
+        }
+    }
+
+    pub(super) fn show_reload_error(&self, error: String, cx: &mut Context<Self>) {
+        log::warn!("Could not reload the app: {error}");
+        let dialog = StatusUpdateDialog::Notice("Could not reload the app", Some(error));
+        self.show_dialog(dialog, cx);
     }
 
     /// Shows why the app cannot use the file, or removes the notice. The log
     /// gets the full text once.
-    fn show_config_notice(&mut self, error: Option<&anyhow::Error>, cx: &mut Context<Self>) {
+    fn show_config_notice(&self, error: Option<&anyhow::Error>, cx: &mut Context<Self>) {
         let notice = error.map(ConfigNotice::from_error);
-        if self.carousel.read(cx).config_notice == notice {
+        let carousel = &self.parts.carousel;
+        if carousel.read(cx).config_notice == notice {
             return;
         }
         if let Some(error) = error {
             log::warn!("cannot use the configuration file:\n{error:#}");
         }
-        self.carousel
-            .update(cx, |carousel, _| carousel.config_notice = notice);
-        self.update_status_view(cx, |view, _, cx| view.config_notice_changed(cx));
+        carousel.update(cx, |carousel, _| carousel.config_notice = notice);
+        self.view
+            .update(cx, |view, cx| view.config_notice_changed(cx));
     }
 
-    /// Shows images that came to the presets folder, or left it.
-    fn apply_wallpaper_presets(
-        &mut self,
-        presets: Option<HashMap<StatusStyleName, PathBuf>>,
-        config: &StatusConfig,
-        cx: &mut Context<Self>,
-    ) {
-        let changed = self.carousel.update(cx, |carousel, _| {
-            carousel.replace_wallpaper_presets(presets)
-        });
-        if changed {
-            self.update_status_view(cx, |view, window, cx| {
-                view.apply_status_profile(config, true, window, cx);
-            });
-        }
-    }
-
-    fn apply_loaded_config(
-        &mut self,
+    /// Returns whether the wallpaper or its images can be different.
+    fn apply_config_to_parts(
+        &self,
         loaded: LoadedConfig,
         old: &StatusConfig,
         cx: &mut Context<Self>,
-    ) {
-        let LoadedConfig {
-            config_file,
-            config,
-            feeds,
-            presets,
-        } = loaded;
-        let wallpapers_changed = self.carousel.update(cx, |carousel, _| {
-            carousel.replace_config(config, config_file, presets)
+    ) -> bool {
+        let parts = &self.parts;
+        let wallpapers_changed = parts.carousel.update(cx, |carousel, _| {
+            carousel.replace_config(loaded.config, loaded.config_file, loaded.presets)
         });
-        let new = self.carousel.read(cx).config.clone();
+        let new = parts.carousel.read(cx).config.clone();
         cx.set_global(DisplayFormats::from(&new));
         self.show_config_notice(None, cx);
-
-        self.board.update(cx, |board, cx| {
-            board.apply_status_feeds(feeds, cx);
+        parts.board.update(cx, |board, cx| {
+            board.apply_status_feeds(loaded.feeds, cx);
             // A kept feed also keeps its range.
             board.show_usage_range(new.ai_usage.range, cx);
         });
         if new.power != old.power {
-            self.power.update(cx, |power, cx| {
-                power.set_keep_awake(new.power.keep_awake, cx);
+            parts.power.update(cx, |power, cx| {
+                power.set_keep_awake(new.power.keep_awake, cx)
             });
         }
         if new.camera_sleep != old.camera_sleep {
-            self.presence.update(cx, |presence, cx| {
-                presence.apply_presence_settings(new.camera_sleep.clone(), cx);
+            parts.presence.update(cx, |presence, cx| {
+                presence.apply_presence_settings(new.camera_sleep, cx);
             });
         }
-        self.release_check.update(cx, |check, cx| {
-            check.apply_updates_config(new.updates.clone(), cx);
-        });
-        self.system_update_check.update(cx, |check, cx| {
+        parts.system_update_check.update(cx, |check, cx| {
             check.set_system_update_checks(new.updates.system, cx);
         });
+        parts
+            .release_check
+            .update(cx, |check, cx| check.apply_updates_config(new.updates, cx));
+        wallpapers_changed
+    }
 
-        // Only a changed key moves the window. It keeps what the user chose
-        // with F11 or the display button for this run.
-        if new.window.display != old.window.display && self.settings.display.is_none() {
-            self.selector = new.window.display;
-            self.schedule_display_reconcile(Duration::ZERO, cx);
-        }
-        let fullscreen = (new.window.fullscreen != old.window.fullscreen
-            && !self.settings.windowed)
-            .then_some(new.window.fullscreen);
-        let app_icon = (new.window.hide_app_icon != old.window.hide_app_icon)
-            .then_some(new.window.hide_app_icon);
-        self.update_status_view(cx, |view, window, cx| {
-            view.apply_status_profile(old, wallpapers_changed, window, cx);
-            if let Some(hidden) = app_icon {
-                set_app_icon_hidden(hidden, view.status_is_fullscreen(window), window, cx);
-            }
-            if fullscreen.is_some_and(|fullscreen| view.status_is_fullscreen(window) != fullscreen)
-            {
-                // The view asks this controller for a window, so wait until it is free.
-                let view = cx.entity();
-                window.defer(cx, move |window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.toggle_fullscreen(&ToggleFullscreen, window, cx);
-                    });
-                });
+    fn apply_config(&mut self, loaded: LoadedConfig, old: &StatusConfig, cx: &mut Context<Self>) {
+        let wallpapers_changed = self.apply_config_to_parts(loaded, old, cx);
+        let window = self.parts.carousel.read(cx).config.window.clone();
+        self.update_window(cx, |view, gpui_window, cx| {
+            view.config_changed(old, wallpapers_changed, gpui_window, cx);
+            if window.hide_app_icon != old.window.hide_app_icon {
+                let fullscreen = view.is_fullscreen(gpui_window);
+                set_app_icon_hidden(window.hide_app_icon, fullscreen, gpui_window, cx);
             }
             // Cached panels show new titles and display formats too.
-            window.refresh();
+            gpui_window.refresh();
         });
+        // Only a changed key moves the window. It keeps what the user chose
+        // with F11 or the display button for this run.
+        if window.display != old.window.display && self.settings.display.is_none() {
+            self.selector = window.display;
+            self.schedule_display_reconcile(Duration::ZERO, cx);
+        }
+        if window.fullscreen != old.window.fullscreen && !self.settings.windowed {
+            self.set_fullscreen(window.fullscreen, cx);
+        }
     }
 }

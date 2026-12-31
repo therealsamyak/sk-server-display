@@ -1,62 +1,55 @@
-//! Check for a GitHub release and present its result in the dashboard. The
-//! dialog also shows a waiting system update.
+//! The dialog for updates of this app and of the system, and for failed actions.
 
-mod dialog;
-mod system_update;
-
-#[cfg(target_os = "linux")]
-use crate::config::StatusConfigFile;
-#[cfg(not(target_os = "linux"))]
-use std::process::ChildStdin;
 use std::time::Instant;
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Window};
-
-#[cfg(target_os = "linux")]
-use crate::app::{StatusDashboardProfile, replace_status_dashboard};
-#[cfg(not(target_os = "linux"))]
-use crate::platform::reload::{commit_app_reload, start_app_reload};
-use crate::{
-    dashboard::{StatusExitSignal, quit_after_display_settles},
-    platform::{
-        SystemUpdateNotice,
-        release::{ReleaseCheck, ReleaseUpdate},
-        update::{PreparedAppUpdate, prepare_app_update},
-    },
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, Stateful, Window, div, prelude::*, px,
 };
 
-use super::{StatusReleaseCheck, StatusView};
-use system_update::system_update_dialog_text;
+use super::{StatusView, layout::StatusControls};
+use crate::{
+    dashboard::{
+        elements::{centered_row, status_text},
+        release_check::StatusReleaseCheck,
+        system_update_check::{StatusSystemUpdateCheck, check_restart_in_background},
+        theme::StatusTheme,
+    },
+    fonts::STATUS_SANS_FONT_FAMILY,
+    platform::{
+        SystemRestartError, SystemUpdateNotice, open_system_update_screen,
+        release::{ReleaseCheck, ReleaseUpdate},
+        restart_for_system_update,
+    },
+    wallpaper::PLAIN_STATUS_STYLE,
+};
 
-enum StatusProcessLaunch {
-    #[cfg(target_os = "linux")]
-    Reload(super::super::StatusWindowSettings, StatusConfigFile),
-    #[cfg(not(target_os = "linux"))]
-    Reload,
-    Install(ReleaseUpdate),
+const SHOWN_UPDATE_TITLES: usize = 3;
+const RESTART_FAILED_TITLE: &str = "Could not restart";
+
+pub(in crate::dashboard) enum StatusUpdateDialog {
+    /// Update of this app.
+    Available(ReleaseUpdate),
+    Downloading,
+    /// System update that waits for the user.
+    SystemUpdate(SystemUpdateNotice),
+    /// The dashboard asks the system for the restart.
+    SystemRestarting,
+    Notice(&'static str, Option<String>),
 }
 
-enum PreparedStatusProcess {
-    #[cfg(target_os = "linux")]
-    Reload(Box<StatusDashboardProfile>),
-    #[cfg(not(target_os = "linux"))]
-    Reload(ChildStdin),
-    Install(PreparedAppUpdate),
-}
-
-/// Keyboard focus of the update dialog.
+/// Keyboard focus of the dialog.
 pub(super) struct UpdateDialogFocus {
     /// Holds focus while the dialog has no button.
     dialog: FocusHandle,
     close: FocusHandle,
-    /// The button that updates, restarts or opens the system updates.
     action: FocusHandle,
     /// Focus to give back when the dialog closes.
     previous: Option<FocusHandle>,
 }
 
 impl UpdateDialogFocus {
-    pub(super) fn new(cx: &mut App) -> Self {
+    pub(super) fn new(cx: &App) -> Self {
         Self {
             dialog: cx.focus_handle(),
             close: cx.focus_handle().tab_stop(true),
@@ -66,305 +59,416 @@ impl UpdateDialogFocus {
     }
 }
 
-/// Available update, progress, or result to show in the dashboard.
-pub(super) enum StatusUpdateDialog {
-    Available(ReleaseUpdate),
-    Downloading,
-    Reloading,
-    /// System update that waits for the user.
-    SystemUpdate(SystemUpdateNotice),
-    /// The dashboard asks the system for the restart.
-    SystemRestarting,
-    Notice(&'static str, Option<String>),
-}
-
-/// Words of the update dialog. Without buttons, the user must wait.
-struct UpdateDialogText {
+struct DialogText {
     title: String,
     detail: Option<String>,
-    close_label: Option<&'static str>,
-    action_label: Option<&'static str>,
+    buttons: DialogButtons,
 }
 
-/// Where an open update dialog puts the keyboard focus.
-#[derive(Debug, PartialEq, Eq)]
-enum UpdateDialogFocusTarget {
-    Dialog,
-    Close,
-    Action,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DialogButtons {
+    /// The user must wait.
+    None,
+    Close(&'static str),
+    CloseOrAct(&'static str, &'static str),
 }
 
 impl StatusUpdateDialog {
-    /// Show relaunch progress if a display change opens another status window.
-    pub(super) fn relaunch_progress(cx: &App) -> Option<Self> {
-        match cx.try_global::<StatusExitSignal>() {
-            Some(StatusExitSignal::Preparing { installing: true }) => Some(Self::Downloading),
-            Some(StatusExitSignal::Preparing { installing: false }) => Some(Self::Reloading),
-            _ => None,
-        }
-    }
-
-    fn update_dialog_text(&self) -> UpdateDialogText {
-        let progress = |title: &str| UpdateDialogText {
-            title: title.into(),
-            detail: None,
-            close_label: None,
-            action_label: None,
+    fn dialog_text(&self) -> DialogText {
+        let (title, detail, buttons) = match self {
+            Self::Available(update) => (
+                format!("Version {} is available", update.version),
+                Some("Download the build for this device and restart the app.".into()),
+                DialogButtons::CloseOrAct("Cancel", "Update and restart"),
+            ),
+            Self::Downloading => ("Downloading update…".into(), None, DialogButtons::None),
+            Self::SystemUpdate(notice) => return system_update_text(notice),
+            Self::SystemRestarting => ("Requesting the restart…".into(), None, DialogButtons::None),
+            Self::Notice(title, detail) => {
+                ((*title).into(), detail.clone(), DialogButtons::Close("OK"))
+            }
         };
-        match self {
-            Self::Available(update) => UpdateDialogText {
-                title: format!("Version {} is available", update.version),
-                detail: Some("Download the build for this device and restart the app.".into()),
-                close_label: Some("Cancel"),
-                action_label: Some("Update and restart"),
-            },
-            Self::Downloading => progress("Downloading update…"),
-            Self::Reloading => progress("Reloading app…"),
-            Self::SystemUpdate(notice) => system_update_dialog_text(notice),
-            Self::SystemRestarting => progress("Requesting the restart…"),
-            Self::Notice(title, detail) => UpdateDialogText {
-                title: (*title).into(),
-                detail: detail.clone(),
-                close_label: Some("OK"),
-                action_label: None,
-            },
-        }
-    }
-
-    /// Starts on the button that closes the dialog, and keeps a focused action button.
-    fn focus_target(&self, action_focused: bool) -> UpdateDialogFocusTarget {
-        let text = self.update_dialog_text();
-        if text.action_label.is_some() && action_focused {
-            UpdateDialogFocusTarget::Action
-        } else if text.close_label.is_some() {
-            UpdateDialogFocusTarget::Close
-        } else {
-            UpdateDialogFocusTarget::Dialog
+        DialogText {
+            title,
+            detail,
+            buttons,
         }
     }
 }
 
-impl StatusView {
-    /// Open the cached update, or show the result of a manual check.
-    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
-        let check = &self.settings.release_check;
-        if let Some(update) = check.read(cx).fresh_release(Instant::now()) {
-            self.update_dialog = Some(StatusUpdateDialog::Available(update.clone()));
-            cx.notify();
-        } else {
-            self.show_release_result = true;
-            check.update(cx, |check, cx| check.start_release_check(cx));
+fn system_update_text(notice: &SystemUpdateNotice) -> DialogText {
+    match notice {
+        SystemUpdateNotice::RestartWaiting { installs } => {
+            let (reason, action) = if *installs {
+                (
+                    "The system installs the update during the restart.",
+                    "Update and restart",
+                )
+            } else {
+                ("The update is installed and needs a restart.", "Restart")
+            };
+            DialogText {
+                title: "System update ready".into(),
+                detail: Some(format!(
+                    "{reason} Save open work in other apps first. You may need to unlock the \
+                     screen afterwards."
+                )),
+                buttons: DialogButtons::CloseOrAct("Later", action),
+            }
+        }
+        SystemUpdateNotice::Available {
+            titles,
+            has_update_screen,
+        } => {
+            let shown = titles.len().min(SHOWN_UPDATE_TITLES);
+            let mut detail = titles[..shown].join("\n");
+            if titles.len() > shown {
+                detail += &format!("\nand {} more", titles.len() - shown);
+            }
+            detail += if cfg!(target_os = "windows") {
+                "\n\nWindows usually downloads and installs updates by itself. The System update \
+                 button then offers the restart."
+            } else if *has_update_screen {
+                "\n\nInstall it with the update app of your system."
+            } else {
+                "\n\nInstall it with the package manager of your system."
+            };
+            DialogText {
+                title: "System update available".into(),
+                detail: Some(detail),
+                buttons: if *has_update_screen {
+                    DialogButtons::CloseOrAct("Close", "Open system updates")
+                } else {
+                    DialogButtons::Close("Close")
+                },
+            }
         }
     }
+}
 
-    /// Update the version indicator and open a dialog only for a requested result.
-    pub(super) fn release_check_finished(
+/// What to show after a restart request. `state` is the result of the check
+/// right before it, and `restart` is the answer if the app asked for a restart.
+fn restart_result_dialog(
+    state: &anyhow::Result<Option<SystemUpdateNotice>>,
+    restart: Option<Result<(), SystemRestartError>>,
+) -> StatusUpdateDialog {
+    let (title, detail) = match (restart, state) {
+        (Some(Ok(())), state) => {
+            let installs = matches!(
+                state,
+                Ok(Some(SystemUpdateNotice::RestartWaiting { installs: true }))
+            );
+            let later = if installs {
+                " and the update installs at the next restart"
+            } else {
+                ""
+            };
+            (
+                "Restart requested",
+                format!(
+                    "Other apps can ask about unsaved work first. If you cancel the restart, the \
+                     dashboard stays open{later}. Press F11 for fullscreen."
+                ),
+            )
+        }
+        (Some(Err(error)), _) => (RESTART_FAILED_TITLE, error.restart_error_text()),
+        (None, Ok(Some(notice))) => return StatusUpdateDialog::SystemUpdate(notice.clone()),
+        (None, Ok(None)) => (
+            "No restart needed",
+            "No system update waits for a restart.".into(),
+        ),
+        (None, Err(_)) => (
+            RESTART_FAILED_TITLE,
+            "The dashboard could not check the system update. Try again later.".into(),
+        ),
+    };
+    StatusUpdateDialog::Notice(title, Some(detail))
+}
+
+impl StatusView {
+    pub(in crate::dashboard) fn show_dialog(
         &mut self,
-        check: Entity<StatusReleaseCheck>,
+        dialog: StatusUpdateDialog,
         cx: &mut Context<Self>,
     ) {
-        if self.show_release_result
-            && let Some(result) = check.read(cx).release_check_result()
-        {
-            self.show_release_result = false;
-            self.update_dialog = Some(match result {
-                Ok(ReleaseCheck::Available(update)) => {
-                    StatusUpdateDialog::Available(update.clone())
-                }
-                Ok(ReleaseCheck::Unavailable) => {
-                    StatusUpdateDialog::Notice("No public release is available", None)
-                }
-                Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice(
-                    "You're up to date",
-                    Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
-                ),
-                Err(error) => {
-                    StatusUpdateDialog::Notice("Could not check for updates", Some(error.clone()))
-                }
-            });
-        }
+        self.dialog = Some(dialog);
+        // A late result of a release check must not replace this dialog.
+        self.release_request = None;
         cx.notify();
     }
 
-    /// Keep focus in an open update dialog, starting on Cancel or OK, and
+    /// Closes the dialog, unless the user must wait for it.
+    pub(super) fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog
+            .take_if(|dialog| dialog.dialog_text().buttons != DialogButtons::None);
+        cx.notify();
+    }
+
+    /// Keep focus in an open dialog, starting on the button that closes it, and
     /// give it back when the dialog closes.
-    pub(super) fn sync_update_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = &mut self.update_focus;
+    pub(super) fn sync_dialog_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = &mut self.dialog_focus;
         let held = [&focus.dialog, &focus.close, &focus.action]
             .iter()
             .any(|handle| handle.is_focused(window));
-        let Some(dialog) = &self.update_dialog else {
+        let Some(dialog) = &self.dialog else {
             let previous = focus.previous.take();
             if held {
-                previous
-                    .as_ref()
-                    .unwrap_or(&self.focus_handle)
-                    .focus(window, cx);
+                let previous = previous.as_ref().unwrap_or(&self.focus_handle);
+                previous.focus(window, cx);
             }
             return;
         };
         if !held {
             focus.previous = window.focused(cx);
         }
-        let target = match dialog.focus_target(focus.action.is_focused(window)) {
-            UpdateDialogFocusTarget::Dialog => &focus.dialog,
-            UpdateDialogFocusTarget::Close => &focus.close,
-            UpdateDialogFocusTarget::Action => &focus.action,
+        let target = match dialog.dialog_text().buttons {
+            DialogButtons::None => &focus.dialog,
+            DialogButtons::CloseOrAct(..) if focus.action.is_focused(window) => return,
+            DialogButtons::Close(_) | DialogButtons::CloseOrAct(..) => &focus.close,
         };
         target.focus(window, cx);
     }
 
-    pub(super) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
-        let closable = |dialog: &StatusUpdateDialog| {
-            dialog.focus_target(false) == UpdateDialogFocusTarget::Close
-        };
-        if self.update_dialog.as_ref().is_none_or(closable) {
-            self.update_dialog = None;
-            cx.notify();
+    fn dialog_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.keystroke.key.as_str() {
+            // The dashboard's Escape binding is off while Settings is open.
+            "escape" => self.close_dialog(cx),
+            // With two buttons at most, Tab and Shift-Tab both pick the other. A
+            // dialog without an action takes the focus back.
+            "tab" if self.dialog_focus.action.is_focused(window) => {
+                self.dialog_focus.close.focus(window, cx);
+            }
+            "tab" => self.dialog_focus.action.focus(window, cx),
+            _ => return,
         }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 
-    /// Runs the action button of the open update dialog.
-    fn confirm_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.update_dialog {
-            Some(StatusUpdateDialog::Available(_)) => self.install_release(window, cx),
+    pub(super) fn render_dialog(
+        &self,
+        dialog: &StatusUpdateDialog,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = StatusTheme(PLAIN_STATUS_STYLE.palette);
+        let controls = StatusControls {
+            s: &px,
+            theme,
+            button_width: None,
+        };
+        let text = dialog.dialog_text();
+        let close = |label| {
+            let close = cx.listener(|view, _, _, cx| view.close_dialog(cx));
+            controls
+                .control_button("close-update-dialog", label, close)
+                .track_focus(&self.dialog_focus.close)
+                .focus_visible(|style| style.border_color(theme.text()))
+        };
+        let act = |label| {
+            let act = cx.listener(|view, _, window, cx| view.confirm_dialog(window, cx));
+            controls
+                .control_button("confirm-update-dialog", label, act)
+                .track_focus(&self.dialog_focus.action)
+                .focus_visible(|style| style.border_color(theme.text()))
+                .border_color(theme.info().opacity(0.65))
+                .text_color(theme.text())
+        };
+        let buttons: Vec<Stateful<Div>> = match text.buttons {
+            DialogButtons::None => Vec::new(),
+            DialogButtons::Close(label) => vec![close(label)],
+            DialogButtons::CloseOrAct(label, action) => vec![close(label), act(action)],
+        };
+        let title = div()
+            .text_size(px(21.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text.title);
+        let detail = text
+            .detail
+            .map(|detail| status_text(px(15.), theme.muted()).child(detail));
+        div()
+            .id("update-dialog")
+            .track_focus(&self.dialog_focus.dialog)
+            .on_key_down(cx.listener(Self::dialog_key_down))
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(theme.background().opacity(0.68))
+            .font_family(STATUS_SANS_FONT_FAMILY)
+            .text_color(theme.text())
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(480.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.panel_border())
+                    .bg(theme.background())
+                    .child(title)
+                    .children(detail)
+                    .when(!buttons.is_empty(), |dialog| {
+                        dialog.child(centered_row().justify_end().gap_2().children(buttons))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Runs the action button of the open dialog.
+    fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.dialog {
+            Some(StatusUpdateDialog::Available(update)) => {
+                self.install_release(update.clone(), window, cx);
+            }
             Some(StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::RestartWaiting {
                 installs,
             })) => self.confirm_system_restart(*installs, window, cx),
             Some(StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::Available { .. })) => {
-                self.show_system_update_screen(window, cx)
+                self.close_dialog(cx);
+                // A fullscreen dashboard stays in front of other windows.
+                self.set_fullscreen(false, cx);
+                cx.defer(|cx| open_system_update_screen(cx));
             }
-            _ => {}
-        }
-    }
-
-    /// Reload the dashboard while retaining the current window on failure.
-    pub(super) fn reload_app(&mut self, cx: &mut Context<Self>) {
-        if self.update_dialog.is_some() {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        let launch = match self
-            .controller
-            .read_with(cx, |app, cx| app.status_reload_inputs(cx))
-        {
-            Ok((settings, config_file)) => StatusProcessLaunch::Reload(settings, config_file),
-            Err(error) => {
-                log::debug!("dashboard closed before reload: {error:#}");
-                return;
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let launch = StatusProcessLaunch::Reload;
-        self.launch_status_process(launch, cx);
-    }
-
-    fn install_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(StatusUpdateDialog::Available(update)) = &self.update_dialog {
-            let current = self
-                .settings
-                .release_check
-                .read(cx)
-                .fresh_release(Instant::now());
-            if current.is_some_and(|candidate| {
-                candidate.version == update.version
-                    && candidate.sha256 == update.sha256
-                    && candidate.size == update.size
-            }) {
-                self.launch_status_process(StatusProcessLaunch::Install(update.clone()), cx);
-            } else {
-                // A different release can replace this one. Start on Cancel again.
-                self.update_focus.close.focus(window, cx);
-                self.update_dialog = None;
-                self.check_for_updates(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    fn launch_status_process(&mut self, launch: StatusProcessLaunch, cx: &mut Context<Self>) {
-        if cx.has_global::<StatusExitSignal>() {
-            return;
-        }
-        let installing = matches!(&launch, StatusProcessLaunch::Install(_));
-        if installing && !self.settings.can_relaunch {
-            self.update_dialog = Some(StatusUpdateDialog::Notice(
-                "Cannot restart from this Wayland session",
-                Some("This dashboard was launched with an inherited Wayland connection.".into()),
-            ));
-            cx.notify();
-            return;
-        }
-        cx.set_global(StatusExitSignal::Preparing { installing });
-        let (dialog, failure_title) = if installing {
-            self.settings.release_check.update(cx, |check, cx| {
-                check.invalidate_release_metadata();
-                cx.notify();
-            });
-            (
-                StatusUpdateDialog::Downloading,
-                "Could not install the update",
+            Some(
+                StatusUpdateDialog::Downloading
+                | StatusUpdateDialog::SystemRestarting
+                | StatusUpdateDialog::Notice(..),
             )
+            | None => {}
+        }
+    }
+
+    fn install_release(
+        &mut self,
+        update: ReleaseUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let check = self.parts.release_check.read(cx);
+        let current = check.fresh_release(Instant::now());
+        if current.is_some_and(|current| {
+            (&current.version, &current.sha256, current.size)
+                == (&update.version, &update.sha256, update.size)
+        }) {
+            self.update_app(cx, |app, cx| app.install_update(update, cx));
         } else {
-            (StatusUpdateDialog::Reloading, "Could not reload the app")
+            // A different release can replace this one. Start on Cancel again.
+            self.dialog_focus.close.focus(window, cx);
+            self.dialog = None;
+            self.check_for_updates(cx);
+            cx.notify();
+        }
+    }
+
+    /// Open the cached update, or show the result of a new check.
+    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let check = self.parts.release_check.clone();
+        if let Some(update) = check.read(cx).fresh_release(Instant::now()) {
+            let dialog = StatusUpdateDialog::Available(update.clone());
+            return self.show_dialog(dialog, cx);
+        }
+        self.release_request = Some(cx.observe(&check, Self::show_release_result));
+        check.update(cx, StatusReleaseCheck::start_release_check);
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "GPUI passes the observed entity by value"
+    )]
+    fn show_release_result(&mut self, check: Entity<StatusReleaseCheck>, cx: &mut Context<Self>) {
+        let Some(result) = check.read(cx).release_check_result() else {
+            return;
         };
-        self.show_release_result = false;
-        self.update_dialog = Some(dialog);
+        let dialog = match result {
+            Ok(ReleaseCheck::Available(update)) => StatusUpdateDialog::Available(update.clone()),
+            Ok(ReleaseCheck::Unavailable) => {
+                StatusUpdateDialog::Notice("No public release is available", None)
+            }
+            Ok(ReleaseCheck::Current) => StatusUpdateDialog::Notice(
+                "You're up to date",
+                Some(format!("Installed version {}", env!("CARGO_PKG_VERSION"))),
+            ),
+            Err(error) => {
+                StatusUpdateDialog::Notice("Could not check for updates", Some(error.clone()))
+            }
+        };
+        self.show_dialog(dialog, cx);
+    }
+
+    /// Opens the dialog for the system update that waits.
+    pub(super) fn open_system_update_dialog(&mut self, cx: &mut Context<Self>) {
+        let check = self.parts.system_update_check.read(cx);
+        if let Some(notice) = check.system_update_notice() {
+            self.show_dialog(StatusUpdateDialog::SystemUpdate(notice.clone()), cx);
+        }
+    }
+
+    /// Closes the dialog for a waiting update if the user turned the checks off.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "GPUI passes the observed entity by value"
+    )]
+    pub(super) fn system_update_check_changed(
+        &mut self,
+        check: Entity<StatusSystemUpdateCheck>,
+        cx: &mut Context<Self>,
+    ) {
+        if !check.read(cx).checks_system_updates() {
+            self.dialog
+                .take_if(|dialog| matches!(dialog, StatusUpdateDialog::SystemUpdate(_)));
+        }
         cx.notify();
-        let process = cx.background_spawn(async move {
-            match launch {
-                #[cfg(target_os = "linux")]
-                StatusProcessLaunch::Reload(settings, config_file) => {
-                    StatusDashboardProfile::load_dashboard_profile(settings, config_file)
-                        .map(Box::new)
-                        .map(PreparedStatusProcess::Reload)
-                }
-                #[cfg(not(target_os = "linux"))]
-                StatusProcessLaunch::Reload => {
-                    start_app_reload().map(PreparedStatusProcess::Reload)
-                }
-                StatusProcessLaunch::Install(update) => {
-                    prepare_app_update(&update).map(PreparedStatusProcess::Install)
-                }
+    }
+
+    /// Checks again whether the system still needs the confirmed restart, and
+    /// then requests it.
+    fn confirm_system_restart(
+        &mut self,
+        installs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_dialog(StatusUpdateDialog::SystemRestarting, cx);
+        // The next dialog can have other buttons. Do not start on its action.
+        self.dialog_focus.dialog.focus(window, cx);
+        cx.spawn(async move |view, cx| {
+            let state = check_restart_in_background(cx).await;
+            let confirmed = SystemUpdateNotice::RestartWaiting { installs };
+            let restart = if matches!(&state, Ok(Some(notice)) if *notice == confirmed) {
+                let restart = restart_for_system_update(installs);
+                Some(cx.background_spawn(restart).await)
+            } else {
+                None
+            };
+            if let Some(Err(error)) = &restart {
+                log::warn!("could not restart for a system update: {error:?}");
             }
-        });
-        let controller = self.controller.clone();
-        cx.spawn(async move |_, cx| {
-            let process = process.await;
-            if cx.try_read_global(|state: &StatusExitSignal, _| {
-                matches!(state, StatusExitSignal::Preparing { .. })
-            }) != Some(true)
-            {
-                return;
-            }
-            let committed: anyhow::Result<()> = cx.update(|cx| {
-                cx.remove_global::<StatusExitSignal>();
-                let signal = match process? {
-                    #[cfg(target_os = "linux")]
-                    PreparedStatusProcess::Reload(profile) => {
-                        return replace_status_dashboard(*profile, cx);
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    PreparedStatusProcess::Reload(signal) => commit_app_reload(signal)?,
-                    PreparedStatusProcess::Install(update) => update.start_update_worker()?,
-                };
-                cx.set_global(StatusExitSignal::Committed { _signal: signal });
-                quit_after_display_settles(cx);
-                Ok(())
-            });
-            if let Err(error) = committed {
-                log::warn!("{failure_title}: {error:#}");
-                if let Err(error) = controller.update(cx, |controller, cx| {
-                    controller.update_status_view(cx, |view, _, cx| {
-                        view.update_dialog = Some(StatusUpdateDialog::Notice(
-                            failure_title,
-                            Some(format!("{error:#}")),
-                        ));
-                        cx.notify();
-                    });
-                }) {
-                    log::debug!("status display closed during relaunch: {error}");
+            if let Err(error) = view.update(cx, |view, cx| {
+                if matches!(restart, Some(Ok(()))) {
+                    // Show the questions of other apps about unsaved work.
+                    view.set_fullscreen(false, cx);
                 }
+                if matches!(view.dialog, Some(StatusUpdateDialog::SystemRestarting)) {
+                    view.show_dialog(restart_result_dialog(&state, restart), cx);
+                }
+                view.parts
+                    .system_update_check
+                    .update(cx, |check, cx| check.finish_restart_check(state, cx));
+            }) {
+                log::debug!("status display closed during the restart request: {error}");
             }
         })
         .detach();
@@ -376,26 +480,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_dialog_starts_on_the_close_button() {
-        use UpdateDialogFocusTarget::{Action, Close, Dialog};
-
-        let available = |has_update_screen| {
-            StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::Available {
-                titles: vec!["Update".into()],
-                has_update_screen,
-            })
+    fn system_update_dialog_shows_three_titles_and_only_possible_actions() {
+        let available = |count, has_update_screen| SystemUpdateNotice::Available {
+            titles: (1..=count).map(|n| format!("Update {n}")).collect(),
+            has_update_screen,
         };
-        let restart = SystemUpdateNotice::RestartWaiting { installs: false };
-        for (dialog, start, after_action) in [
-            (StatusUpdateDialog::SystemUpdate(restart), Close, Action),
-            (available(true), Close, Action),
-            (available(false), Close, Close),
-            (StatusUpdateDialog::SystemRestarting, Dialog, Dialog),
-            (StatusUpdateDialog::Downloading, Dialog, Dialog),
-            (StatusUpdateDialog::Notice("Done", None), Close, Close),
+        let restart = |installs| SystemUpdateNotice::RestartWaiting { installs };
+        let act = DialogButtons::CloseOrAct;
+        let open = act("Close", "Open system updates");
+        for (notice, start, buttons) in [
+            (available(1, true), "Update 1\n\n", open),
+            (available(3, true), "Update 1\nUpdate 2\nUpdate 3\n\n", open),
+            (
+                available(5, false),
+                "Update 1\nUpdate 2\nUpdate 3\nand 2 more\n\n",
+                DialogButtons::Close("Close"),
+            ),
+            (
+                restart(true),
+                "The system",
+                act("Later", "Update and restart"),
+            ),
+            (restart(false), "The update", act("Later", "Restart")),
         ] {
-            assert_eq!(dialog.focus_target(false), start);
-            assert_eq!(dialog.focus_target(true), after_action);
+            let text = system_update_text(&notice);
+            assert!(text.detail.unwrap().starts_with(start), "{start}");
+            assert_eq!(text.buttons, buttons);
         }
+    }
+
+    #[test]
+    fn restart_result_uses_the_new_state() {
+        let ready = |installs| Ok(Some(SystemUpdateNotice::RestartWaiting { installs }));
+        let refused = SystemRestartError::OtherUserSignedIn;
+        for (state, restart, title, part) in [
+            (
+                ready(true),
+                Some(Ok(())),
+                "Restart requested",
+                "open and the update installs",
+            ),
+            (
+                ready(false),
+                Some(Ok(())),
+                "Restart requested",
+                "stays open. Press",
+            ),
+            (
+                ready(true),
+                Some(Err(refused)),
+                RESTART_FAILED_TITLE,
+                "Another user",
+            ),
+            (Ok(None), None, "No restart needed", "No system update"),
+            (
+                Err(anyhow::anyhow!("denied")),
+                None,
+                RESTART_FAILED_TITLE,
+                "Try again later.",
+            ),
+        ] {
+            let StatusUpdateDialog::Notice(shown, detail) = restart_result_dialog(&state, restart)
+            else {
+                panic!("expected a result without an action");
+            };
+            assert_eq!(shown, title);
+            assert!(detail.unwrap().contains(part), "{part}");
+        }
+        // A changed update needs a new confirmation.
+        assert!(matches!(
+            restart_result_dialog(&ready(true), None),
+            StatusUpdateDialog::SystemUpdate(SystemUpdateNotice::RestartWaiting { .. })
+        ));
     }
 }

@@ -56,13 +56,6 @@ impl StatusConfigFile {
         }
     }
 
-    /// Reuse the original path with the startup requirement.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn config_for_reload(mut self) -> Self {
-        self.loaded = false;
-        self
-    }
-
     pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
