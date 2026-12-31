@@ -141,6 +141,7 @@ class DisplayState:
 
 class WindowsSession:
     def __init__(self, width: int, height: int) -> None:
+        self.started_apps: set[str] = set()
         # Pixels, not units of the display scale.
         per_monitor_v2 = ctypes.c_void_p(-4)
         user32.SetProcessDpiAwarenessContext(per_monitor_v2)
@@ -164,13 +165,27 @@ class WindowsSession:
         return dict(os.environ)
 
     def stop(self) -> None:
+        self.stop_reloaded_apps()
         user32.SystemParametersInfoW(SET_FOREGROUND_LOCK_TIMEOUT, 0, ctypes.c_void_p(self.focus_lock.value), 0)
         user32.ChangeDisplaySettingsW(None, 0)
+
+    def stop_reloaded_apps(self) -> None:
+        """Reload starts a new process on Windows, which outlives the one that the check started."""
+        script = (
+            "Get-CimInstance Win32_Process | ? ExecutablePath -eq $env:QA_APP"
+            " | % { Stop-Process -Force -Id $_.ProcessId; Wait-Process -ErrorAction Ignore -Id $_.ProcessId }"
+        )
+        for app in self.started_apps:
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                env={**os.environ, "QA_APP": app}, check=True, timeout=30,
+            )
 
     def before_app_start(self) -> None:
         pass
 
     def app_started(self, process: subprocess.Popen) -> None:
+        self.started_apps.add(str(Path(str(process.args[0])).resolve()))
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and process.poll() is None:
             if window := self.app_window(process.pid):

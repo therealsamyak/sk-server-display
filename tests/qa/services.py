@@ -224,23 +224,26 @@ def row_crop(frame: Path, name: tuple[int, int], *options: str) -> bytes:
     )
 
 
-def read_timer(frame: Path, name: tuple[int, int]) -> str:
-    """Digits of the timer in a row. The colon can be hidden, so it does not count."""
-    image = row_crop(frame, name, "-colorspace", "Gray", "-negate", "-resize", "300%", "png:-")
-    text = recognize_text(image, 7)
-    # A zero in this font has a dot, so it can look like one of these letters and signs.
-    digits = re.search(r"[a-z]\s+([0-9oO©®@]{1,2}\s?[:.]?\s?[0-9]{2})", text)
-    return re.sub(r"\D", "", re.sub("[oO©®@]+", "0", digits[1])) if digits else ""
+def read_timer(frame: Path, name: tuple[int, int]) -> list[str]:
+    """Digits of the timer in a row, read at several sizes. The colon can be hidden, so it does not count."""
+    readings = []
+    for percent in (300, 200, 400):
+        image = row_crop(frame, name, "-colorspace", "Gray", "-negate", "-resize", f"{percent}%", "png:-")
+        # A zero in this font has a dot, so it can look like one of these letters and signs.
+        digits = re.search(r"[a-z]\s+([0-9oO©®@]{1,2}\s?[:.]?\s?[0-9]{2})", recognize_text(image, 7))
+        readings.append(re.sub(r"\D", "", re.sub("[oO©®@]+", "0", digits[1])) if digits else "")
+    return readings
 
 
 def wait_for_timer(session: QaSession, frame: Path, name: str, *digits: str) -> tuple[int, int]:
     deadline = time.monotonic() + POLL_TIMEOUT
     while time.monotonic() < deadline:
         found = wait_for_card(session, frame, name)
-        if read_timer(frame, found[name]) in digits:
+        readings = read_timer(frame, found[name])
+        if any(reading in digits for reading in readings):
             return found[name]
         time.sleep(0.15)
-    raise DashboardCheckFailed(f"The timer does not show {digits} in {frame.name}: {read_timer(frame, found[name])!r}")
+    raise DashboardCheckFailed(f"The timer does not show {digits} in {frame.name}: {readings}")
 
 
 def row_frames(session: QaSession, frame: Path, name: tuple[int, int], count: int) -> set[bytes]:
