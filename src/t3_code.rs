@@ -23,7 +23,6 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gpui::{CursorStyle, RenderImage};
-use image::{Frame, RgbaImage};
 use serde_json::{Value, json};
 
 use chrome::{ChromeProcess, find_headless_chrome, start_headless_chrome};
@@ -766,15 +765,8 @@ impl ChromePipe {
 
 /// Converts a JPEG frame to a GPUI image. GPUI images are BGRA.
 fn decode_t3_frame(jpeg: &[u8]) -> Result<Arc<RenderImage>> {
-    let rgb = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?.into_rgb8();
-    // Add alpha and swap channels in one pass over the decoded RGB.
-    let mut bytes = Vec::with_capacity(rgb.len() / 3 * 4);
-    for &[r, g, b] in rgb.as_chunks::<3>().0 {
-        bytes.extend_from_slice(&[b, g, r, 255]);
-    }
-    let pixels =
-        RgbaImage::from_raw(rgb.width(), rgb.height(), bytes).context("invalid T3 frame size")?;
-    Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+    let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?;
+    Ok(crate::render_image::from_image(image))
 }
 
 fn page_report_event(report: &str) -> Option<T3ScreenEvent> {

@@ -9,6 +9,7 @@ mod fonts;
 mod metrics;
 mod platform;
 mod profile;
+mod render_image;
 mod scroll_bar;
 mod startup;
 mod t3_code;
