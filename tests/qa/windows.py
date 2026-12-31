@@ -167,6 +167,9 @@ class WindowsSession:
         user32.SystemParametersInfoW(SET_FOREGROUND_LOCK_TIMEOUT, 0, ctypes.c_void_p(self.focus_lock.value), 0)
         user32.ChangeDisplaySettingsW(None, 0)
 
+    def before_app_start(self) -> None:
+        pass
+
     def app_started(self, process: subprocess.Popen) -> None:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and process.poll() is None:
