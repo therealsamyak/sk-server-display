@@ -63,11 +63,11 @@ impl StatusPicker {
     fn picker_tabs(&self, cx: &mut Context<Self>) -> Div {
         let selected = match self.page {
             PickerPage::Gallery(GalleryKind::Presets) => "Presets",
-            PickerPage::Slideshows(_)
+            PickerPage::Slideshows
             | PickerPage::NameSlideshow(_)
             | PickerPage::Gallery(GalleryKind::AddToSlideshow) => "Slideshows",
             PickerPage::Gallery(GalleryKind::Own) | PickerPage::Import(_) => "Wallpapers",
-            PickerPage::Advanced(_) => "Advanced",
+            PickerPage::Advanced => "Advanced",
         };
         let tab = |label: &'static str, open: OpenPage| {
             choice_button(label, label, label == selected)
@@ -123,13 +123,13 @@ impl Render for StatusPicker {
         let page = match &self.page {
             PickerPage::Gallery(kind) => self.gallery(*kind, width, cx),
             PickerPage::Import(form) => self.import_editor(form, cx),
-            PickerPage::Slideshows(interval) => {
-                self.slideshows(self.slideshow_editor(interval, compact, cx), compact, cx)
+            PickerPage::Slideshows => {
+                self.slideshows(self.slideshow_editor(compact, cx), compact, cx)
             }
             PickerPage::NameSlideshow(form) => {
                 self.slideshows(Self::name_editor(form, cx), compact, cx)
             }
-            PickerPage::Advanced(page) => self.advanced_page(page, cx),
+            PickerPage::Advanced => self.advanced_page(&self.advanced, cx),
         };
         let save_error = self.save_error.clone();
         div()

@@ -225,14 +225,21 @@ impl StatusFeed {
     /// Continues after polls paused at `paused_at`. The missed polls do not make
     /// the feed offline: an old reading is stale until the next poll answers.
     pub(super) fn resume_after_pause(&mut self, paused_at: Instant) {
+        if self.freshness_at(paused_at).0 == FeedFreshness::Offline {
+            return;
+        }
         let interval = self.spec.poll_interval;
-        if self.freshness_at(paused_at).0 != FeedFreshness::Offline
-            && let Some(stale) = Instant::now().checked_sub(stale_after(interval))
-        {
-            self.silent_since = self.silent_since.max(stale);
+        let now = Instant::now();
+        let grace = if self.last_good.is_some() {
+            stale_after(interval)
+        } else {
+            Duration::ZERO
+        };
+        if let Some(resumed_at) = now.checked_sub(grace) {
+            self.silent_since = self.silent_since.max(resumed_at);
         }
         // The graphs have no time axis. Do not join samples across a long gap.
-        if paused_at.elapsed() >= interval * HOST_HISTORY_SAMPLES as u32 {
+        if now.saturating_duration_since(paused_at) >= interval * HOST_HISTORY_SAMPLES as u32 {
             self.history = HostHistory::default();
         }
     }
@@ -340,7 +347,7 @@ mod tests {
         for (has_reading, silent_before, pause, expected, keeps_history) in [
             (true, 0, 600, Stale, false),
             (true, 0, 0, Live, true),
-            (true, 40, 600, Offline, false),
+            (true, 40, 600, Offline, true),
             (false, 0, 600, Waiting, false),
             (false, 40, 600, Offline, false),
         ] {
@@ -354,6 +361,12 @@ mod tests {
             feed.resume_after_pause(paused_at);
             assert_eq!(feed.feed_freshness().0, expected, "{silent_before:?}");
             assert_eq!(!feed.history.cpu_percent.is_empty(), keeps_history);
+            if expected == Waiting {
+                let remaining = feed.feed_freshness().1.unwrap();
+                assert!(
+                    remaining > offline_after(feed.spec.poll_interval) - Duration::from_secs(1)
+                );
+            }
             // The server does not answer after the pause.
             feed.silent_since -= offline_after(feed.spec.poll_interval);
             assert_eq!(feed.feed_freshness().0, Offline);

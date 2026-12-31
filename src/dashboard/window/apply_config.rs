@@ -9,7 +9,7 @@ use std::{
 use anyhow::Context as _;
 use gpui::{AppContext as _, AsyncApp, Context, WeakEntity};
 
-use super::StatusDisplayApp;
+use super::{StatusDisplayApp, exit::RELOAD_FAILED};
 use crate::{
     config::{
         ConfigNotice, ConfigWatch, LOOK_INTERVAL, StatusConfig, StatusConfigFile, WatchedFiles,
@@ -60,6 +60,10 @@ impl StatusDisplayApp {
     /// Reads the files now, unless `read` only waits for an edit. Then looks at
     /// them about once per second, and applies the edits of other programs.
     pub(in crate::dashboard) fn read_config(&mut self, read: ConfigRead, cx: &mut Context<Self>) {
+        if read == ConfigRead::Reload && !cfg!(target_os = "linux") {
+            self.restart(cx);
+            return;
+        }
         // This read can be in the middle of a save, so the watch starts again.
         self.config_watch = ConfigWatch::default();
         self.config_task = cx.spawn(async move |app, cx| {
@@ -154,8 +158,8 @@ impl StatusDisplayApp {
     }
 
     pub(super) fn show_reload_error(&self, error: String, cx: &mut Context<Self>) {
-        log::warn!("Could not reload the app: {error}");
-        let dialog = StatusUpdateDialog::Notice("Could not reload the app", Some(error));
+        log::warn!("{RELOAD_FAILED}: {error}");
+        let dialog = StatusUpdateDialog::Notice(RELOAD_FAILED, Some(error));
         self.show_dialog(dialog, cx);
     }
 

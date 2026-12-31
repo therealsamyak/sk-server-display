@@ -13,7 +13,11 @@ use crate::{
     config::{StatusConfigFile, T3UsageConfig, UsageSource, default_status_config_path},
     dashboard::{LoadedConfig, StatusDisplayApp, StatusWindowSettings, bind_status_keys},
     metrics::agent_usage,
-    platform::{DisplaySelector, update::handle_app_update_worker},
+    platform::{
+        DisplaySelector,
+        relaunch::{report_start_error, startup_args, wait_for_predecessor},
+        update::handle_app_update_worker,
+    },
     profile::{export_profile, import_profile},
 };
 
@@ -73,20 +77,24 @@ pub(super) fn run() {
         return;
     }
     crate::startup::record_process_start();
-    let args = StatusDisplayArgs::parse();
+    let (reloading, args) = startup_args();
+    let args = StatusDisplayArgs::parse_from(args);
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         // The transport can log handshake credentials and private usage records at trace level.
         .filter_module("tungstenite", log::LevelFilter::Off)
         .filter_module("ureq", log::LevelFilter::Off)
         .filter_module("ureq_proto", log::LevelFilter::Off)
         .init();
-    if let Err(error) = run_task_or_dashboard(args) {
+    if let Err(error) = run_task_or_dashboard(args, reloading) {
+        if reloading {
+            report_start_error(&error);
+        }
         log::error!("{error:#}");
         std::process::exit(2);
     }
 }
 
-fn run_task_or_dashboard(args: StatusDisplayArgs) -> anyhow::Result<()> {
+fn run_task_or_dashboard(args: StatusDisplayArgs, reloading: bool) -> anyhow::Result<()> {
     let config = args.config;
     let task = args.task;
     if task.check_config {
@@ -109,7 +117,9 @@ fn run_task_or_dashboard(args: StatusDisplayArgs) -> anyhow::Result<()> {
             inherited_wayland_socket: inherited_wayland_socket(),
         };
         let config = LoadedConfig::load(StatusConfigFile::new(config))?;
-        open_dashboard(config, settings);
+        if !reloading || wait_for_predecessor()? {
+            open_dashboard(config, settings);
+        }
         Ok(())
     }
 }

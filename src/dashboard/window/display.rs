@@ -45,19 +45,35 @@ impl StatusDisplayApp {
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         use crate::platform::wayland::WaylandOutputWatch;
-        use gpui::Task;
+        use gpui::{AppContext as _, Task};
 
         if settings.inherited_wayland_socket || cx.compositor_name() != "Wayland" {
             return Task::ready(());
         }
-        let watch = match WaylandOutputWatch::start() {
-            Ok(watch) => watch,
-            Err(error) => {
-                log::debug!("cannot watch the Wayland displays: {error:#}");
-                return Task::ready(());
-            }
-        };
+        let connect = cx.background_spawn(async { WaylandOutputWatch::start() });
         cx.spawn(async move |app, cx| {
+            let initial_layout = async {
+                let watch = connect.await?;
+                let layout = watch.layouts.recv().await?;
+                Ok::<_, anyhow::Error>((watch, layout))
+            };
+            let timeout = async {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                anyhow::bail!("Timed out waiting for the Wayland output layout.");
+            };
+            let (watch, layout) = match futures_lite::future::race(initial_layout, timeout).await {
+                Ok(initial) => initial,
+                Err(error) => {
+                    log::debug!("Cannot watch the Wayland displays: {error:#}");
+                    return;
+                }
+            };
+            if app
+                .update(cx, |app, cx| app.apply_wayland_layout(layout, cx))
+                .is_err()
+            {
+                return;
+            }
             while let Ok(layout) = watch.layouts.recv().await {
                 let applied = app.update(cx, |app, cx| app.apply_wayland_layout(layout, cx));
                 if applied.is_err() {

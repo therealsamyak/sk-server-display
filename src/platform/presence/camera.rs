@@ -14,6 +14,8 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use async_channel::Sender;
+use futures_lite::future::{block_on, race};
+use gpui::BackgroundExecutor;
 use image::{RgbImage, imageops};
 
 mod capture;
@@ -81,8 +83,9 @@ pub(super) fn run_presence_camera(
     camera: Option<&str>,
     requests: &CameraRequests,
     signals: &Sender<CameraSignal>,
+    executor: &BackgroundExecutor,
 ) {
-    if let Err(error) = watch_camera(camera, requests, signals) {
+    if let Err(error) = watch_camera(camera, requests, signals, executor) {
         let text = error.to_string();
         if signals.send_blocking(CameraSignal::Failed(text)).is_ok() {
             log::warn!("camera sleep stopped: {error:#}");
@@ -94,6 +97,7 @@ fn watch_camera(
     camera: Option<&str>,
     requests: &CameraRequests,
     signals: &Sender<CameraSignal>,
+    executor: &BackgroundExecutor,
 ) -> Result<()> {
     // A camera read can block in the system. Two workers never hold the camera.
     static CAMERA_IN_USE: Mutex<()> = Mutex::new(());
@@ -133,11 +137,13 @@ fn watch_camera(
             preview: (requests.preview.load(Ordering::Relaxed)).then(|| small_copy(&frame)),
         })?;
         display_off = requests.display_off.load(Ordering::Relaxed);
-        std::thread::sleep(if display_off {
+        let pause = executor.timer(if display_off {
             DISPLAY_OFF_CHECK_INTERVAL
         } else {
             CHECK_INTERVAL
         });
+        // The camera closes at once when the session ends.
+        block_on(race(signals.closed(), pause));
     }
     Ok(())
 }

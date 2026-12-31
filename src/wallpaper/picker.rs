@@ -76,10 +76,9 @@ pub enum StatusPickerEvent {
 enum PickerPage {
     Gallery(GalleryKind),
     Import(ImportForm),
-    /// The selected slideshow and its time per wallpaper.
-    Slideshows(NumberForm<3>),
+    Slideshows,
     NameSlideshow(NameForm),
-    Advanced(AdvancedPage),
+    Advanced,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,6 +104,9 @@ pub struct StatusPicker {
     presets: Option<Arc<PresetFiles>>,
     /// The slideshow that the user selected last.
     playlist: PlaylistChoice,
+    /// Its time per wallpaper, which the user can still edit.
+    interval: NumberForm<3>,
+    advanced: AdvancedPage,
     presence: Entity<StatusPresence>,
     thumbnails: HashMap<PathBuf, Thumbnail>,
     thumbnail_loader: Task<()>,
@@ -148,6 +150,13 @@ impl StatusPicker {
                 Some(_) => PickerPage::Gallery(GalleryKind::Presets),
                 None => PickerPage::Gallery(GalleryKind::Own),
             },
+            interval: NumberForm::for_interval(
+                config
+                    .wallpapers
+                    .slideshow_interval(&PlaylistChoice::Favorites),
+                cx,
+            ),
+            advanced: AdvancedPage::new(&config.camera_sleep, &presence, cx),
             config,
             active,
             presets,
@@ -200,30 +209,48 @@ impl StatusPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let interval = self.config.wallpapers.slideshow_interval(&self.playlist);
         let old = std::mem::replace(&mut self.config, config);
         self.active = active;
         self.presets = presets;
-        let wallpapers = &self.config.wallpapers;
-        if wallpapers.slideshow(&self.playlist).is_none() {
-            self.playlist = PlaylistChoice::Favorites;
+        self.reconcile_playlist(&old.wallpapers);
+        if self.config.wallpapers.slideshow_interval(&self.playlist) != interval {
+            self.reset_interval(cx);
         }
-        match &mut self.page {
-            PickerPage::Gallery(GalleryKind::Presets) if self.presets.is_none() => {
-                self.set_page(PickerPage::Gallery(GalleryKind::Own), window, cx);
-            }
-            PickerPage::Slideshows(interval) => {
-                let minutes = wallpapers.slideshow_interval(&self.playlist);
-                if minutes != old.wallpapers.slideshow_interval(&self.playlist) {
-                    *interval = NumberForm::for_interval(minutes, cx);
-                }
-            }
-            PickerPage::Advanced(page) => {
-                page.show_changes(&old.camera_sleep, &self.config.camera_sleep, cx);
-            }
-            PickerPage::Gallery(_) | PickerPage::Import(_) | PickerPage::NameSlideshow(_) => {}
+        self.advanced
+            .show_changes(&old.camera_sleep, &self.config.camera_sleep, cx);
+        if matches!(self.page, PickerPage::Gallery(GalleryKind::Presets)) && self.presets.is_none()
+        {
+            self.set_page(PickerPage::Gallery(GalleryKind::Own), window, cx);
         }
         self.load_thumbnails(cx);
         cx.notify();
+    }
+
+    /// Restores the saved wallpapers after a failed edit, keeping any typed interval.
+    pub(crate) fn restore_saved_wallpapers(
+        &mut self,
+        wallpapers: WallpapersConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let old = std::mem::replace(&mut self.config.wallpapers, wallpapers);
+        self.reconcile_playlist(&old);
+        cx.notify();
+    }
+
+    fn reconcile_playlist(&mut self, old: &WallpapersConfig) {
+        let saved = &self.config.wallpapers;
+        if saved.slideshow(&self.playlist).is_none() {
+            // A renamed slideshow keeps its place, also if the rename failed.
+            let place = old
+                .slideshows
+                .iter()
+                .position(|list| list.name == self.playlist.slideshow_name());
+            let renamed = place.and_then(|place| saved.slideshows.get(place));
+            self.playlist = renamed.map_or(PlaylistChoice::Favorites, |list| {
+                PlaylistChoice::Custom(list.name.clone())
+            });
+        }
     }
 
     /// Shows a problem with a save above the current page.
@@ -267,7 +294,7 @@ impl StatusPicker {
     fn set_page(&mut self, page: PickerPage, window: &mut Window, cx: &mut Context<Self>) {
         self.search = Self::empty_search(cx);
         self.scroll = ScrollHandle::new();
-        let advanced = matches!(page, PickerPage::Advanced(_));
+        let advanced = matches!(page, PickerPage::Advanced);
         self.page = page;
         self.presence.update(cx, |presence, cx| {
             presence.set_presence_preview(advanced, cx);

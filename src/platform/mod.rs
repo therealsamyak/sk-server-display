@@ -5,6 +5,7 @@ mod display_windows;
 mod macos_fullscreen;
 mod power;
 mod presence;
+pub(crate) mod relaunch;
 pub(crate) mod release;
 mod system_update;
 pub(crate) mod update;

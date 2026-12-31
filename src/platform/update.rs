@@ -8,7 +8,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read, Seek as _, Write as _},
+    io::{self, Read, Seek as _},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -19,7 +19,12 @@ use std::{
 use anyhow::{Context as _, bail, ensure};
 use sha2::{Digest as _, Sha256};
 
-use super::release::ReleaseUpdate;
+use super::{
+    relaunch::{
+        commit_successor, report_start_error, start_successor, startup_args, wait_for_predecessor,
+    },
+    release::ReleaseUpdate,
+};
 
 const WORKER_ARG: &str = "--status-update-worker";
 const STAGED_BINARY: &str = "pending-build";
@@ -32,13 +37,14 @@ const PREVIOUS_BINARY: &str = if cfg!(windows) {
 const STAGE_PREFIX: &str = ".server-status-update-";
 /// File that the new build writes after its first frame, and the worker removes.
 const READY_MARKER: &str = "first-frame";
+const ACCEPTED_MARKER: &str = "update-accepted";
 pub(super) const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
 pub(super) const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
 
-/// A verified build beside the installed one. Dropping it removes the build.
+/// A verified build beside the installed one and its waiting update worker.
 pub(crate) struct PreparedAppUpdate {
+    signal: ChildStdin,
     folder: tempfile::TempDir,
-    executable: PathBuf,
 }
 
 /// Download and verify the release without changing the installed binary.
@@ -66,40 +72,24 @@ pub(crate) fn prepare_app_update(update: &ReleaseUpdate) -> anyhow::Result<Prepa
     fs::set_permissions(&staged, fs::metadata(&executable)?.permissions())?;
     fs::copy(&executable, folder.path().join(PREVIOUS_BINARY))
         .context("Could not prepare the update worker.")?;
-    Ok(PreparedAppUpdate { folder, executable })
+    let mut command = Command::new(folder.path().join(PREVIOUS_BINARY));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+        .arg(WORKER_ARG)
+        .arg(&executable)
+        .args(startup_args().1.skip(1));
+    let signal = start_successor(&mut command)?;
+    Ok(PreparedAppUpdate { signal, folder })
 }
 
 impl PreparedAppUpdate {
-    /// Start the worker, which installs the build when the returned signal closes.
-    /// Hold the signal until the application exits.
-    pub(crate) fn start_update_worker(self) -> anyhow::Result<ChildStdin> {
-        let mut command = Command::new(self.folder.path().join(PREVIOUS_BINARY));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut worker = command
-            .arg(WORKER_ARG)
-            .arg(&self.executable)
-            .args(env::args_os().skip(1))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("Could not start the update worker.")?;
-        let signal = worker
-            .stdin
-            .take()
-            .context("Could not open the update worker's exit signal.")?;
-        let mut output = worker
-            .stdout
-            .take()
-            .context("Could not open the output of the update worker.")?;
-        // The dashboard must not quit for a worker that the system stopped.
-        if output.read_exact(&mut [0]).is_err() {
-            let status = worker.wait()?;
-            bail!("The update worker stopped before it was ready ({status}).");
-        }
+    /// Commit the update worker and hand its exit signal to the dashboard.
+    pub(crate) fn commit(self) -> anyhow::Result<ChildStdin> {
+        let signal = commit_successor(self.signal)?;
         // The worker uses the folder now, and the new build removes it.
         let _folder = self.folder.keep();
         Ok(signal)
@@ -118,22 +108,32 @@ fn runs_as_systemd_service(groups: &str) -> bool {
             let old_format = || Some(line.split_once(":name=systemd:")?.1);
             line.strip_prefix("0::").or_else(old_format)
         })
-        .filter_map(|path| {
-            path.rsplit('/')
-                .find(|unit| unit.ends_with(".service") || unit.ends_with(".scope"))
-        })
-        .any(|unit| {
-            let autostart = unit.starts_with("app-") && unit.ends_with("@autostart.service");
-            unit.ends_with(".service") && !autostart
+        .any(|path| {
+            let mut units = path.rsplit('/');
+            let unit = units.find(|unit| unit.ends_with(".service") || unit.ends_with(".scope"));
+            let mut autostart = |unit: &str| {
+                let of_user = units.any(|unit| unit.starts_with("user@"));
+                of_user && unit.starts_with("app-") && unit.ends_with("@autostart.service")
+            };
+            unit.is_some_and(|unit| unit.ends_with(".service") && !autostart(unit))
         })
 }
 
 fn save_verified_build(
-    source: impl Read,
+    mut source: impl Read,
     destination: &Path,
     expected_sha256: &str,
     expected_size: u64,
 ) -> anyhow::Result<()> {
+    let mut header = [0; 4];
+    source
+        .read_exact(&mut header)
+        .context("Could not read the update executable.")?;
+    ensure!(
+        executable_header(header),
+        "Select a status display executable for this operating system."
+    );
+    let source = header.as_slice().chain(source);
     let mut file = File::options()
         .read(true)
         .write(true)
@@ -155,6 +155,18 @@ fn save_verified_build(
     Ok(())
 }
 
+fn executable_header(header: [u8; 4]) -> bool {
+    #[cfg(target_os = "windows")]
+    return header.starts_with(b"MZ");
+    #[cfg(target_os = "linux")]
+    return header == *b"\x7fELF";
+    #[cfg(target_os = "macos")]
+    return matches!(
+        u32::from_be_bytes(header),
+        0xfeedfacf | 0xcffaedfe | 0xcafebabe | 0xcafebabf
+    );
+}
+
 /// Run the staged update worker before starting GPUI.
 pub(crate) fn handle_app_update_worker() -> Option<anyhow::Result<()>> {
     let mut args = env::args_os().skip(1);
@@ -173,9 +185,10 @@ fn run_update_worker(target: &Path, args: &[OsString]) -> anyhow::Result<()> {
         .parent()
         .filter(|folder| is_update_staging(folder, target))
         .context("Invalid update staging folder.")?;
-    // The dashboard waits for this byte, and holds the input open until it exits.
-    io::stdout().write_all(b"\n")?;
-    io::copy(&mut io::stdin().lock(), &mut io::sink())?;
+    let _lock = lock_installation(target).inspect_err(report_start_error)?;
+    if !wait_for_predecessor()? {
+        return Ok(());
+    }
     let launch = || {
         let mut command = Command::new(target);
         command
@@ -197,10 +210,13 @@ fn run_update_worker(target: &Path, args: &[OsString]) -> anyhow::Result<()> {
     let Err(error) = started.and_then(|child| wait_for_update_window(child, staging)) else {
         return Ok(());
     };
-    replace_executable(&worker, target).with_context(|| {
-        let backup = worker.display();
-        format!("Could not restore the previous build at {backup}")
-    })?;
+    let restored = staging.join(STAGED_BINARY);
+    fs::copy(&worker, &restored)
+        .and_then(|_| replace_executable(&restored, target))
+        .with_context(|| {
+            let backup = worker.display();
+            format!("Could not restore the previous build at {backup}")
+        })?;
     report(format!(
         "The update could not start. The previous build was restored. {error}"
     ))
@@ -209,7 +225,16 @@ fn run_update_worker(target: &Path, args: &[OsString]) -> anyhow::Result<()> {
 fn wait_for_update_window(mut child: Child, staging: &Path) -> anyhow::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
-        if fs::remove_file(staging.join(READY_MARKER)).is_ok() {
+        let ready = staging.join(READY_MARKER);
+        if ready.is_file() {
+            if let Err(error) = File::create_new(staging.join(ACCEPTED_MARKER)) {
+                eprintln!("Could not record acceptance of the updated window: {error}");
+            }
+            if let Err(error) = fs::remove_file(ready)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("Could not remove the first frame marker: {error}");
+            }
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {
@@ -220,6 +245,18 @@ fn wait_for_update_window(mut child: Child, staging: &Path) -> anyhow::Result<()
     child.kill()?;
     child.wait()?;
     bail!("The updated build did not open a window within 30 seconds.")
+}
+
+/// Keeps two dashboards of one executable from updating it at the same time.
+fn lock_installation(target: &Path) -> anyhow::Result<File> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(target.with_file_name(".server-status-update.lock"))?;
+    lock.try_lock()
+        .context("Another status display update is in progress.")?;
+    Ok(lock)
 }
 
 /// Windows keeps the file of a closed app in use for a short time.
@@ -239,7 +276,11 @@ fn is_update_staging(folder: &Path, target: &Path) -> bool {
     let name = folder.file_name().and_then(OsStr::to_str);
     folder.is_absolute()
         && folder.parent() == target.parent()
-        && name.is_some_and(|name| name.starts_with(STAGE_PREFIX))
+        && name
+            .and_then(|name| name.strip_prefix(STAGE_PREFIX))
+            .is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
 }
 
 /// Acknowledge the restarted window and return any update failure to show.
@@ -264,16 +305,50 @@ pub(crate) fn finish_app_update() -> Option<String> {
     }
     thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(35);
-        // The worker removes the marker and then exits. Windows keeps its file until then.
-        while ready.exists() || fs::remove_dir_all(&folder).is_err() {
-            if Instant::now() > deadline {
-                log::warn!("Could not remove the temporary update folder.");
+        let accepted = folder.join(ACCEPTED_MARKER);
+        while ready.exists() && !accepted.exists() {
+            if Instant::now() >= deadline {
+                log::warn!("The update worker did not acknowledge the new window.");
                 return;
             }
             thread::sleep(Duration::from_millis(100));
         }
+        remove_update_staging(&folder);
     });
     error
+}
+
+fn remove_update_staging(folder: &Path) {
+    // Windows briefly keeps the worker executable in use. The older updater
+    // also used a separate backup and worker, so clean up their names too.
+    for _ in 0..50 {
+        for file in [
+            STAGED_BINARY,
+            PREVIOUS_BINARY,
+            "previous-build",
+            "update-worker",
+            "update-worker.exe",
+            "worker-ready",
+            "worker-error",
+            READY_MARKER,
+            ACCEPTED_MARKER,
+        ] {
+            if let Err(error) = fs::remove_file(folder.join(file))
+                && !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                )
+            {
+                log::debug!("Could not remove update file {file}: {error}");
+            }
+        }
+        match fs::remove_dir(folder) {
+            Ok(()) => return,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    log::warn!("Could not remove the temporary update folder.");
 }
 
 #[cfg(test)]
@@ -283,20 +358,37 @@ mod tests {
     #[test]
     fn saves_only_a_build_with_the_expected_bytes() {
         let folder = tempfile::tempdir().unwrap();
-        let build = b"test update bytes";
-        let sha256 = format!("{:x}", Sha256::digest(build));
+        #[cfg(target_os = "linux")]
+        let header = b"\x7fELF";
+        #[cfg(target_os = "windows")]
+        let header = b"MZ\0\0";
+        #[cfg(target_os = "macos")]
+        let header = b"\xfe\xed\xfa\xcf";
+        let build = [header.as_slice(), b"test update bytes"].concat();
+        let size = build.len() as u64;
+        let sha256 = format!("{:x}", Sha256::digest(&build));
         let wrong = "0".repeat(64);
         for (name, sha256, size, verified) in [
-            ("verified", &sha256, 17, true),
-            ("wrong digest", &wrong, 17, false),
-            ("too long", &sha256, 16, false),
-            ("too short", &sha256, 18, false),
+            ("verified", &sha256, size, true),
+            ("wrong digest", &wrong, size, false),
+            ("too long", &sha256, size - 1, false),
+            ("too short", &sha256, size + 1, false),
         ] {
             let path = folder.path().join(name);
             let saved = save_verified_build(build.as_slice(), &path, sha256, size);
             assert_eq!(saved.is_ok(), verified, "{name}");
         }
         assert_eq!(fs::read(folder.path().join("verified")).unwrap(), build);
+        let wrong_format = b"test update bytes";
+        let digest = format!("{:x}", Sha256::digest(wrong_format));
+        let error = save_verified_build(
+            wrong_format.as_slice(),
+            &folder.path().join("wrong format"),
+            &digest,
+            wrong_format.len() as u64,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("operating system"), "{error}");
     }
 
     #[cfg(target_os = "linux")]
@@ -310,6 +402,10 @@ mod tests {
             (format!("0::{user}/app-display.scope"), false),
             (format!("0::{user}/app-display@autostart.service"), false),
             (
+                "0::/system.slice/app-display@autostart.service".to_owned(),
+                true,
+            ),
+            (
                 "4:memory:/other.service\n1:name=systemd:/a.service".to_owned(),
                 true,
             ),
@@ -321,6 +417,16 @@ mod tests {
         ] {
             assert_eq!(runs_as_systemd_service(&groups), service, "{groups}");
         }
+    }
+
+    #[test]
+    fn only_one_worker_can_prepare_an_installation() {
+        let install = tempfile::tempdir().unwrap();
+        let target = install.path().join("app");
+        let lock = lock_installation(&target).unwrap();
+        assert!(lock_installation(&target).is_err());
+        drop(lock);
+        assert!(lock_installation(&target).is_ok());
     }
 
     #[test]

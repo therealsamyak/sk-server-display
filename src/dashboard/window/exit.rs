@@ -1,4 +1,4 @@
-//! Quits the app, or installs an update and restarts it.
+//! Quits the app, also to restart it or to install an update.
 
 use std::process::ChildStdin;
 
@@ -9,34 +9,39 @@ use crate::{
     dashboard::view::StatusUpdateDialog,
     platform::{
         StatusPresence,
+        relaunch::{commit_successor, start_reload},
         release::ReleaseUpdate,
         update::{PreparedAppUpdate, prepare_app_update},
     },
 };
 
+pub(super) const RELOAD_FAILED: &str = "Could not reload the app";
+
 pub(super) enum ExitState {
     Running,
-    /// Downloads and checks an update. A quit cancels it.
-    Updating {
+    /// Prepares an update or a restart. A quit cancels it.
+    Replacing {
         _task: Task<()>,
     },
     Quitting {
-        /// The update worker replaces the app when this closes with the process.
-        _update: Option<ChildStdin>,
+        /// The next process continues when this closes with the app.
+        _successor: Option<ChildStdin>,
     },
 }
 
 impl StatusDisplayApp {
     pub(in crate::dashboard) fn quit(&mut self, cx: &mut Context<Self>) {
-        self.quit_for_update(None, cx);
+        self.quit_for(None, cx);
     }
 
     /// Quits after camera sleep stops and a display that it turned off wakes.
-    fn quit_for_update(&mut self, update: Option<ChildStdin>, cx: &mut Context<Self>) {
+    fn quit_for(&mut self, successor: Option<ChildStdin>, cx: &mut Context<Self>) {
         if matches!(self.exit, ExitState::Quitting { .. }) {
             return;
         }
-        self.exit = ExitState::Quitting { _update: update };
+        self.exit = ExitState::Quitting {
+            _successor: successor,
+        };
         let presence = &self.parts.presence;
         let settle = presence.update(cx, StatusPresence::settle_display_for_exit);
         cx.spawn(async move |_, cx| {
@@ -67,27 +72,48 @@ impl StatusDisplayApp {
             cx.notify();
         });
         self.show_dialog(StatusUpdateDialog::Downloading, cx);
-        let prepared = cx.background_spawn(async move { prepare_app_update(&update) });
+        self.replace_process(
+            "Could not install the update",
+            move || prepare_app_update(&update),
+            PreparedAppUpdate::commit,
+            cx,
+        );
+    }
+
+    /// Starts the app in a new process, and quits when that one has its settings.
+    pub(super) fn restart(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.exit, ExitState::Running) {
+            return;
+        }
+        self.show_dialog(StatusUpdateDialog::Reloading, cx);
+        self.replace_process(RELOAD_FAILED, start_reload, commit_successor, cx);
+    }
+
+    /// Prepares the next process on another thread, then quits for it. After a
+    /// failure, the dashboard stays.
+    fn replace_process<P: Send + 'static>(
+        &mut self,
+        failure_title: &'static str,
+        prepare: impl FnOnce() -> anyhow::Result<P> + Send + 'static,
+        start: impl FnOnce(P) -> anyhow::Result<ChildStdin> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let prepared = cx.background_spawn(async move { prepare() });
         let task = cx.spawn(async move |app, cx| {
-            let started = prepared
-                .await
-                .and_then(PreparedAppUpdate::start_update_worker);
-            let updated = app.update(cx, |app, cx| match started {
-                Ok(worker) => app.quit_for_update(Some(worker), cx),
+            let started = prepared.await.and_then(start);
+            let replaced = app.update(cx, |app, cx| match started {
+                Ok(successor) => app.quit_for(Some(successor), cx),
                 Err(error) => {
-                    log::warn!("Could not install the update: {error:#}");
+                    log::warn!("{failure_title}: {error:#}");
                     app.exit = ExitState::Running;
-                    let dialog = StatusUpdateDialog::Notice(
-                        "Could not install the update",
-                        Some(format!("{error:#}")),
-                    );
-                    app.show_dialog(dialog, cx);
+                    let error = Some(format!("{error:#}"));
+                    app.show_dialog(StatusUpdateDialog::Notice(failure_title, error), cx);
                 }
             });
-            if let Err(error) = updated {
-                log::debug!("status display closed during an update: {error:#}");
+            if let Err(error) = replaced {
+                log::debug!("status display closed before its replacement: {error:#}");
             }
         });
-        self.exit = ExitState::Updating { _task: task };
+        self.exit = ExitState::Replacing { _task: task };
     }
 }

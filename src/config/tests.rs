@@ -379,14 +379,14 @@ fn a_save_changes_only_its_key_and_keeps_the_rest() {
             r#"items = ["lake", "yolanda-kokomi"]"#,
             r#"items = ["yolanda-kokomi"]"#,
         ),
-        // The comment behind a removed key goes with it, but not the ones above it.
+        // Both comments stay when their key is removed.
         (
             |config| {
                 config.wallpapers.play = None;
                 config.wallpapers.slideshows.clear();
             },
             "play = \"Night\" # until spring\n",
-            "",
+            "# until spring\n",
         ),
         (
             |config| {
@@ -405,7 +405,7 @@ fn a_save_changes_only_its_key_and_keeps_the_rest() {
     for (change, old, new) in edits {
         assert!(FULL.contains(old), "{old}");
         let mut expected = FULL.replace(old, new);
-        if new.is_empty() {
+        if new == "# until spring\n" {
             let list = expected.find("\n[[wallpapers.slideshows]]").unwrap();
             expected.replace_range(list..expected.find("# The end").unwrap(), "");
         }
@@ -426,7 +426,7 @@ fn a_save_changes_only_its_key_and_keeps_the_rest() {
         config.wallpapers.slideshows.remove(0);
     });
     let expected = format!(
-        "\u{feff}window.fullscreen = true\nwindow.hide_app_icon = true\n# x = 1\n\n{list} 'B'\n"
+        "\u{feff}window.fullscreen = true\nwindow.hide_app_icon = true\n# x = 1\n# Mine\n\n{list} 'B'\n"
     );
     assert_eq!(saved, expected);
 }
@@ -457,10 +457,8 @@ fn each_configuration_can_change_into_each_other_one() {
         };
         let saved = edit::edit_status_config(from, &old, &new)
             .unwrap_or_else(|error| panic!("{from}\n---\n{to}\n{error:#}"));
-        // A comment goes away only with a removed key.
-        let removes_nothing = [texts[1], EXAMPLE].contains(&from);
         for comment in from.lines().filter(|line| line.starts_with('#')) {
-            assert!(!removes_nothing || saved.contains(comment), "{saved}");
+            assert!(saved.contains(comment), "{comment} is missing in {saved}");
         }
     }
 }
@@ -484,6 +482,53 @@ fn the_first_change_creates_the_default_file() {
 }
 
 #[test]
+fn a_removed_key_leaves_all_its_comments() {
+    type Change = fn(&mut StatusConfig);
+    let edits: [(&str, Change, &str); 4] = [
+        (
+            "[wallpapers]\n# presets = \"wallpapers\"\nplay = \"all\" # my note\n",
+            |config| {
+                config.wallpapers.play = None;
+                config.wallpapers.show = Some(WallpaperId::from_text("hills"));
+            },
+            "[wallpapers]\n# presets = \"wallpapers\"\n# my note\nshow = \"hills\"\n",
+        ),
+        (
+            "[camera_sleep]\nenabled = true\n\n# In the office\n[camera_sleep.active_hours]\n\
+             start = \"08:00\" # early\nend = \"17:00\"\n",
+            |config| config.camera_sleep.active_hours = None,
+            "# In the office\n# early\n[camera_sleep]\nenabled = true\n",
+        ),
+        (
+            "[camera_sleep]\nenabled = true\n# In the office\nactive_hours = {} # local time\n",
+            |config| config.camera_sleep.active_hours = None,
+            "[camera_sleep]\nenabled = true\n# In the office\n# local time\n",
+        ),
+        (
+            "[wallpapers]\nfavorites = [\n  # home\n  \"hills\", # sea\n  \"plain\",\n]\n",
+            |config| {
+                config.wallpapers.favorites.remove(0);
+            },
+            "[wallpapers]\nfavorites = [\n  # home\n # sea\n  \"plain\",\n]\n",
+        ),
+    ];
+    for (text, change, expected) in edits {
+        assert_eq!(save(text, change), expected);
+    }
+}
+
+#[test]
+fn editing_an_inline_slideshow_keeps_comments_inside_its_items() {
+    let text = "[wallpapers]\nslideshows = [{ name = 'Night', items = [\n  'hills', # hill\n  'plain',\n] }]\n";
+    let saved = save(text, |config| {
+        config.wallpapers.slideshows[0].name = "Day".into()
+    });
+    assert_eq!(saved, text.replace("'Night'", "\"Day\""));
+    let saved = save(text, |config| config.wallpapers.slideshows.clear());
+    assert!(saved.contains("# hill"), "{saved}");
+}
+
+#[test]
 fn a_removed_key_leaves_the_commented_settings_above_it() {
     let hint = "# presets = \"wallpapers\"\n";
     let above = format!("[wallpapers]\n{hint}play = \"all\"\n");
@@ -498,7 +543,7 @@ fn a_removed_key_leaves_the_commented_settings_above_it() {
         format!("[wallpapers]\n{hint}{show_line}")
     );
     let stop = |config: &mut StatusConfig| config.wallpapers.play = None;
-    assert_eq!(save(&above, stop), format!("[wallpapers]\n{hint}"));
+    assert_eq!(save(&above, stop), format!("{hint}[wallpapers]\n"));
     let kept = format!("[wallpapers]\ninterval_minutes = 5\n{hint}");
     assert_eq!(save(&below, stop), kept);
 }

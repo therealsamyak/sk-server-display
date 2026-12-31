@@ -108,7 +108,10 @@ impl StatusPresence {
         let (sender, signals) = async_channel::bounded(8);
         let camera = self.settings.camera.clone();
         let requests = self.requests.clone();
-        std::thread::spawn(move || run_presence_camera(camera.as_deref(), &requests, &sender));
+        let executor = cx.background_executor().clone();
+        std::thread::spawn(move || {
+            run_presence_camera(camera.as_deref(), &requests, &sender, &executor);
+        });
         signals
     }
 

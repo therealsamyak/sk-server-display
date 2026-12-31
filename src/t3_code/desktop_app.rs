@@ -4,6 +4,7 @@
 use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,9 @@ const REMOVED_ENVIRONMENT: [&str; 8] = [
 /// Origin of the T3 Code server. Opens the desktop app if there is none, and
 /// calls `on_start` first.
 pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<String> {
+    // A window that opens while the app starts waits for that start.
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(origin) = running_t3_server(t3_home) {
         return Ok(origin);
     }

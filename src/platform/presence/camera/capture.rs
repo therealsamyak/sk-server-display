@@ -97,14 +97,16 @@ pub(super) fn open_camera(
 ) -> Result<Box<dyn FnMut() -> Result<RgbImage>>> {
     // QA replaces the image file to make a person arrive or leave.
     #[cfg(debug_assertions)]
-    if std::env::var_os(super::discovery::FIXTURE).is_some() {
-        let path = std::env::var_os("STATUS_DISPLAY_CAMERA_FRAME")
-            .ok_or_else(|| camera_error("fixture cameras do not open"))?;
+    if let Some(path) = std::env::var_os("STATUS_DISPLAY_CAMERA_FRAME") {
         return Ok(Box::new(move || {
             image::open(&path)
                 .map(image::DynamicImage::into_rgb8)
                 .map_err(camera_error)
         }));
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os(super::discovery::FIXTURE).is_some() {
+        return Err(camera_error("fixture cameras do not open"));
     }
     // macOS lists both ends of each frame rate range but opens only the top end, so the
     // first listed format can fail. The highest rate always opens.

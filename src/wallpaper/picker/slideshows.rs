@@ -51,19 +51,21 @@ impl StatusPicker {
         list.map_or(&[], |list| list.items)
     }
 
-    pub(super) fn slideshow_page(&self, cx: &mut Context<Self>) -> PickerPage {
+    /// Shows the saved interval of the selected slideshow.
+    pub(super) fn reset_interval(&mut self, cx: &mut Context<Self>) {
         let interval = self.config.wallpapers.slideshow_interval(&self.playlist);
-        PickerPage::Slideshows(NumberForm::for_interval(interval, cx))
+        self.interval = NumberForm::for_interval(interval, cx);
     }
 
     pub(super) fn open_slideshows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_page(self.slideshow_page(cx), window, cx);
+        self.set_page(PickerPage::Slideshows, window, cx);
     }
 
     /// Keeps the keyboard focus on the button of the slideshow.
     fn select_slideshow(&mut self, choice: PlaylistChoice, cx: &mut Context<Self>) {
         self.playlist = choice;
-        self.page = self.slideshow_page(cx);
+        self.page = PickerPage::Slideshows;
+        self.reset_interval(cx);
         self.scroll.set_offset(Default::default());
         cx.notify();
     }
@@ -91,11 +93,8 @@ impl StatusPicker {
 
     /// The typed interval. Shows a hint if it is not valid.
     fn checked_interval(&mut self, cx: &mut Context<Self>) -> Option<NonZeroU32> {
-        let PickerPage::Slideshows(form) = &mut self.page else {
-            return None;
-        };
         cx.notify();
-        form.check(interval_minutes, INTERVAL_HINT, cx)
+        self.interval.check(interval_minutes, INTERVAL_HINT, cx)
     }
 
     fn save_interval(&mut self, cx: &mut Context<Self>) {
@@ -177,6 +176,7 @@ impl StatusPicker {
             },
             cx,
         );
+        self.reset_interval(cx);
         self.open_slideshows(window, cx);
     }
 
@@ -239,12 +239,7 @@ impl StatusPicker {
             .child(picker_scroll_bar("slideshow-scroll-bar", &self.scroll))
     }
 
-    pub(super) fn slideshow_editor(
-        &self,
-        interval: &NumberForm<3>,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn slideshow_editor(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let grid = wallpaper_grid(if compact { 2 } else { 4 });
         let all: Vec<_>;
         let items = if self.playlist == PlaylistChoice::All {
@@ -302,7 +297,7 @@ impl StatusPicker {
                 .child(heading)
                 .child(wrapping_picker_row().children(rename).child(play)),
         )
-        .child(interval.editor("Time per wallpaper", save))
+        .child(self.interval.editor("Time per wallpaper", save))
         .child(self.play_order(items, grid, cx))
     }
 

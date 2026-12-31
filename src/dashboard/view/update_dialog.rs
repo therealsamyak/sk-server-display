@@ -31,6 +31,7 @@ pub(in crate::dashboard) enum StatusUpdateDialog {
     /// Update of this app.
     Available(ReleaseUpdate),
     Downloading,
+    Reloading,
     /// System update that waits for the user.
     SystemUpdate(SystemUpdateNotice),
     /// The dashboard asks the system for the restart.
@@ -82,6 +83,7 @@ impl StatusUpdateDialog {
                 DialogButtons::CloseOrAct("Cancel", "Update and restart"),
             ),
             Self::Downloading => ("Downloading update…".into(), None, DialogButtons::None),
+            Self::Reloading => ("Reloading app…".into(), None, DialogButtons::None),
             Self::SystemUpdate(notice) => return system_update_text(notice),
             Self::SystemRestarting => ("Requesting the restart…".into(), None, DialogButtons::None),
             Self::Notice(title, detail) => {
@@ -344,6 +346,7 @@ impl StatusView {
             }
             Some(
                 StatusUpdateDialog::Downloading
+                | StatusUpdateDialog::Reloading
                 | StatusUpdateDialog::SystemRestarting
                 | StatusUpdateDialog::Notice(..),
             )

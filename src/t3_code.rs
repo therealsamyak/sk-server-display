@@ -28,6 +28,7 @@ use serde::{
     de::{DeserializeOwned, IgnoredAny},
 };
 use serde_json::json;
+use url::form_urlencoded;
 
 #[cfg(target_os = "linux")]
 pub(crate) use desktop_app::find_program;
@@ -509,10 +510,7 @@ impl Browser {
             "fetch('{origin}/api/auth/session').then(reply => reply.json()).then(session => session.authenticated)"
         )))?;
         if session.result.value != true {
-            let link = t3_pairing_url(origin)?;
-            // An open pairing page ignores the token of a new link, so leave it first.
-            self.navigate("about:blank".to_owned())?;
-            self.navigate(link)?;
+            self.sign_in(origin)?;
         }
         self.log_step("signed in");
         loop {
@@ -524,6 +522,29 @@ impl Browser {
                 None => return Ok(()),
             }
         }
+    }
+
+    /// Signs in with a new one-time link and loads the interface again.
+    fn sign_in(&mut self, origin: &str) -> Result<()> {
+        let link = t3_pairing_url(origin)?;
+        // The pairing page of T3 Code sends the token in the same way, but it loads
+        // the whole interface for that.
+        let token = link.split_once('#').and_then(|(_, values)| {
+            form_urlencoded::parse(values.as_bytes()).find(|(name, _)| name == "token")
+        });
+        if let Some((_, token)) = token {
+            let body = json!(json!({"credential": token}).to_string());
+            let accepted: Evaluated = self.call(evaluate(format!(
+                "fetch('{origin}/api/auth/browser-session', {{method: 'POST', headers: {{'content-type': 'application/json'}}, body: {body}}}).then(reply => reply.ok)"
+            )))?;
+            if accepted.result.value == true {
+                return self.navigate(origin.to_owned());
+            }
+        }
+        // Another version of T3 Code can need its own page. An open pairing page
+        // ignores the token of a new link, so leave it first.
+        self.navigate("about:blank".to_owned())?;
+        self.navigate(link)
     }
 
     fn prepare_tab(&mut self) -> Result<()> {

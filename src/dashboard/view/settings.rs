@@ -171,7 +171,14 @@ impl StatusView {
             }
         };
         if saved.is_err() {
-            self.show_config_in_settings(window, cx);
+            if matches!(event, StatusPickerEvent::ChangeWallpapers(_)) {
+                let wallpapers = carousel.read(cx).config.wallpapers.clone();
+                picker.update(cx, |picker, cx| {
+                    picker.restore_saved_wallpapers(wallpapers, cx)
+                });
+            } else {
+                self.show_config_in_settings(window, cx);
+            }
         }
         let error = saved.err().map(|error| format!("{error:#}"));
         picker.update(cx, |picker, cx| picker.set_save_error(error, cx));

@@ -3,9 +3,14 @@
 //! GPUI has only the integer scale of an output, so its bounds are wrong with a
 //! fractional scale. It also does not tell whether layer shell works.
 
-use std::{collections::HashMap, net::Shutdown, os::fd::AsFd as _, os::unix::net::UnixStream};
+use std::{
+    collections::{HashMap, HashSet},
+    net::Shutdown,
+    os::fd::AsFd as _,
+    os::unix::net::UnixStream,
+};
 
-use gpui::{Bounds, Pixels, point, px, size};
+use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 use uuid::Uuid;
 use wayland_client::{
     Connection, Dispatch, Proxy as _, QueueHandle, delegate_noop,
@@ -65,19 +70,17 @@ fn follow_outputs(
     let mut outputs = Outputs {
         manager: globals.bind(&handle, 1..=3, ()).ok(),
         outputs: HashMap::new(),
+        layer_shells: HashSet::new(),
     };
-    let list = globals.contents().clone_list();
-    for global in &list {
-        outputs.add_output(globals.registry(), global, &handle);
+    for global in globals.contents().clone_list() {
+        outputs.add_global(globals.registry(), &global, &handle);
     }
-    // Version 4 has the keyboard mode that the dashboard needs.
-    let layer_shell = list
-        .iter()
-        .any(|global| global.interface == "zwlr_layer_shell_v1" && global.version >= 4);
     queue.roundtrip(&mut outputs)?;
+    for output in outputs.outputs.values_mut() {
+        output.commit_bounds();
+    }
     loop {
-        // A change can arrive in parts. The dashboard waits for the last one.
-        layouts.send_blocking(outputs.layout(layer_shell))?;
+        layouts.send_blocking(outputs.layout())?;
         queue.blocking_dispatch(&mut outputs)?;
     }
 }
@@ -86,17 +89,36 @@ struct Outputs {
     manager: Option<ZxdgOutputManagerV1>,
     /// Outputs by the name of their global.
     outputs: HashMap<u32, Output>,
+    layer_shells: HashSet<u32>,
 }
 
 struct Output {
     output: WlOutput,
     logical: ZxdgOutputV1,
     name: Option<String>,
-    bounds: Bounds<Pixels>,
+    origin: Option<Point<Pixels>>,
+    size: Option<Size<Pixels>>,
+    bounds: Option<Bounds<Pixels>>,
+}
+
+impl Output {
+    fn commit_bounds(&mut self) {
+        self.bounds = self
+            .origin
+            .zip(self.size)
+            .map(|(origin, size)| Bounds::new(origin, size));
+    }
+
+    fn uses_wl_done(&self) -> bool {
+        self.logical.version() >= 3
+    }
 }
 
 impl Outputs {
-    fn add_output(&mut self, registry: &WlRegistry, global: &Global, handle: &QueueHandle<Self>) {
+    fn add_global(&mut self, registry: &WlRegistry, global: &Global, handle: &QueueHandle<Self>) {
+        if global.interface == "zwlr_layer_shell_v1" && global.version >= 4 {
+            self.layer_shells.insert(global.name);
+        }
         if let Some(manager) = &self.manager
             && global.interface == WlOutput::interface().name
         {
@@ -106,21 +128,23 @@ impl Outputs {
                 output,
                 logical,
                 name: None,
-                bounds: Bounds::default(),
+                origin: None,
+                size: None,
+                bounds: None,
             };
             self.outputs.insert(global.name, output);
         }
     }
 
-    fn layout(&self, layer_shell: bool) -> WaylandOutputLayout {
+    fn layout(&self) -> WaylandOutputLayout {
         let bounds = self.outputs.values().filter_map(|output| {
             // GPUI derives the stable display ID from the Wayland output name.
             let id = Uuid::new_v5(&Uuid::NAMESPACE_DNS, output.name.as_ref()?.as_bytes());
-            (!output.bounds.is_empty()).then_some((id, output.bounds))
+            Some((id, output.bounds?))
         });
         WaylandOutputLayout {
             bounds: bounds.collect(),
-            layer_shell,
+            layer_shell: !self.layer_shells.is_empty(),
         }
     }
 }
@@ -147,15 +171,17 @@ impl Dispatch<WlRegistry, GlobalListContents> for Outputs {
                 interface,
                 version,
             };
-            state.add_output(registry, &global, handle);
-        } else if let wl_registry::Event::GlobalRemove { name } = event
-            && let Some(Output {
+            state.add_global(registry, &global, handle);
+        } else if let wl_registry::Event::GlobalRemove { name } = event {
+            state.layer_shells.remove(&name);
+            if let Some(Output {
                 output, logical, ..
             }) = state.outputs.remove(&name)
-        {
-            logical.destroy();
-            if output.version() >= 3 {
-                output.release();
+            {
+                logical.destroy();
+                if output.version() >= 3 {
+                    output.release();
+                }
             }
         }
     }
@@ -170,10 +196,13 @@ impl Dispatch<WlOutput, u32> for Outputs {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(output) = state.outputs.get_mut(id)
-        {
+        let Some(output) = state.outputs.get_mut(id) else {
+            return;
+        };
+        if let wl_output::Event::Name { name } = event {
             output.name = Some(name);
+        } else if matches!(event, wl_output::Event::Done) && output.uses_wl_done() {
+            output.commit_bounds();
         }
     }
 }
@@ -190,10 +219,21 @@ impl Dispatch<ZxdgOutputV1, u32> for Outputs {
         let Some(output) = state.outputs.get_mut(id) else {
             return;
         };
-        if let zxdg_output_v1::Event::LogicalPosition { x, y } = event {
-            output.bounds.origin = point(px(x as f32), px(y as f32));
-        } else if let zxdg_output_v1::Event::LogicalSize { width, height } = event {
-            output.bounds.size = size(px(width as f32), px(height as f32));
+        if let zxdg_output_v1::Event::Name { name } = event {
+            output.name = Some(name);
+        } else if let zxdg_output_v1::Event::LogicalPosition { x, y } = event {
+            output.origin = Some(point(px(x as f32), px(y as f32)));
+        } else if let zxdg_output_v1::Event::LogicalSize { width, height } = event
+            && width > 0
+            && height > 0
+        {
+            output.size = Some(size(px(width as f32), px(height as f32)));
+        } else if matches!(event, zxdg_output_v1::Event::Done) && !output.uses_wl_done() {
+            output.commit_bounds();
+        }
+        // Old wl_output objects have no done event.
+        if output.uses_wl_done() && output.output.version() < 2 {
+            output.commit_bounds();
         }
     }
 }

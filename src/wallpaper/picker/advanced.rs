@@ -3,7 +3,8 @@
 use std::num::NonZeroU32;
 
 use gpui::{
-    App, Context, Div, ObjectFit, SharedString, StyledImage as _, div, img, prelude::*, px, rgb,
+    App, Context, Div, Entity, ObjectFit, SharedString, StyledImage as _, div, img, prelude::*, px,
+    rgb,
 };
 
 use super::{PickerPage, StatusPicker, StatusPickerEvent, controls::*};
@@ -34,6 +35,18 @@ pub(super) struct AdvancedPage {
 }
 
 impl AdvancedPage {
+    pub(super) fn new(
+        settings: &CameraSleepConfig,
+        presence: &Entity<StatusPresence>,
+        cx: &mut App,
+    ) -> Self {
+        let hours = presence.read(cx).last_active_hours();
+        Self {
+            timeout: timeout_form(settings.absence_timeout_seconds, cx),
+            active_hours: active_hours_form(hours, cx),
+        }
+    }
+
     /// Shows settings that changed in the file or that a failed save did not keep.
     pub(super) fn show_changes(
         &mut self,
@@ -102,13 +115,7 @@ fn camera_labels(names: &[&str]) -> Vec<String> {
 
 impl StatusPicker {
     pub(super) fn open_advanced(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let hours = self.presence.read(cx).last_active_hours();
-        let timeout = self.config.camera_sleep.absence_timeout_seconds;
-        let page = AdvancedPage {
-            timeout: timeout_form(timeout, cx),
-            active_hours: active_hours_form(hours, cx),
-        };
-        self.set_page(PickerPage::Advanced(page), window, cx);
+        self.set_page(PickerPage::Advanced, window, cx);
         self.presence
             .update(cx, StatusPresence::refresh_presence_cameras);
     }
@@ -125,9 +132,7 @@ impl StatusPicker {
     }
 
     fn save_active_hours(&mut self, cx: &mut Context<Self>) {
-        let PickerPage::Advanced(page) = &mut self.page else {
-            return;
-        };
+        let page = &mut self.advanced;
         cx.notify();
         if let Some(hours) = page.active_hours.check(active_hours, ACTIVE_HOURS_HINT, cx) {
             page.active_hours = active_hours_form(hours, cx);
@@ -136,9 +141,7 @@ impl StatusPicker {
     }
 
     fn save_timeout(&mut self, cx: &mut Context<Self>) {
-        let PickerPage::Advanced(page) = &mut self.page else {
-            return;
-        };
+        let page = &mut self.advanced;
         cx.notify();
         if let Some(timeout) = page.timeout.check(timeout_seconds, TIMEOUT_HINT, cx) {
             page.timeout = timeout_form(timeout, cx);

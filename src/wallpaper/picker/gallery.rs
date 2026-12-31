@@ -19,8 +19,8 @@ impl StatusPicker {
     fn next_thumbnail(&self, cx: &App) -> Option<PathBuf> {
         let page = match self.page {
             PickerPage::Gallery(kind) => self.gallery_entries(kind, cx),
-            PickerPage::Slideshows(_) => self.selected_items().to_vec(),
-            PickerPage::Import(_) | PickerPage::NameSlideshow(_) | PickerPage::Advanced(_) => {
+            PickerPage::Slideshows => self.selected_items().to_vec(),
+            PickerPage::Import(_) | PickerPage::NameSlideshow(_) | PickerPage::Advanced => {
                 Vec::new()
             }
         };

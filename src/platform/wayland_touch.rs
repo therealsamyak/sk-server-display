@@ -158,7 +158,13 @@ impl TouchSeat {
 
     fn release_touch(&mut self) -> bool {
         let touch = self.touch.take();
-        touch.inspect(WlTouch::release).is_some()
+        touch
+            .inspect(|touch| {
+                if touch.version() >= 3 {
+                    touch.release();
+                }
+            })
+            .is_some()
     }
 
     fn send(&self, touch: WaylandTouch) {
@@ -191,10 +197,9 @@ impl Dispatch<WlRegistry, ()> for TouchSeat {
         } = event
             && interface == WlSeat::interface().name
             // Version 3 can release a touch object. Later versions add nothing used here.
-            && version >= 3
             && state.seat.is_none()
         {
-            state.seat = Some(registry.bind(name, 3, queue, ()));
+            state.seat = Some(registry.bind(name, version.min(3), queue, ()));
         }
     }
 }
