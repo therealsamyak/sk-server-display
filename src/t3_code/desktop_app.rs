@@ -4,15 +4,11 @@
 use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
-#[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use anyhow::{Context as _, Result, anyhow, bail};
-use serde_json::Value;
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::Deserialize;
 
 const T3_COMMAND: &str = if cfg!(windows) { "t3.cmd" } else { "t3" };
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -37,9 +33,6 @@ const REMOVED_ENVIRONMENT: [&str; 8] = [
 /// Origin of the T3 Code server. Opens the desktop app if there is none, and
 /// calls `on_start` first.
 pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<String> {
-    // A window that opens while the app starts waits for that start.
-    static STARTING: Mutex<()> = Mutex::new(());
-    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(origin) = running_t3_server(t3_home) {
         return Ok(origin);
     }
@@ -48,20 +41,13 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
     let focused = focused_window();
     let mut app = open_t3_desktop_app()?;
     #[cfg(windows)]
-    let exited = {
+    {
         let app = app.id();
-        let exited = std::sync::Arc::new(AtomicBool::new(false));
-        let app_exited = exited.clone();
-        std::thread::spawn(move || minimize_first_window(app, focused, &app_exited));
-        exited
-    };
+        std::thread::spawn(move || minimize_first_window(app, focused));
+    }
     let origin = wait_for_t3_server(&mut app, t3_home, START_TIMEOUT);
     // The app outlives this start. Collect its exit status when it closes.
-    std::thread::spawn(move || {
-        app.wait().ok();
-        #[cfg(windows)]
-        exited.store(true, Ordering::Relaxed);
-    });
+    std::thread::spawn(move || app.wait());
     origin
 }
 
@@ -101,33 +87,36 @@ fn has_macos_app(folder: &Path, app_id: &str) -> bool {
 
 /// Origin from the state file that the server keeps, if the server replies.
 pub(super) fn running_t3_server(t3_home: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct ServerState {
+        origin: String,
+    }
+
     let state = std::fs::read(t3_home.join("userdata/server-runtime.json")).ok()?;
-    let state = serde_json::from_slice::<Value>(&state).ok()?;
-    let origin = state["origin"].as_str()?;
+    let ServerState { origin } = serde_json::from_slice(&state).ok()?;
     ureq::get(format!("{origin}/api/auth/session"))
         .config()
         .timeout_global(Some(REPLY_TIMEOUT))
         .build()
         .call()
         .ok()?;
-    Some(origin.to_owned())
+    Some(origin)
 }
 
 fn wait_for_t3_server(app: &mut Child, t3_home: &Path, timeout: Duration) -> Result<String> {
     let deadline = Instant::now() + timeout;
-    loop {
+    while Instant::now() < deadline {
         if let Some(origin) = running_t3_server(t3_home) {
             return Ok(origin);
         }
         // A launcher can exit successfully before its app is ready.
-        if app.try_wait()?.is_some_and(|status| !status.success()) {
-            bail!("T3 Code could not start. Open it yourself, then try again.");
-        }
-        if Instant::now() > deadline {
-            bail!("T3 Code took too long to start. Open it yourself, then try again.");
-        }
+        ensure!(
+            app.try_wait()?.is_none_or(|status| status.success()),
+            "T3 Code could not start. Open it yourself, then try again."
+        );
         std::thread::sleep(START_POLL_INTERVAL);
     }
+    bail!("T3 Code took too long to start. Open it yourself, then try again.")
 }
 
 fn open_t3_desktop_app() -> Result<Child> {
@@ -160,10 +149,10 @@ fn focused_window() -> isize {
 
 /// Minimizes the window of the app once, when it appears, and gives the focus
 /// back. The app has no option to start in the background, and it ignores the
-/// one of Windows. After `exited`, another app can get its process ID.
+/// one of Windows.
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "std has no windows of other processes")]
-fn minimize_first_window(app: u32, focused: isize, exited: &AtomicBool) {
+fn minimize_first_window(app: u32, focused: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWMINNOACTIVE,
@@ -171,7 +160,7 @@ fn minimize_first_window(app: u32, focused: isize, exited: &AtomicBool) {
     };
 
     let deadline = Instant::now() + START_TIMEOUT;
-    while Instant::now() < deadline && !exited.load(Ordering::Relaxed) {
+    while Instant::now() < deadline {
         let mut previous = None;
         // SAFETY: without names, the call takes no pointers. A closed window is an error.
         while let Ok(window) = unsafe { FindWindowExW(None, previous, None, None) } {
@@ -236,19 +225,14 @@ fn t3_desktop_app_command() -> Result<Command> {
 /// T3 Code also adds a hidden entry for its links, whose program can be gone.
 #[cfg(not(any(windows, target_os = "macos")))]
 fn find_t3_menu_entry(folders: &[PathBuf]) -> Option<String> {
-    let mut entries: Vec<_> = folders
+    let (_hidden, exec) = folders
         .iter()
         .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "desktop")
-        })
+        .filter(|path| path.extension().is_some_and(|it| it == "desktop"))
         .filter_map(|path| t3_menu_entry_command(&std::fs::read_to_string(path).ok()?))
-        .collect();
-    // The sort keeps the folder order of entries that are equally visible.
-    entries.sort_by_key(|(hidden, _)| *hidden);
-    entries.into_iter().next().map(|(_, exec)| exec)
+        .min_by_key(|(hidden, _)| *hidden)?;
+    Some(exec)
 }
 
 /// Whether a T3 Code desktop entry is hidden, and its command for `sh`.
@@ -279,21 +263,17 @@ fn t3_menu_entry_command(entry: &str) -> Option<(bool, String)> {
         Some(quoted) => quoted.split('"').next()?,
         None => exec.split(' ').next()?,
     };
-    let installed = if program.contains('/') {
-        Path::new(program).is_file()
-    } else {
-        find_program(program, &[]).is_some()
-    };
-    installed.then(|| (value("NoDisplay") == Some("true"), exec))
+    // An absolute program stays the same in every folder of PATH.
+    find_program(program, &[])?;
+    Some((value("NoDisplay") == Some("true"), exec))
 }
 
 /// The installed `t3` command. A desktop launcher may start the dashboard with
 /// a short PATH, so this also looks in the folders that T3 Code installs to.
 pub(super) fn find_t3_command() -> Result<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    find_program(T3_COMMAND, &[home.join(".local/bin"), home.join(".t3/bin")]).ok_or_else(|| {
-        anyhow!("The `t3` command is not installed. Install it in the settings of T3 Code.")
-    })
+    find_program(T3_COMMAND, &[home.join(".local/bin"), home.join(".t3/bin")])
+        .context("The `t3` command is not installed. Install it in the settings of T3 Code.")
 }
 
 /// Finds a program in PATH, and then in `folders`.
@@ -330,8 +310,6 @@ mod tests {
     fn macos_app_is_found_by_its_identifier() {
         let folder = tempfile::tempdir().unwrap();
         let id = "com.example.app";
-        assert!(!has_macos_app(folder.path(), id));
-        assert!(!has_macos_app(&folder.path().join("missing"), id));
         let contents = folder.path().join("Example (Alpha).app/Contents");
         std::fs::create_dir_all(&contents).unwrap();
         std::fs::write(

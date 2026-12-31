@@ -16,13 +16,10 @@
   const shows = (selector) => [...document.querySelectorAll(selector)].some(isShown);
   let settling;
   let quiet;
-  let reported = false;
   const reportUsable = () => {
-    if (reported) return;
-    reported = true;
     changes.disconnect();
     [loading, settling, quiet].forEach(clearTimeout);
-    tell('usable', '');
+    tell('usable');
   };
   const checkUsable = () => {
     const hasMessageField = shows('textarea, [contenteditable="true"]');
