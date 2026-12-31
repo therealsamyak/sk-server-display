@@ -43,7 +43,7 @@ You can also follow the [setup steps](docs/setup.md) yourself. If you used versi
 - If your system has an update, select **System update** to restart or to open its update screen. See [System updates](docs/system-updates.md).
 - Open **Settings** and select **Windowed** or **Fullscreen** to change the window. In fullscreen, the dashboard covers all other windows on its display. **Reload** and **Quit** are next to them.
 - Select a card to open it. Press **Esc** to close it.
-- To scroll, drag up or down with a finger or the mouse, or use the wheel.
+- To scroll, drag up or down with a finger or the mouse, or use the wheel. A bar at the right shows the position while you scroll.
 - Open **Settings** to change wallpapers or let a camera sleep the display when you leave.
 
 | Key | Action |

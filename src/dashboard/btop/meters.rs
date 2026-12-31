@@ -6,7 +6,7 @@ use crate::{
     },
     metrics::HostMetrics,
 };
-use gpui::{div, prelude::*};
+use gpui::{ScrollHandle, div, prelude::*};
 
 /// Horizontal usage bar with a threshold color.
 fn usage_bar(s: Scale, theme: StatusTheme, fraction: f32) -> gpui::Div {
@@ -67,7 +67,12 @@ pub(super) fn memory_rows(s: Scale, theme: StatusTheme, host: &HostMetrics) -> g
 }
 
 /// Busiest processes, highest CPU use first.
-pub(super) fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) -> gpui::Div {
+pub(super) fn process_table(
+    s: Scale,
+    theme: StatusTheme,
+    host: &HostMetrics,
+    scroll: &ScrollHandle,
+) -> gpui::Div {
     let row = || centered_row().flex_none().gap(s(10.)).text_size(s(13.));
     let header = row()
         .text_color(theme.muted())
@@ -112,6 +117,7 @@ pub(super) fn process_table(s: Scale, theme: StatusTheme, host: &HostMetrics) ->
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .child(status_column().gap(s(2.)).children(rows)),
     )
 }

@@ -5,7 +5,7 @@ use gpui::{
 
 use super::super::{
     ButtonTone, PICKER_BORDER, PICKER_ERROR, button, controls::settings_help, picker_column,
-    selected_tone, wrapping_picker_row,
+    picker_scroll_bar, selected_tone, wrapping_picker_row,
 };
 use super::controls::{
     SETTINGS_CARD_WIDTH, camera_check, model_license_line, settings_card, settings_switch,
@@ -31,6 +31,7 @@ impl StatusPicker {
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.form_scroll)
             .p_4()
             .child(
                 picker_column()
@@ -46,7 +47,13 @@ impl StatusPicker {
                         page.child(self.app_icon_section(cx))
                     }),
             );
-        div().flex().flex_1().min_w_0().min_h_0().child(content)
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(content)
+            .child(picker_scroll_bar("advanced-scroll-bar", &self.form_scroll))
     }
 
     /// Camera detection switch, description, camera, and sleep time.

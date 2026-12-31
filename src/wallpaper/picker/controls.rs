@@ -4,14 +4,25 @@ use std::sync::Arc;
 
 use gpui::{
     AppContext as _, BoxShadow, Context, Div, ElementId, Entity, FontWeight, ObjectFit,
-    RenderImage, Role, SharedString, Stateful, StyledImage as _, Window, div, img, prelude::*, px,
-    rgb,
+    RenderImage, Role, ScrollHandle, SharedString, Stateful, StyledImage as _, Window, div, img,
+    prelude::*, px, rgb,
 };
 
 use super::{
     PICKER_BG, PICKER_BORDER, PICKER_ERROR, PICKER_FOCUS, PICKER_HOVER, PICKER_MUTED,
     PICKER_SELECTED, PICKER_SURFACE, PICKER_TEXT, StatusPicker, input::PickerInput,
 };
+use crate::scroll_bar::{ScrollBarShape, scroll_bar};
+
+/// Bar in the margin at the right of a Settings page, or of a list in it.
+pub(super) fn picker_scroll_bar(id: &'static str, scroll: &ScrollHandle) -> impl IntoElement {
+    let shape = ScrollBarShape {
+        offset: px(-8.),
+        width: px(4.),
+        min_height: px(24.),
+    };
+    scroll_bar(id, scroll, shape, rgb(PICKER_MUTED).into())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ButtonTone {

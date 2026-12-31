@@ -5,16 +5,17 @@ use super::{
 use crate::{
     config::TemperatureUnit,
     dashboard::{
-        elements::status_column,
+        elements::{dashboard_scroll_bar, status_column},
         format::{format_temperature, status_percent_text, status_rate_text},
         graph::{cpu_graph, network_graph},
         theme::Scale,
     },
     metrics::{HostHistory, HostMetrics},
+    scroll_bar::scroll_bar,
 };
 use gpui::{
-    BorderStyle, Bounds, ContentMask, FontWeight, Hsla, Pixels, Window, canvas, div, point,
-    prelude::*, px, quad, relative, rgba, size,
+    BorderStyle, Bounds, ContentMask, FontWeight, Hsla, Pixels, ScrollHandle, Window, canvas, div,
+    point, prelude::*, px, quad, relative, rgba, size,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -24,6 +25,7 @@ pub(super) fn host_panels(
     host: &HostMetrics,
     history: &HostHistory,
     unit: TemperatureUnit,
+    process_scroll: &ScrollHandle,
 ) -> gpui::Div {
     let theme = palette.theme;
     let section_row = |grow| {
@@ -73,8 +75,14 @@ pub(super) fn host_panels(
     let network = btop_box(s, palette, "net", theme.receive(), 2.)
         .child(network_header)
         .child(network_graph(s, theme, history, false));
-    let processes =
-        btop_box(s, palette, "proc", theme.warn(), 3.).child(process_table(s, theme, host));
+    let processes = btop_box(s, palette, "proc", theme.warn(), 3.)
+        .child(process_table(s, theme, host, process_scroll))
+        .child(scroll_bar(
+            "btop-process-scroll-bar",
+            process_scroll,
+            dashboard_scroll_bar(s, 4.),
+            theme.muted(),
+        ));
     status_column()
         .flex_1()
         .min_h_0()

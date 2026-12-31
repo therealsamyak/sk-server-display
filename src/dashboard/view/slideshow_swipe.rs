@@ -102,11 +102,6 @@ impl CardStacks {
     }
 }
 
-/// Whether a stack has hidden cards. Layout rounding can leave part of a pixel.
-pub(super) fn stack_overflows(scroll: &ScrollHandle) -> bool {
-    scroll.max_offset().y > px(1.)
-}
-
 impl StatusView {
     /// Track drags above the cards that block wallpaper clicks.
     pub(super) fn dashboard_drag_surface(&self, cx: &Context<Self>) -> Div {

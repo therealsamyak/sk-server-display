@@ -1,17 +1,17 @@
 //! Dashboard layout and interactive overlays.
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    MouseButton, Pixels, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill,
-    point, prelude::*, px, relative, rgb, size,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton,
+    Pixels, Role, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill, prelude::*,
+    px, relative, rgb,
 };
 use time::OffsetDateTime;
 
 use super::{
     FeedDetailsSession, FeedExpansions, StatusView, WallpaperPreview,
-    slideshow_swipe::{StackScrolls, mouse_click_exceeded_slop, stack_overflows},
+    slideshow_swipe::{StackScrolls, mouse_click_exceeded_slop},
 };
-use crate::dashboard::elements::{centered_row, status_column, status_text};
+use crate::dashboard::elements::{centered_row, dashboard_scroll_bar, status_column, status_text};
 use crate::{
     config::ClockFormat,
     dashboard::{
@@ -662,26 +662,16 @@ impl PageStacks<'_> {
     }
 }
 
-/// Thin bar in the gap beside a stack with hidden cards, at the scroll position.
-/// It paints after the stack, so it reads the stack size of the same frame.
+/// Bar in the gap beside a stack with hidden cards, at the scroll position. It
+/// always shows, because a card can hide completely.
 fn scroll_mark(s: Scale, scroll: ScrollHandle, color: Hsla) -> impl IntoElement {
-    let (gap, width, min_height) = (s(5.), s(3.), s(24.));
+    let shape = dashboard_scroll_bar(s, 5.);
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
-            if !stack_overflows(&scroll) {
-                return;
+            if let Some(bar) = shape.scroll_bar_bounds(&scroll) {
+                window.paint_quad(fill(bar, color).corner_radii(shape.width / 2.));
             }
-            let stack = scroll.bounds();
-            let hidden = scroll.max_offset().y;
-            let visible = stack.size.height;
-            let height = (visible * (visible / (visible + hidden))).max(min_height);
-            let top = (visible - height) * (-scroll.offset().y / hidden);
-            let bar = Bounds::new(
-                point(stack.right() + gap, stack.top() + top),
-                size(width, height),
-            );
-            window.paint_quad(fill(bar, color).corner_radii(width / 2.));
         },
     )
     .absolute()

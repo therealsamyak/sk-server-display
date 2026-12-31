@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{
     ButtonTone, PICKER_MUTED, PickerPage, StatusPicker, WallpaperThumbnail, button, picker_column,
-    wallpaper_grid, wrapping_picker_row,
+    picker_scroll_bar, wallpaper_grid, wrapping_picker_row,
 };
 use crate::wallpaper::{
     import::WallpaperId, load_status_wallpaper, playlist::preset_slideshow_styles,
@@ -222,6 +222,10 @@ impl StatusPicker {
                             })),
                     ),
             )
+            .child(picker_scroll_bar(
+                "gallery-scroll-bar",
+                &self.gallery_scroll,
+            ))
     }
 }
 

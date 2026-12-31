@@ -31,8 +31,9 @@ use crate::{
 use self::{
     controls::{
         ButtonTone, artwork_status, button, numeric_inputs, picker_column, picker_heading,
-        picker_heading_row, read_numeric_input, selected_tone, validation_notice, wallpaper_card,
-        wallpaper_grid, wallpaper_thumbnail, wrapping_picker_row, write_numeric_inputs,
+        picker_heading_row, picker_scroll_bar, read_numeric_input, selected_tone,
+        validation_notice, wallpaper_card, wallpaper_grid, wallpaper_thumbnail,
+        wrapping_picker_row, write_numeric_inputs,
     },
     input::PickerInput,
     slideshows::{INTERVAL_FIELDS, NameForm},
@@ -126,6 +127,9 @@ pub struct StatusPicker {
     app_icon_hidden: bool,
     updates: UpdatesConfig,
     list_scroll: ScrollHandle,
+    slideshow_names_scroll: ScrollHandle,
+    /// Advanced and the import form, which never show together.
+    form_scroll: ScrollHandle,
     search: Entity<PickerInput>,
     search_query: String,
     _search_changes: Subscription,
@@ -190,6 +194,8 @@ impl StatusPicker {
             app_icon_hidden: config.window.hide_app_icon,
             updates: config.updates.clone(),
             list_scroll: ScrollHandle::new(),
+            slideshow_names_scroll: ScrollHandle::new(),
+            form_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
             validation: None,
             save_error: None,
@@ -330,6 +336,7 @@ impl StatusPicker {
                 input.set_picker_input(String::new(), window, cx)
             });
             self.gallery_scroll.set_offset(Default::default());
+            self.form_scroll.set_offset(Default::default());
         }
         self.page = page;
         self.import = None;
