@@ -1,6 +1,6 @@
 //! Built-in display layouts and palettes.
 
-use std::sync::OnceLock;
+use std::{collections::HashMap, sync::OnceLock};
 
 use gpui::{Hsla, rgb};
 use serde::{Deserialize, Serialize};
@@ -367,9 +367,16 @@ impl StatusStyleName {
 
     /// Style with this kebab-case name, such as `cyrene-bow`.
     pub fn status_style_from_text(text: &str) -> Option<Self> {
-        ALL_STATUS_STYLES
-            .into_iter()
-            .find(|name| name.style_name_text() == text)
+        static STYLES: OnceLock<HashMap<&'static str, StatusStyleName>> = OnceLock::new();
+        STYLES
+            .get_or_init(|| {
+                ALL_STATUS_STYLES
+                    .into_iter()
+                    .map(|name| (name.style_name_text(), name))
+                    .collect()
+            })
+            .get(text)
+            .copied()
     }
 }
 
