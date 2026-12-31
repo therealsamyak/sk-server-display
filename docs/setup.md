@@ -20,7 +20,7 @@ Uncomment the tables for the cards that the user wants, and replace the example 
 | `[[host]]`, `source = "glances"` | Another computer | Glances v4 or v5: `glances -w`, port 61208 |
 | `[[host]]`, `source = "tailscale"` | Online status only | The device name in Tailscale |
 | `[tailscale]` | **Tailnet** | `show_devices = true` |
-| `[uptime_kuma]` | **Services** | A public status page. `status_page` is its slug. |
+| `[uptime_kuma]` | **Services** | A public status page. `status_page` is its slug. Each group of the page is one service, which is down while one of its monitors is down. |
 | `[scrutiny]` | **Disks** | Scrutiny |
 | None, `[ai_usage.t3]` or `[ai_usage.proxy]` | **AI Usage** | See [AI Usage](configuration.md#ai-usage) |
 

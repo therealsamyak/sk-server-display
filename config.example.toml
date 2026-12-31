@@ -48,6 +48,7 @@ source = "local"
 # device = "laptop"
 
 # Services card. Use a status page that opens without signing in.
+# Each group of the page is one service, such as an application with its containers.
 # [uptime_kuma]
 # url = "https://status.example.com"
 # status_page = "home"

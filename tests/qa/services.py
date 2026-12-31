@@ -63,10 +63,19 @@ class KumaFixture:
         if self.fails and path.startswith("/api/status-page"):
             return None
         if path == "/api/status-page/fixture":
-            monitors = [{"id": index, "name": name} for index, name in enumerate(self.services)]
-            return {"publicGroupList": [{"monitorList": monitors}]}
+            # The card shows the name of each group, not of the two containers in it.
+            return {"publicGroupList": [
+                {"id": index, "name": name, "monitorList": [
+                    {"id": 100 + index, "name": "Database"}, {"id": 200 + index, "name": "Frontend"},
+                ]}
+                for index, name in enumerate(self.services)
+            ]}
         if path == "/api/status-page/heartbeat/fixture":
-            return {"heartbeatList": dict(zip(map(str, range(len(self.services))), self.services.values()))}
+            # Only the database of a service fails.
+            return {"heartbeatList": {
+                str(first + index): [beat | {"status": UP} for beat in beats] if first == 200 else beats
+                for index, beats in enumerate(self.services.values()) for first in (100, 200)
+            }}
         if path == "/api/summary":
             return {"data": {"summary": {
                 name: {"device": {"device_name": name, "capacity": 4 * 10**12, "device_status": 0}, "smart": {"temp": 38}}
@@ -165,7 +174,9 @@ def check_outage_and_recovery(
             session.send_input("move", str(x + 5), str(y + 5))
             time.sleep(0.3)
             session.send_input("click", str(x + 5), str(y + 5))
-            full = wait_for_card(session, frames / f"{placement}-full.png", *names, "done")
+            full = wait_for_card(
+                session, frames / f"{placement}-full.png", *names, "done", absent=("database", "frontend"),
+            )
             x, y = full["done"]
             session.send_input("click", str(x + 5), str(y + 5))
             closed = wait_for_card(

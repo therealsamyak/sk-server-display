@@ -60,7 +60,9 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
         }
 
     service_responses = {
-        "/api/status-page/fixture": {"publicGroupList": [{"monitorList": [{"id": 1, "name": "Fixture"}]}]},
+        "/api/status-page/fixture": {"publicGroupList": [
+            {"id": 1, "name": "Fixture", "monitorList": [{"id": 1, "name": "Container"}]},
+        ]},
         "/api/status-page/heartbeat/fixture": {"heartbeatList": {
             "1": [{"status": 1, "time": "2026-12-19 12:00:00"}],
         }},
