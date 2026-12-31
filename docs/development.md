@@ -27,16 +27,24 @@ cargo test --locked
 
 Each pull request to `main` runs these commands on Linux x86_64 and ARM64, Windows x86_64 and ARM64, and macOS Apple Silicon.
 
-The UI checks run only on Linux, in a virtual KWin display. They need Python 3.12, Qt 6, KWayland, libei, Wayland headers, pkg-config, a C++ compiler, Spectacle, `kscreen-doctor`, ImageMagick, Tesseract, and PyGObject for the system Python.
+### Desktop checks
+
+The desktop checks in `tests/qa` start a debug build, send real input, and read the screen. Each pull request to `main` also runs them on Linux, Windows and macOS.
 
 ```sh
 cargo build --locked
-python3 tests/qa/dashboard.py --app target/debug/server-status-display
-python3 tests/qa/config_edits.py --app target/debug/server-status-display --out /tmp/config-edits
-python3 tests/qa/camera_sleep.py --app target/debug/server-status-display
-python3 tests/qa/screen_sizes.py --app target/debug/server-status-display --out /tmp/screen-sizes
-python3 tests/qa/system_update.py --app target/debug/server-status-display --out /tmp/system-update
+python3 tests/qa/run.py --app target/debug/server-status-display --out /tmp/desktop-checks
 ```
+
+To run only some of them, add their names, such as `dashboard services`. All systems need Python 3.12, ImageMagick 7 and Tesseract 5. Text recognition gives the expected results with the `eng` model of [`tessdata` 4.1.0](https://github.com/tesseract-ocr/tessdata/releases/tag/4.1.0). If your package has another one, put that file in a folder and set `TESSDATA_PREFIX` to it. Each system also has its own needs:
+
+| System | Display | Needs |
+| --- | --- | --- |
+| Linux | A virtual KWin display, so your desktop stays free | KWin 6, Spectacle, `kscreen-doctor`, Qt 6, KWayland, libei, Wayland headers, pkg-config, a C++ compiler, and PyGObject for the system Python |
+| Windows | Your real display | An administrator terminal, a scale of 100 %, and the UTC time zone |
+| macOS | Your real display | The Accessibility and Screen Recording permissions for your terminal |
+
+On Windows and macOS, the checks change the display mode and control the pointer and the keyboard. First set `STATUS_DISPLAY_QA_DESKTOP=1`. Do not use the computer until they end.
 
 The release workflow also runs the [Kani proofs](../proofs/README.md).
 
@@ -70,6 +78,20 @@ Each platform writes the same result fields from its own system interfaces.
 The systems count memory differently. Compare builds on one platform, not one platform with another.
 
 For the screenshot, macOS needs the Screen Recording permission for your terminal.
+
+## Platform differences
+
+Each feature must work on Linux, Windows and macOS with the native interface of the system. These are the only differences, because a system gives apps no way to do more:
+
+| Feature | Difference | Reason |
+| --- | --- | --- |
+| `hide_app_icon` | No effect on Linux | The fullscreen dashboard has no taskbar entry there. Wayland gives a normal window no control over its entry. |
+| Fullscreen while `hide_app_icon` is on | On macOS, another app that you open shows in front of the dashboard | macOS gives native fullscreen only to an app with a Dock icon, so the dashboard uses a borderless window. |
+| `stay_signed_in` | No effect on macOS | Only the user can change when macOS locks. |
+| Restart for a system update | macOS opens its update screen instead | macOS lets no app start the restart for an update. |
+| Virtual display for checks and the benchmark | Only on Linux | Windows and macOS have no nested desktop, so they use the real display. |
+
+If you add another difference, add it here with its reason.
 
 ## Forks
 

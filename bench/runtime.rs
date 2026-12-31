@@ -156,7 +156,7 @@ fn measure_startup(
     let mut milestones = Milestones::new();
     let deadline = started + Duration::from_secs(30);
     while Instant::now() < deadline
-        && !milestones.contains_key("all feeds polled")
+        && milestones.len() < MILESTONES.len()
         && running.child.try_wait()?.is_none()
     {
         match receiver.recv_timeout(Duration::from_millis(20)) {

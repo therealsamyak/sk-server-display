@@ -1,8 +1,9 @@
 """Check camera sleep from camera frames to the display commands.
 
 The app reads image files as camera frames and runs its real person detector.
-Fake desktop services record the idle requests and display commands. The fake
-portal needs PyGObject in the system Python.
+On Linux, fake desktop services record the idle requests and display commands.
+The fake portal needs PyGObject in the system Python. On Windows and macOS, the
+system itself reports the requests of the app and the state of the display.
 """
 
 from __future__ import annotations
@@ -11,13 +12,16 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 
-from session import NestedSession, start_app, start_nested_session, stop_process
+from session import QaSession, start_app, start_qa_session, stop_process
 
 FIXTURES = Path(__file__).parents[2] / "src/platform/presence/fixtures"
 TIMEOUT_SECONDS = 10
@@ -77,13 +81,6 @@ def wait_for_events(log: Path, start: int, expected: set[str], timeout: float, s
     return time.monotonic() - began
 
 
-def clock_zone(hour: int, minute: int, second: int) -> str:
-    """Time zone that makes the local time the given time now. Names need three letters."""
-    now = int(time.time()) % 86400
-    west = (now - (hour * 3600 + minute * 60 + second)) % 86400
-    return f"QAT+{west // 3600}:{west // 60 % 60:02}:{west % 60:02}"
-
-
 def show_camera_image(frame: Path, name: str) -> None:
     # Replace the file in one step, so the app never reads half an image.
     shutil.copy(FIXTURES / name, frame.with_suffix(".new.jpg"))
@@ -91,42 +88,93 @@ def show_camera_image(frame: Path, name: str) -> None:
 
 
 @contextmanager
-def running_camera_app(
-    binary: Path, session: NestedSession, home: Path, image: str, settings: str, env: dict[str, str],
-) -> Iterator[tuple[Path, Path, subprocess.Popen]]:
-    log, frame, tools = home / "events.log", home / "camera.jpg", home / "bin"
-    tools.mkdir(parents=True)
+def fake_desktop_services(session: QaSession, home: Path, log: Path) -> Iterator[dict[str, str]]:
+    """Record the requests of the app on Linux, and give the environment that it needs for them."""
+    tools = home / "bin"
+    tools.mkdir()
     (tools / "kscreen-doctor").write_text(FAKE_KSCREEN)
     (tools / "kscreen-doctor").chmod(0o755)
-    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n' + settings)
-    show_camera_image(frame, image)
     portal = subprocess.Popen(["/usr/bin/python3", "-c", FAKE_PORTAL, str(log)], env=session.session_env())
-    app = None
     try:
         wait_for_events(log, 0, {"ready"}, 10, "fake portal")
-        app = start_app(binary, home / "config.toml", session, env_overrides={
+        yield {
             "PATH": f"{tools}:{os.environ['PATH']}",
             "XDG_CURRENT_DESKTOP": "KDE",
             "QA_CAMERA_LOG": str(log),
-            "STATUS_DISPLAY_CAMERA_FIXTURE": "QA camera",
-            "STATUS_DISPLAY_CAMERA_FRAME": str(frame),
-            **env,
-        })
-        yield log, frame, app
-        if app.poll() is not None:
-            raise CameraSleepFailed("the app stopped")
+        }
     finally:
-        if app is not None:
-            stop_process(app)
         stop_process(portal)
 
 
-def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_awake: bool) -> None:
+@contextmanager
+def system_power_log(session: QaSession, app: subprocess.Popen, log: Path) -> Iterator[None]:
+    """Record each change that Windows or macOS reports, in the words of the fake Linux services."""
+    ended = Event()
+    failures = []
+
+    def watch() -> None:
+        requests, display = set(), None
+        with log.open("a", encoding="utf-8", buffering=1) as output:
+            while not ended.wait(0.1):
+                try:
+                    new_requests, new_display = session.awake_requests(app), session.display_is_on()
+                except Exception as error:
+                    failures.append(error)
+                    return
+                if new_requests != requests and new_requests:
+                    print("hold", DISPLAY_AND_SYSTEM if "display" in new_requests else SYSTEM_ONLY, file=output)
+                if new_display != display:
+                    print("display", "on" if new_display else "off", file=output)
+                requests, display = new_requests, new_display
+
+    worker = Thread(target=watch)
+    worker.start()
+    try:
+        yield
+    finally:
+        ended.set()
+        worker.join()
+        if failures:
+            raise CameraSleepFailed("the system did not report its power state") from failures[0]
+
+
+@contextmanager
+def running_camera_app(
+    binary: Path, session: QaSession, home: Path, image: str, settings: str,
+) -> Iterator[tuple[Path, Path, subprocess.Popen]]:
+    log, frame = home / "events.log", home / "camera.jpg"
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n' + settings)
+    show_camera_image(frame, image)
+    fixtures = {"STATUS_DISPLAY_CAMERA_FIXTURE": "QA camera", "STATUS_DISPLAY_CAMERA_FRAME": str(frame)}
+
+    @contextmanager
+    def started_app(env: dict[str, str]) -> Iterator[subprocess.Popen]:
+        app = start_app(binary, home / "config.toml", session, env_overrides={**fixtures, **env}, log=home / "app.log")
+        try:
+            yield app
+            if app.poll() is not None:
+                raise CameraSleepFailed("the app stopped")
+        except CameraSleepFailed:
+            print((home / "app.log").read_text(encoding="utf-8"), file=sys.stderr)
+            raise
+        finally:
+            stop_process(app)
+
+    if sys.platform == "linux":
+        with fake_desktop_services(session, home, log) as env, started_app(env) as app:
+            yield log, frame, app
+    else:
+        with started_app({}) as app, system_power_log(session, app, log):
+            yield log, frame, app
+
+
+def check_camera_sleep(binary: Path, session: QaSession, home: Path, keep_awake: bool) -> None:
     settings = (
         f"[power]\nkeep_awake = {str(keep_awake).lower()}\n"
         f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
     )
-    with running_camera_app(binary, session, home, "person-silhouette.jpg", settings, {}) as (log, frame, _):
+    with running_camera_app(binary, session, home, "person-silhouette.jpg", settings) as (log, frame, _):
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}"}, 15, "person at start")
         # A person in view keeps the display on for longer than the sleep time.
         time.sleep(TIMEOUT_SECONDS + 4)
@@ -147,10 +195,10 @@ def check_camera_sleep(binary: Path, session: NestedSession, home: Path, keep_aw
             )
 
 
-def check_stay_signed_in(binary: Path, session: NestedSession, home: Path) -> None:
+def check_stay_signed_in(binary: Path, session: QaSession, home: Path) -> None:
     """The desktop never becomes idle, so it does not lock while the display is off."""
     settings = f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\nstay_signed_in = true\n"
-    with running_camera_app(binary, session, home, "empty-room.jpg", settings, {}) as (log, frame, _):
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings) as (log, frame, _):
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display off"}, 15 + TIMEOUT_SECONDS, "absence")
         time.sleep(3)
         if f"hold {SYSTEM_ONLY}" in events(log) or "display on" in events(log):
@@ -160,18 +208,20 @@ def check_stay_signed_in(binary: Path, session: NestedSession, home: Path) -> No
         wait_for_events(log, start, {"display on"}, 6, "return")
 
 
-def check_active_hours(binary: Path, session: NestedSession, home: Path) -> None:
-    """No one is in view. The camera decides only from 12:01 to 12:02."""
+def check_active_hours(binary: Path, session: QaSession, home: Path) -> None:
+    """No one is in view. The camera decides only in the minute after the next one starts."""
+    # Start 15 seconds before a full minute.
+    time.sleep((45 - datetime.now().second) % 60)
+    now = datetime.now()
     settings = (
         f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
-        'active_hours = { start = "12:02", end = "12:01" }\n'
+        f'active_hours = {{ start = "{now + timedelta(minutes=2):%H:%M}", end = "{now + timedelta(minutes=1):%H:%M}" }}\n'
     )
-    zone = {"TZ": clock_zone(12, 0, 45)}
     began = time.monotonic()
-    with running_camera_app(binary, session, home, "empty-room.jpg", settings, zone) as (log, _, _):
+    with running_camera_app(binary, session, home, "empty-room.jpg", settings) as (log, _, _):
         # The display can be off when active hours start, so they always wake it.
         wait_for_events(log, 0, {f"hold {DISPLAY_AND_SYSTEM}", "display on"}, 10, "active hours at start")
-        # The camera must open only at 12:01, so the full sleep time follows it.
+        # The camera must open only at the full minute, so the full sleep time follows it.
         wait_for_events(log, 0, {f"hold {SYSTEM_ONLY}", "display off"}, 15 + TIMEOUT_SECONDS + 15, "after active hours")
         slept = time.monotonic() - began
         if slept < 15 + TIMEOUT_SECONDS - 1:
@@ -197,8 +247,12 @@ def main() -> None:
     args = parser.parse_args()
     binary = args.app.resolve(strict=True)
     for choice in [args.only] if args.only else checks:
+        if choice == "stay-signed-in" and sys.platform != "linux":
+            # macOS has no such setting, and Windows needs a Modern Standby computer.
+            print("SKIP: This system decides about its lock when the display is off.")
+            continue
         with TemporaryDirectory(prefix="status-display-camera-") as directory:
-            session = start_nested_session(f"camera-qa-{choice}-{os.getpid()}", 1280, 720)
+            session = start_qa_session(f"camera-qa-{choice}-{os.getpid()}", 1280, 720)
             try:
                 if choice == "active-hours":
                     check_active_hours(binary, session, Path(directory) / "home")

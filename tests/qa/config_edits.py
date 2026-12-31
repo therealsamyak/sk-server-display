@@ -7,22 +7,23 @@ import ctypes
 import json
 import os
 import subprocess
+import sys
 import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 from agents import usage_proxy
 from driver import (
-    PICKER_REGION, DashboardCheckFailed, build_qa_input, click_qa_word, read_qa_frame, send_qa_input, wait_for_qa_frame,
+    PICKER_REGION, DashboardCheckFailed, click_qa_word, read_qa_frame, wait_for_qa_frame,
 )
 from overflow import GLANCES, enter_window, wait_for_open_window
 from services import kuma_server
-from session import NestedSession, start_app, start_nested_session, stop_process
+from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -62,7 +63,7 @@ def glances_hosts():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -92,7 +93,7 @@ def graph_bars(frame: Path) -> int:
 
 
 def check_config_edits(
-    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    binary: Path, session: QaSession, home: Path, frames: Path,
 ) -> None:
     config = home / "server-status-display" / "config.toml"
     config.parent.mkdir(parents=True)
@@ -101,8 +102,8 @@ def check_config_edits(
         running = start_app(binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), "TZ": "UTC"})
         try:
             tops = wait_for_open_window(session, frames / "start.png", "alpha", "bravo", "95%")
-            enter_window(helper, session, tops["alpha"])
-            send_qa_input(helper, session, "click", "300", str(tops["alpha"]))
+            enter_window(session, tops["alpha"])
+            session.send_input("click", "300", str(tops["alpha"]))
             wait_for_qa_frame(session, frames / "expanded.png", "alpha", "done", "btop")
             time.sleep(8)  # Four more bars in the graph.
             read_qa_frame(session, frames / "graph-before.png")
@@ -127,7 +128,7 @@ def check_config_edits(
             if polls["bravo"] or not all(polls[host] for host in ("alpha", "juliet", "silent-bravo")):
                 raise DashboardCheckFailed(f"The app reads the wrong hosts: {polls}")
 
-            click_qa_word(helper, session, words, "btop")
+            click_qa_word(session, words, "btop")
             wait_for_qa_frame(session, frames / "btop.png", "renamed", "close", region=BTOP_TITLE_REGION)
             write_hosts(config, port, ("Final", "alpha"), ("Bravo", "bravo"))
             wait_for_qa_frame(session, frames / "btop-kept.png", "final", "close", region=BTOP_TITLE_REGION)
@@ -160,7 +161,11 @@ def image_file(path: Path, color: str) -> Path:
 
 
 def image_table(name: str, path: Path) -> str:
-    return f'[[wallpapers.images]]\nid = "{name}"\npath = "{path}"\nplacement = "bottom"\nappearance = "opaque"\n'
+    return f'[[wallpapers.images]]\nid = "{name}"\npath = "{path.as_posix()}"\nplacement = "bottom"\nappearance = "opaque"\n'
+
+
+def is_green(red: int, green: int, blue: int) -> bool:
+    return green > max(red, blue) + 20
 
 
 def wait_until(ready, failure: str, timeout: float = 5) -> float:
@@ -172,13 +177,13 @@ def wait_until(ready, failure: str, timeout: float = 5) -> float:
     return time.monotonic() - began
 
 
-def toolbar_words(session: NestedSession, frame: Path) -> dict[str, dict[str, str]]:
+def toolbar_words(session: QaSession, frame: Path) -> dict[str, dict[str, str]]:
     """Words of the toolbar. The pointer must be on it."""
     return {word["text"].lower(): word for word in read_qa_frame(session, frame, TOOLBAR_REGION)}
 
 
 def check_every_table(
-    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    binary: Path, session: QaSession, home: Path, frames: Path,
 ) -> None:
     """Change one key in each table and wait for its effect. Nothing restarts the app."""
     def see(name: str, *expected: str, **conditions):
@@ -196,12 +201,18 @@ def check_every_table(
         wait_until(matches, f"The app does not show the change in {frame.name}", 15)
 
     settings = Settings(home)
-    tailscale = home / "tailscale"
-    tailscale.write_text("#!/bin/sh\necho '" + json.dumps({
+    status = home / "tailscale.json"
+    status.write_text(json.dumps({
         "Self": {"HostName": "office", "Online": True, "OS": "linux"},
         "Peer": {"1": {"HostName": "beacon", "Online": True, "OS": "linux"}},
-    }) + "'\n")
-    tailscale.chmod(0o755)
+    }), encoding="utf-8")
+    if sys.platform == "win32":
+        tailscale = home / "tailscale.cmd"
+        tailscale.write_text(f'@type "{status}"\n', encoding="utf-8")
+    else:
+        tailscale = home / "tailscale"
+        tailscale.write_text(f'#!/bin/sh\ncat "{status}"\n', encoding="utf-8")
+        tailscale.chmod(0o755)
     green = image_file(home / "green.png", "#108040")
     now = datetime.now(timezone.utc)
     with kuma_server() as (port, kuma), usage_proxy(now, deny_repeated_week=False) as (usage_port, *_):
@@ -218,7 +229,7 @@ def check_every_table(
             see("scrutiny", "disks", "sda")
             settings.save(uptime_kuma=f'[uptime_kuma]\nurl = "http://127.0.0.1:{port}"\nstatus_page = "fixture"\n')
             see("uptime-kuma", "services")
-            settings.save(tailscale=f'[tailscale]\ncommand = "{tailscale}"\nshow_devices = true\n')
+            settings.save(tailscale=f'[tailscale]\ncommand = "{tailscale.as_posix()}"\nshow_devices = true\n')
             see("tailscale", "tailnet", "beacon")
             proxy = f'[ai_usage.proxy]\nurl = "http://127.0.0.1:{usage_port}/v1/usage"\ntoken_env = "SSD_QA_USAGE_TOKEN"\n'
             settings.save(ai_usage=proxy)
@@ -241,7 +252,7 @@ def check_every_table(
                 "The clock does not show 12 hours", 15,
             )
 
-            send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
+            session.send_input("move", str(WIDTH - 85), "57")
             see("toolbar", "stay awake", "quit", region=TOOLBAR_REGION)
             words = toolbar_words(session, frames / "table-toolbar.png")
             wide = int(words["quit"]["left"]) - int(words["stay"]["left"])
@@ -259,9 +270,9 @@ def check_every_table(
             see("power", "quit", absent="stay awake", region=TOOLBAR_REGION)
 
             words = see("settings", "settings")
-            click_qa_word(helper, session, words, "Settings")
+            click_qa_word(session, words, "Settings")
             words = see("picker", "advanced", region=TABS_REGION)
-            click_qa_word(helper, session, words, "Advanced")
+            click_qa_word(session, words, "Advanced")
             see("advanced", "use camera detection", absent="sleep after", region=PICKER_REGION)
             camera = "[camera_sleep]\nenabled = true\n"
             settings.save(camera_sleep=camera)
@@ -270,16 +281,16 @@ def check_every_table(
             see("camera-sleep-time", "sleep after", exact="7", region=PICKER_REGION)
             settings.save(camera_sleep="")
             see("camera-sleep-off", "use camera detection", absent="sleep after", region=PICKER_REGION)
-            click_qa_word(helper, session, see("before-close", "close", region=CLOSE_REGION), "Close")
+            click_qa_word(session, see("before-close", "close", region=CLOSE_REGION), "Close")
             see("closed", "studio", absent="camera")
 
             settings.save(wallpapers='[wallpapers]\nshow = "green"\n' + image_table("green", green))
-            see_pixel("wallpapers", HEIGHT // 2, lambda red, green, _: green > red + 40)
-            # KWin draws a light title bar for a window, and none for the fullscreen dashboard.
+            see_pixel("wallpapers", HEIGHT // 2, is_green)
+            # The desktop shows above a window, and the wallpaper there only in fullscreen.
             settings.save(window="[window]\nfullscreen = false\n")
-            see_pixel("window", HEIGHT // 10, lambda red, green, _: min(red, green) > 200)
+            see_pixel("window", HEIGHT // 20, lambda *color: not is_green(*color))
             settings.save(window="[window]\nfullscreen = true\n")
-            see_pixel("window-fullscreen", HEIGHT // 10, lambda red, green, _: green > red + 40)
+            see_pixel("window-fullscreen", HEIGHT // 20, is_green)
             # Scrutiny has a poll every five minutes. No edit may poll it again.
             if kuma.requests["/api/summary"] != 1:
                 raise DashboardCheckFailed(f"An edit polled the unchanged cards: {kuma.requests}")
@@ -288,7 +299,7 @@ def check_every_table(
 
 
 class FileReads:
-    """Counts each time that a program opens a file, but not a look at its facts."""
+    """Counts each time that a program opens a file, but not a look at its facts. Only Linux can do that."""
 
     IN_OPEN = 0x20
 
@@ -308,7 +319,7 @@ class FileReads:
 
 
 def check_ways_to_save(
-    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    binary: Path, session: QaSession, home: Path, frames: Path,
 ) -> None:
     def see(name: str, *expected: str, **conditions):
         return wait_for_qa_frame(session, frames / f"save-{name}.png", *expected, **conditions)
@@ -319,7 +330,7 @@ def check_ways_to_save(
     office = settings.text()
 
     def problems() -> int:
-        return log.read_text().count("cannot use the configuration file")
+        return log.read_text(encoding="utf-8").count("cannot use the configuration file")
 
     running = start_app(
         binary, None, session, env_overrides={"XDG_CONFIG_HOME": str(home), "TZ": "UTC"}, log=log,
@@ -373,6 +384,8 @@ def check_ways_to_save(
         target.write_text(office.replace("Office", "Target"))
         see("link-target", "target")
 
+        if sys.platform != "linux":
+            return
         time.sleep(3)
         reads = FileReads(target)
         time.sleep(8)
@@ -389,7 +402,7 @@ def check_ways_to_save(
 
 
 def check_open_settings(
-    binary: Path, session: NestedSession, helper: Path, home: Path, frames: Path,
+    binary: Path, session: QaSession, home: Path, frames: Path,
 ) -> None:
     def see(name: str, *expected: str, **conditions):
         return wait_for_qa_frame(session, frames / f"open-{name}.png", *expected, **conditions)
@@ -404,22 +417,22 @@ def check_open_settings(
         })
         try:
             see("start", "office", "sda")
-            send_qa_input(helper, session, "move", str(WIDTH - 85), "57")
-            click_qa_word(helper, session, see("toolbar", "settings"), "Settings")
-            click_qa_word(helper, session, see("picker", "slideshows", region=TABS_REGION), "Slideshows")
+            session.send_input("move", str(WIDTH - 85), "57")
+            click_qa_word(session, see("toolbar", "settings"), "Settings")
+            click_qa_word(session, see("picker", "slideshows", region=TABS_REGION), "Slideshows")
             see("slideshows", "favorites", absent="evening", region=SLIDESHOWS_REGION)
             images = image_table("crimson", red)
             evening = '[[wallpapers.slideshows]]\nname = "Evening"\nitems = ["crimson"]\n'
             settings.save(wallpapers=images + evening)
             words = see("slideshow-added", "favorites", "evening", region=SLIDESHOWS_REGION)
-            click_qa_word(helper, session, words, "Evening")
+            click_qa_word(session, words, "Evening")
             see("slideshow-items", "evening", "crimson", region=PICKER_REGION)
             words = see("tabs", "wallpapers", "slideshows", "advanced", region=TABS_REGION)
-            click_qa_word(helper, session, words, "Wallpapers")
+            click_qa_word(session, words, "Wallpapers")
             see("wallpapers", "crimson")
-            send_qa_input(helper, session, "find")
+            session.send_input("find")
             time.sleep(0.35)
-            send_qa_input(helper, session, "type", "crim")
+            session.send_input("type", "crim")
             see("search", "crimson", region=CARD_REGION)
             settings.save(root='clock_format = "12h"\n')
             time.sleep(2)
@@ -431,21 +444,21 @@ def check_open_settings(
             settings.save(power="")
             see("repaired", "crim", "clear", exact="1 wallpaper", region=SEARCH_REGION)
 
-            click_qa_word(helper, session, see("tabs-again", "advanced", region=TABS_REGION), "Advanced")
+            click_qa_word(session, see("tabs-again", "advanced", region=TABS_REGION), "Advanced")
             words = see("advanced", "refresh and reload", "starts the dashboard again", region=PICKER_REGION)
             before = kuma.requests["/api/summary"]
-            click_last_word(helper, session, words, "Refresh")
+            click_last_word(session, words, "Refresh")
             wait_until(lambda: kuma.requests["/api/summary"] > before, "Refresh did not poll the cards")
             settings.save(host=settings.tables["host"].replace("Office", "Studio"))
-            click_last_word(helper, session, words, "Reload")
+            click_last_word(session, words, "Reload")
             see("reloaded", "studio", "settings", absent="camera")
         finally:
             stop_process(running)
 
 
-def click_last_word(helper: Path, session: NestedSession, words: list[dict[str, str]], text: str) -> None:
+def click_last_word(session: QaSession, words: list[dict[str, str]], text: str) -> None:
     """Click a button below a title with the same word."""
-    click_qa_word(helper, session, list(reversed(words)), text)
+    click_qa_word(session, list(reversed(words)), text)
 
 
 CASES = {
@@ -466,13 +479,11 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="config-edits-") as directory:
         scratch = Path(directory)
-        helper = scratch / "qa-input"
-        build_qa_input(helper)
         for case in [args.case] if args.case else CASES:
             check, result = CASES[case]
-            session = start_nested_session(f"config-edits-{case}-{os.getpid()}", WIDTH, HEIGHT)
+            session = start_qa_session(f"config-edits-{case}-{os.getpid()}", WIDTH, HEIGHT)
             try:
-                check(binary, session, helper, scratch / case, args.out)
+                check(binary, session, scratch / case, args.out)
                 print(f"PASS: {result}", flush=True)
             finally:
                 session.stop()

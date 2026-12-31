@@ -1,0 +1,206 @@
+name: Desktop checks
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build for ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-26.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libegl1-mesa-dev
+
+      - name: Cache the build
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: desktop-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build the app and the benchmark
+        shell: bash
+        run: |
+          cargo build --locked
+          benchmark="$(cargo build --locked --bench display --message-format json \
+            | jq -r 'select(.target.name? == "display") | .executable // empty' | tr -d '\r')"
+          cp "$benchmark" target/debug/display-benchmark
+
+      - name: Keep the shaders with the Windows app
+        if: runner.os == 'Windows'
+        shell: bash
+        # A debug build of GPUI reads its shaders from the Cargo folder when it starts.
+        run: |
+          manifest="$(cargo metadata --locked --format-version 1 \
+            | jq -r '.packages[] | select(.name == "gpui_windows") | .manifest_path' | tr -d '\r')"
+          folder="$(dirname "$(cygpath -u "$manifest")")/src"
+          mkdir -p target/debug/shaders
+          cp "$folder"/*.hlsl target/debug/shaders/
+          echo "$folder" > target/debug/shaders/folder
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: app-${{ matrix.name }}
+          path: |
+            target/debug/server-status-display
+            target/debug/server-status-display.exe
+            target/debug/display-benchmark
+            target/debug/shaders
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop:
+    name: ${{ matrix.system.name }} desktop, ${{ matrix.suites }}
+    needs: build
+    runs-on: ${{ matrix.system.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          # The checks need the input emulation of KWin 6.
+          - name: Linux
+            os: ubuntu-26.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+        suites:
+          - dashboard
+          - config_edits overflow
+          - services
+          - usage_corners system_update
+          - screen_sizes camera_sleep
+          - benchmark
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            kwin-wayland kwin-common qt6-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
+            qt6-base-dev kwayland-dev libei-dev libwayland-dev pkg-config g++ python3-gi gir1.2-glib-2.0 \
+            imagemagick tesseract-ocr
+
+      - name: Add a virtual GPU on Linux
+        if: runner.os == 'Linux'
+        # KWin takes screenshots only when it draws with OpenGL, which needs a GPU device.
+        run: |
+          sudo modprobe vgem || {
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe vgem
+          }
+          sudo udevadm settle
+          sudo chmod a+rw /dev/dri/card* /dev/dri/renderD*
+          # This Vulkan layer of Mesa crashes the app on a virtual GPU.
+          echo "VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select" >> "$GITHUB_ENV"
+
+      - name: Install the Windows tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install --no-progress -y tesseract imagemagick
+          "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
+          (Get-Item "C:\Program Files\ImageMagick-*").FullName >> $env:GITHUB_PATH
+
+      - name: Install the macOS tools
+        if: runner.os == 'macOS'
+        run: brew install imagemagick tesseract
+
+      - name: Download the text recognition model
+        shell: bash
+        run: |
+          folder="$RUNNER_TEMP/tessdata"
+          mkdir "$folder"
+          curl -fsSL --retry 3 -o "$folder/eng.traineddata" https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/eng.traineddata
+          echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047 *$folder/eng.traineddata" > "$folder/sums"
+          if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c "$folder/sums"; else sha256sum -c "$folder/sums"; fi
+          echo "TESSDATA_PREFIX=$folder" >> "$GITHUB_ENV"
+
+      - name: Download the app
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: app-${{ matrix.system.name }}
+          path: target/debug
+
+      - name: Put the shaders back
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          folder="$(cat target/debug/shaders/folder)"
+          mkdir -p "$folder"
+          cp target/debug/shaders/*.hlsl "$folder/"
+
+      - name: Run the benchmark once
+        if: matrix.suites == 'benchmark'
+        shell: bash
+        run: |
+          app=target/debug/server-status-display
+          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; fi
+          chmod +x "$app" target/debug/display-benchmark
+          mkdir desktop-screenshots
+          cp config.example.toml desktop-screenshots/config.toml
+          target/debug/display-benchmark run --config desktop-screenshots/config.toml --app "current=$app" \
+            --out desktop-screenshots --startup-runs 2 --steady-runs 1 --warmup 5 --window 10
+          jq -e '.current | .startup_counts.completed == 2 and (.steady_runs | length) == 1
+            and all(.startup_runs[]; has("first frame presented"))' desktop-screenshots/run-results.json
+          test -s desktop-screenshots/current-steady.png
+
+      - name: Run the desktop checks
+        if: matrix.suites != 'benchmark'
+        shell: bash
+        run: |
+          app=target/debug/server-status-display
+          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; else chmod +x "$app"; fi
+          python3 tests/qa/run.py --app "$app" --out desktop-screenshots ${{ matrix.suites }}
+
+      - name: Keep the screenshots of a failed check
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: screenshots-${{ matrix.system.name }}-${{ strategy.job-index }}
+          path: desktop-screenshots
+          if-no-files-found: ignore
