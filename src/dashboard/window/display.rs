@@ -106,6 +106,10 @@ impl StatusDisplayApp {
         self.status_displays(cx).choose(self.selector, cx)
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "Linux reads the app's Wayland layout")
+    )]
     fn status_displays(&self, cx: &App) -> StatusDisplays {
         StatusDisplays::read(
             cx,
