@@ -351,7 +351,6 @@ impl StatusView {
     /// Apply a validated profile after the board took its feeds.
     pub fn apply_status_profile(
         &mut self,
-        old: &StatusConfig,
         wallpapers_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -362,7 +361,7 @@ impl StatusView {
             self.incoming_panels = None;
             self.reload_wallpapers(window, cx);
         }
-        self.show_config_in_picker(old, wallpapers_changed, window, cx);
+        self.show_config_in_picker(window, cx);
         self.update_t3_code_button(cx);
         cx.notify();
     }

@@ -3,7 +3,6 @@ mod import;
 mod picker;
 mod playlist;
 mod presets;
-mod slide_order;
 mod style;
 
 pub(crate) use decode::{load_status_wallpaper, wallpaper_decode_target};

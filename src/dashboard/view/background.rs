@@ -12,7 +12,7 @@ use super::{
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
-use crate::config::{ImportedWallpaper, StatusConfig};
+use crate::config::ImportedWallpaper;
 use crate::dashboard::theme::{StatusLayout, StatusTheme};
 use crate::platform::set_app_icon_hidden;
 use crate::wallpaper::{
@@ -61,7 +61,7 @@ impl Default for StatusWallpaper {
     fn default() -> Self {
         Self {
             shown: WallpaperId::PLAIN,
-            style: PLAIN_STATUS_STYLE,
+            style: *PLAIN_STATUS_STYLE,
             image: None,
             requested: None,
             ready: None,
@@ -96,23 +96,14 @@ impl StatusView {
         self.warm_slideshow(window, cx);
     }
 
-    /// Show an edit of the configuration file in the open picker.
-    pub(super) fn show_config_in_picker(
-        &self,
-        old: &StatusConfig,
-        wallpapers_changed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Show the settings in use in the open picker.
+    pub(super) fn show_config_in_picker(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &self.picker else { return };
         let carousel = self.carousel.read(cx);
+        let (active, presets) = (carousel.current, carousel.presets.clone());
         let config = carousel.config.clone();
-        let wallpapers = wallpapers_changed.then(|| (carousel.current, carousel.presets.clone()));
         picker.view.update(cx, |picker, cx| {
-            picker.show_changed_settings(old, &config, window, cx);
-            if let Some((active, presets)) = wallpapers {
-                picker.show_changed_wallpapers(active, presets, config.wallpapers, window, cx);
-            }
+            picker.show_config(active, presets, config, window, cx);
         });
     }
 
@@ -395,7 +386,7 @@ impl StatusView {
         let presets = carousel.presets.clone();
         let config = carousel.config.clone();
         let presence = self.settings.presence.clone();
-        let picker = cx.new(|cx| StatusPicker::new(active, presets, &config, presence, window, cx));
+        let picker = cx.new(|cx| StatusPicker::new(active, presets, config, presence, window, cx));
         let subscription = cx.subscribe_in(&picker, window, Self::handle_picker_event);
         self.picker = Some(PickerSession {
             view: picker,
@@ -476,16 +467,9 @@ impl StatusView {
                 self.close_picker(window, cx);
                 return;
             }
-            StatusPickerEvent::ChangeWallpapers(change) => {
-                let result = self
-                    .carousel
-                    .update(cx, |carousel, _| carousel.change_wallpapers(change));
-                if result.is_err() {
-                    let saved = self.carousel.read(cx).config.wallpapers.clone();
-                    picker.update(cx, |picker, cx| picker.show_saved_wallpapers(saved, cx));
-                }
-                result
-            }
+            StatusPickerEvent::ChangeWallpapers(change) => self
+                .carousel
+                .update(cx, |carousel, _| carousel.change_wallpapers(change)),
             StatusPickerEvent::ChangeCameraSleep(change) => {
                 let (result, settings) = self.carousel.update(cx, |carousel, _| {
                     let result = carousel.change_camera_sleep(change);
@@ -501,8 +485,6 @@ impl StatusView {
                 let result = self.change_config(cx, |config| config.window.hide_app_icon = hidden);
                 if result.is_ok() {
                     set_app_icon_hidden(hidden, self.status_is_fullscreen(window), window, cx);
-                } else {
-                    picker.update(cx, |picker, cx| picker.show_app_icon_hidden(!hidden, cx));
                 }
                 result
             }
@@ -514,10 +496,6 @@ impl StatusView {
                     let updates = self.carousel.read(cx).config.updates.clone();
                     self.settings.release_check.update(cx, |check, cx| {
                         check.apply_updates_config(updates, cx);
-                    });
-                } else {
-                    picker.update(cx, |picker, cx| {
-                        picker.show_release_candidates(!enabled, cx);
                     });
                 }
                 result
@@ -533,6 +511,9 @@ impl StatusView {
                 result
             }
         };
+        if result.is_err() {
+            self.show_config_in_picker(window, cx);
+        }
         picker.update(cx, |picker, cx| {
             picker.set_save_error(result.err().map(|error| format!("{error:#}")), cx)
         });
@@ -566,10 +547,10 @@ impl StatusView {
         }
         let id = preview.id;
         let draft = preview.draft.clone();
-        match self.carousel.update(cx, |carousel, _| match draft {
-            Some(draft) => carousel.apply_imported_wallpaper(draft),
-            None => carousel.apply_saved_wallpaper(id),
-        }) {
+        let result = self.carousel.update(cx, |carousel, _| {
+            carousel.show_wallpaper(id, draft.as_ref())
+        });
+        match result {
             Ok(()) => self.close_picker(window, cx),
             Err(error) => {
                 self.preview_error = Some(format!("{error:#}"));

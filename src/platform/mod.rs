@@ -29,7 +29,7 @@ pub(crate) use macos_fullscreen::update_cover_level;
 pub(crate) use power::{
     BatteryReading, IdlePowerState, LocalBatteryStatus, StatusPower, stay_signed_in_supported,
 };
-pub(crate) use presence::{PresenceCameraChoice, StatusPresence, TimeOfDay};
+pub(crate) use presence::{StatusPresence, TimeOfDay};
 pub(crate) use system_update::{
     SystemRestartError, SystemUpdateNotice, check_available_update, check_waiting_restart,
     open_system_update_screen, restart_for_system_update,

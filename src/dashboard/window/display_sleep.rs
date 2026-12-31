@@ -18,8 +18,9 @@ impl StatusDisplayApp {
         self.board
             .update(cx, |board, cx| board.set_polls_paused(asleep, cx));
         if !asleep {
-            self.carousel
-                .update(cx, |carousel, _| carousel.restart_slide_timer());
+            self.carousel.update(cx, |carousel, _| {
+                carousel.last_switch = std::time::Instant::now()
+            });
             cx.refresh_windows();
         }
     }
