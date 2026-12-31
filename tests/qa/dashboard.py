@@ -218,7 +218,8 @@ def check_hidden_app_icon(binary: Path, session: DesktopSession, home: Path, fra
                 if time.monotonic() > deadline:
                     raise DashboardCheckFailed(f"The app icon did not change to hidden = {hidden}")
                 time.sleep(0.2)
-            wait_for_qa_frame(session, frames / f"icon-{hidden}.png", "hide app icon")
+            # The Dock and the menu bar of another app would cover a dashboard that is no longer in front.
+            wait_for_qa_frame(session, frames / f"icon-{hidden}.png", "hide app icon", absent="finder")
     finally:
         stop_process(running)
         write_qa_profile(config, "Updated display")

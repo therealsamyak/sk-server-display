@@ -6,6 +6,8 @@ import csv
 import os
 import subprocess
 import time
+from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 
 from session import QaSession
@@ -37,33 +39,47 @@ def read_qa_frame(
 ) -> list[dict[str, str]]:
     screenshot.unlink(missing_ok=True)
     session.capture(screenshot)
+    return read_screenshot(screenshot, region, 200 if region else 100)
+
+
+def read_screenshot(
+    screenshot: Path, region: tuple[int, int, int, int] | None, percent: int, *options: str,
+) -> list[dict[str, str]]:
+    left, top = region[:2] if region else (0, 0)
+    enlarged = percent != 100
     source = screenshot
-    if region:
-        left, top, width, height = region
+    if enlarged:
+        crop = ["-crop", f"{region[2]}x{region[3]}+{left}+{top}", "+repage"] if region else []
         source = screenshot.with_suffix(".ocr.png")
         subprocess.run(
             [
-                "magick", str(screenshot), "-crop", f"{width}x{height}+{left}+{top}", "+repage",
-                "-colorspace", "Gray", "-negate", "-resize", "200%", str(source),
+                "magick", str(screenshot), *crop, "-colorspace", "Gray", "-negate",
+                "-resize", f"{percent}%", str(source),
             ],
             check=True,
             timeout=20,
         )
     try:
-        words = recognize_text(source, 6 if region == PICKER_REGION else 11, "-c", "tessedit_create_tsv=1")
+        words = recognize_text(source, 6 if region == PICKER_REGION else 11, "-c", "tessedit_create_tsv=1", *options)
     finally:
-        if region:
+        if enlarged:
             source.unlink(missing_ok=True)
     # A recognized quote mark is plain text. By default, it would hide the rows after it.
     rows = csv.DictReader(words.splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE)
     found = [word for word in rows if word["text"]]
-    if region:
+    if enlarged:
         for word in found:
-            for key, offset in (("left", region[0]), ("top", region[1])):
-                word[key] = str(offset + int(word[key]) // 2)
-            for key in ("width", "height"):
-                word[key] = str(int(word[key]) // 2)
+            for key, offset in (("left", left), ("top", top), ("width", 0), ("height", 0)):
+                word[key] = str(offset + int(word[key]) * 100 // percent)
     return found
+
+
+def read_again(screenshot: Path, region: tuple[int, int, int, int] | None) -> Iterator[list[dict[str, str]]]:
+    """Read text that the first reading can miss, because each system draws letters differently."""
+    # Method 2 finds the threshold of each part of the image, for buttons with little contrast.
+    if region:
+        yield read_screenshot(screenshot, region, 200, "-c", "thresholding_method=2")
+    yield read_screenshot(screenshot, region, 150)
 
 
 def wait_for_qa_frame(
@@ -74,14 +90,19 @@ def wait_for_qa_frame(
     exact: str = "",
     region: tuple[int, int, int, int] | None = None,
 ) -> list[dict[str, str]]:
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        words = read_qa_frame(session, screenshot, region)
-        text = " ".join(word["text"].lower() for word in words)
-        # `exact` must match whole words, so "1 wallpaper" rejects "11 wallpapers".
-        if (all(phrase in text for phrase in expected) and (not absent or absent not in text)
-                and (not exact or f" {exact} " in f" {text} ")):
-            return words
+    started = time.monotonic()
+    while time.monotonic() < started + 15:
+        readings = iter([read_qa_frame(session, screenshot, region)])
+        # By then, the frame is probably right, and the text is hard to read.
+        if time.monotonic() > started + 4:
+            readings = chain(readings, read_again(screenshot, region))
+        for words in readings:
+            text = " ".join(word["text"].lower() for word in words)
+            if absent and absent in text:
+                break
+            # `exact` must match whole words, so "1 wallpaper" rejects "11 wallpapers".
+            if all(phrase in text for phrase in expected) and (not exact or f" {exact} " in f" {text} "):
+                return words
         time.sleep(0.15)
     wanted = (*expected, exact) if exact else expected
     raise DashboardCheckFailed(f"Expected {wanted!r} in {screenshot.name}")

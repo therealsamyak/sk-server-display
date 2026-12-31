@@ -9,6 +9,10 @@ use gpui::{App, Window};
 /// Whether the platform can hide the app icon.
 pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
+/// Longest time that macOS needs to apply an activation policy.
+#[cfg(target_os = "macos")]
+const POLICY_CHANGE_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Shows or hides the Dock icon and menu bar.
 #[cfg(target_os = "macos")]
 pub(crate) fn set_app_icon_hidden(hidden: bool, _: &Window, cx: &mut App) {
@@ -17,8 +21,14 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, _: &Window, cx: &mut App) {
     } else {
         gpui::ActivationPolicy::Regular
     });
-    // A policy change can move the app to the background. Keep the dashboard in front.
+    // macOS moves the app to the background shortly after this call returns.
+    // Then the Dock covers a fullscreen dashboard, so bring it back to the front.
     cx.activate(true);
+    cx.spawn(async |cx| {
+        cx.background_executor().timer(POLICY_CHANGE_SETTLE).await;
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }
 
 /// Shows or hides the window's taskbar button.

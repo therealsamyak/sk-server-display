@@ -122,9 +122,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            kwin-wayland qt6-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
+            kwin-wayland kwin-common qt6-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
             qt6-base-dev kwayland-dev libei-dev libwayland-dev pkg-config g++ python3-gi gir1.2-glib-2.0 \
             imagemagick tesseract-ocr
+
+      - name: Add a virtual GPU on Linux
+        if: runner.os == 'Linux'
+        # KWin takes screenshots only when it draws with OpenGL, which needs a GPU device.
+        run: |
+          sudo modprobe vgem || {
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe vgem
+          }
+          sudo udevadm settle
+          sudo chmod a+rw /dev/dri/card* /dev/dri/renderD*
+          # This Vulkan layer of Mesa crashes the app on a virtual GPU.
+          echo "VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select" >> "$GITHUB_ENV"
 
       - name: Install the Windows tools
         if: runner.os == 'Windows'

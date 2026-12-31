@@ -221,6 +221,17 @@ pub(crate) fn display_sleep_power_limit() -> Option<String> {
     None
 }
 
+/// Number of displays that a sleep turns off, including one that already sleeps.
+#[cfg(target_os = "macos")]
+pub(crate) fn connected_display_count(_: &gpui::App) -> usize {
+    // GPUI lists only active displays, and a sleeping display is not active.
+    platform::online_display_count().map_or(0, |count| count as usize)
+}
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn connected_display_count(cx: &gpui::App) -> usize {
+    cx.displays().len()
+}
+
 /// Display sleep refused before the power command ran, such as when more
 /// than one display is active. The display is still on, so no wake is needed.
 #[derive(Debug)]
