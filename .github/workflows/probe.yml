@@ -4,58 +4,28 @@ on:
     branches: [scratch/ci-probe]
 permissions:
   contents: read
-  actions: read
 jobs:
   linux:
     runs-on: ubuntu-26.04
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - run: |
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -y -q --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libgbm1 libglx-mesa0 mesa-utils-bin linux-modules-extra-$(uname -r) >/dev/null 2>&1
-          sudo modprobe vgem; sleep 1; sudo chmod a+rw /dev/dri/card* /dev/dri/render*
-          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          sudo apt-get install -y -q --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libgles2 libgbm1 linux-modules-extra-$(uname -r) | tail -2
+          sudo modprobe vgem; sleep 1; ls -la /dev/dri; sudo chmod a+rw /dev/dri/card* /dev/dri/render* || true
+          export XDG_RUNTIME_DIR=/run/user/$(id -u); ls -ld $XDG_RUNTIME_DIR
           cat > try.sh <<'S'
           export QT_LOGGING_RULES="kwin_core*=true;kwin_xkb*=false" KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
-          kwin_wayland --virtual --no-lockscreen --socket probe --width 1280 --height 720 > kwin.log 2>&1 &
+          kwin_wayland --virtual --no-lockscreen --socket $1 --width 1280 --height 720 > kwin.log 2>&1 &
           p=$!
-          for i in $(seq 1 60); do [ -S $XDG_RUNTIME_DIR/probe ] && break; kill -0 $p 2>/dev/null || { wait $p; echo "kwin ended with $?"; break; }; sleep 0.25; done; echo "socket after $i quarter seconds"; sleep 2
-          WAYLAND_DISPLAY=probe timeout 15 spectacle -b -n -f -o shot.png 2>&1 | head -3; ls -la shot.png
-          grep -v "^$\|xkb" kwin.log | head -16
+          for i in $(seq 1 40); do [ -S $XDG_RUNTIME_DIR/$1 ] && break; kill -0 $p 2>/dev/null || { wait $p; echo "kwin ended with $?"; break; }; sleep 0.25; done; echo "socket after $i quarter seconds"; sleep 2
+          WAYLAND_DISPLAY=$1 timeout 15 spectacle -b -n -f -o $PWD/shot.png 2>&1 | head -3; ls -la shot.png
+          grep -v "^$\|xkb" kwin.log | head -20
           kill $p; wait $p; rm -f shot.png
           S
-          echo "=== vgem"; timeout 40 dbus-run-session bash try.sh || true
-          echo "=== software"; LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe timeout 40 dbus-run-session bash try.sh || true
-          echo "=== kms_swrast"; MESA_LOADER_DRIVER_OVERRIDE=kms_swrast timeout 40 dbus-run-session bash try.sh || true
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download 52886000881 -n app-macOS -D app; chmod +x app/server-status-display
-          cat > tests/qa/probe.py <<'P'
-          import subprocess, sys, time
-          from pathlib import Path
-          from tempfile import TemporaryDirectory
-          import camera_sleep as c
-          from macos import graphics
-          from session import start_qa_session
-          fresh = "import ctypes;g=ctypes.CDLL('/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices');print(g.CGDisplayIsAsleep(g.CGMainDisplayID()))"
-          for change in (True, False):
-              print("=== display mode changed", change, flush=True)
-              s = start_qa_session("p", 1280 if change else 1920, 720 if change else 1080)
-              with TemporaryDirectory() as d:
-                  with c.running_camera_app(Path("app/server-status-display").resolve(), s, Path(d) / "home", "empty-room.jpg", "[camera_sleep]\nenabled = true\nabsence_timeout_seconds = 10\n") as (log, _, app):
-                      began = time.monotonic()
-                      while time.monotonic() - began < 18:
-                          print(f"{time.monotonic()-began:.1f}", "main", graphics.CGDisplayIsAsleep(s.display), "fresh", subprocess.check_output([sys.executable, "-c", fresh], text=True).strip(), c.events(log), flush=True)
-                          time.sleep(1.2)
-                      print((Path(d) / "home/app.log").read_text()[-900:])
-              subprocess.run(["caffeinate", "-u", "-t", "1"])
-              s.stop()
-          print(subprocess.run("pmset -g log | grep -i 'display is\\|server-status' | tail -12", shell=True, capture_output=True, text=True).stdout)
-          P
-          python3 tests/qa/probe.py
+          set +e
+          echo "=== vgem CI=$CI"; timeout 40 dbus-run-session bash try.sh a
+          echo "=== vgem no CI"; env -u CI timeout 40 dbus-run-session bash try.sh b
+          echo "=== software"; LIBGL_ALWAYS_SOFTWARE=1 timeout 40 dbus-run-session bash try.sh c
+          echo "=== swrast"; MESA_LOADER_DRIVER_OVERRIDE=kms_swrast timeout 40 dbus-run-session bash try.sh d
+          true
