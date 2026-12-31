@@ -147,7 +147,7 @@ impl StatusDisplayApp {
                 controls
             }
             None => {
-                let power = cx.new(|_| StatusPower::default());
+                let power = cx.new(StatusPower::new);
                 let presence = cx.new(|cx| StatusPresence::new(camera_sleep, power.clone(), cx));
                 StatusPowerControls { power, presence }
             }

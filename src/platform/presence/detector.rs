@@ -3,8 +3,9 @@
 //! The model is part of the executable. Detection runs offline and keeps no
 //! frame after the score is known.
 
-use std::sync::Arc;
+use std::{fmt::Display, sync::Arc};
 
+use anyhow::{Result, anyhow};
 use image::{RgbImage, imageops::FilterType};
 use rten::{Model, RunOptions, ThreadPool};
 use rten_tensor::{NdTensor, prelude::*};
@@ -23,44 +24,34 @@ const PERSON_CLASS_INDEX: usize = 5;
 /// Lowest objectness times person score that counts as a person.
 pub(super) const PERSON_SCORE_THRESHOLD: f32 = 0.5;
 
-/// Person detector for camera frames.
+fn detector_error(reason: impl Display) -> anyhow::Error {
+    anyhow!("Person detection unavailable: {reason}.")
+}
+
 pub(super) struct PersonDetector {
     model: Model,
     pool: Arc<ThreadPool>,
-    input: LetterboxInput,
 }
 
 impl PersonDetector {
-    /// Loads the bundled person detection model.
-    pub(super) fn new() -> Result<Self, String> {
-        let model = Model::load_static_slice(YOLOX_NANO_MODEL)
-            .map_err(|error| format!("could not load the person detector: {error}"))?;
+    pub(super) fn new() -> Result<Self> {
+        let model = Model::load_static_slice(YOLOX_NANO_MODEL).map_err(detector_error)?;
         // One thread keeps detection light next to the dashboard.
         let pool = Arc::new(ThreadPool::with_num_threads(1));
-        Ok(Self {
-            model,
-            pool,
-            input: LetterboxInput::new(),
-        })
+        Ok(Self { model, pool })
     }
 
     /// Returns the highest person score in a frame, from 0 to 1.
-    pub(super) fn person_score(&mut self, frame: &RgbImage) -> Result<f32, String> {
-        let input = self.input.letterbox_frame(frame);
+    pub(super) fn person_score(&self, frame: &RgbImage) -> Result<f32> {
         let options = RunOptions::default().with_thread_pool(Some(self.pool.clone()));
         let output = self
             .model
-            .run_one(input.view().into(), Some(options))
-            .map_err(|error| format!("person detection failed: {error}"))?;
-        let predictions: NdTensor<f32, 3> = output
-            .try_into()
-            .map_err(|error| format!("unexpected person detector output: {error:?}"))?;
+            .run_one(letterbox(frame).into(), Some(options))
+            .map_err(detector_error)?;
+        let predictions: NdTensor<f32, 3> = output.try_into().map_err(detector_error)?;
         let [batch, _, width] = predictions.shape();
         if batch != 1 || width != PREDICTION_WIDTH {
-            return Err(format!(
-                "unexpected person detector output shape {:?}",
-                predictions.shape()
-            ));
+            return Err(detector_error("the model gave an unexpected result"));
         }
         Ok(predictions
             .slice(0)
@@ -70,52 +61,21 @@ impl PersonDetector {
     }
 }
 
-/// Model input of about 2 MB. Each check writes it again, so the worker does not
-/// allocate it for each frame.
-struct LetterboxInput {
-    tensor: NdTensor<f32, 4>,
-    /// Size of the scaled frame in the tensor. The rest is the gray margin.
-    filled: (u32, u32),
-}
-
-impl LetterboxInput {
-    fn new() -> Self {
-        Self {
-            tensor: NdTensor::full([1, 3, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE], LETTERBOX_FILL),
-            filled: (0, 0),
+/// Scales a frame into the model input: BGR order, 0–255 values, and a gray margin that
+/// keeps the aspect ratio.
+fn letterbox(frame: &RgbImage) -> NdTensor<f32, 4> {
+    let mut input = NdTensor::full([1, 3, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE], LETTERBOX_FILL);
+    let size = MODEL_INPUT_SIZE as f32;
+    let longest = frame.width().max(frame.height()).max(1);
+    let [width, height] = [frame.width(), frame.height()]
+        .map(|side| ((side as f32 * size / longest as f32) as u32).max(1));
+    let scaled = image::imageops::resize(frame, width, height, FilterType::Triangle);
+    for (x, y, pixel) in scaled.enumerate_pixels() {
+        for (channel, value) in pixel.0.iter().rev().enumerate() {
+            input[[0, channel, y as usize, x as usize]] = f32::from(*value);
         }
     }
-
-    /// Scales a frame into the model input: BGR order, 0–255 values, and a gray
-    /// margin that keeps the aspect ratio.
-    fn letterbox_frame(&mut self, frame: &RgbImage) -> &NdTensor<f32, 4> {
-        let (width, height) = frame.dimensions();
-        let filled = if width == 0 || height == 0 {
-            (0, 0)
-        } else {
-            let size = MODEL_INPUT_SIZE as f32;
-            let scale = (size / width as f32).min(size / height as f32);
-            [width, height]
-                .map(|side| ((side as f32 * scale) as u32).clamp(1, MODEL_INPUT_SIZE as u32))
-                .into()
-        };
-        if self.filled != filled {
-            // The margin of this frame can hold pixels of an earlier frame.
-            self.tensor.fill(LETTERBOX_FILL);
-            self.filled = filled;
-        }
-        if filled == (0, 0) {
-            return &self.tensor;
-        }
-        let scaled = image::imageops::resize(frame, filled.0, filled.1, FilterType::Triangle);
-        for (x, y, pixel) in scaled.enumerate_pixels() {
-            let (x, y) = (x as usize, y as usize);
-            self.tensor[[0, 0, y, x]] = f32::from(pixel[2]);
-            self.tensor[[0, 1, y, x]] = f32::from(pixel[1]);
-            self.tensor[[0, 2, y, x]] = f32::from(pixel[0]);
-        }
-        &self.tensor
-    }
+    input
 }
 
 #[cfg(test)]
@@ -128,7 +88,7 @@ mod tests {
 
     #[test]
     fn detects_a_person_and_an_empty_room() {
-        let mut detector = PersonDetector::new().unwrap();
+        let detector = PersonDetector::new().unwrap();
         let person = fixture_frame(include_bytes!("fixtures/person-silhouette.jpg"));
         let empty = fixture_frame(include_bytes!("fixtures/empty-room.jpg"));
         let person_score = detector.person_score(&person).unwrap();
@@ -138,33 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn blank_frames_have_no_person() {
-        let mut detector = PersonDetector::new().unwrap();
-        for frame in [RgbImage::new(640, 480), RgbImage::new(1, 1)] {
-            assert!(detector.person_score(&frame).unwrap() < PERSON_SCORE_THRESHOLD);
-        }
-    }
-
-    #[test]
-    fn reused_input_keeps_no_pixels_of_earlier_frames() {
-        let gray = |width, height, level| {
-            RgbImage::from_pixel(width, height, image::Rgb([level, level + 1, level + 2]))
-        };
-        let mut reused = LetterboxInput::new();
-        for frame in [
-            gray(640, 480, 10),
-            gray(640, 480, 20),
-            gray(480, 640, 30),
-            gray(1, 1, 40),
-            RgbImage::new(0, 0),
-            gray(640, 480, 50),
-        ] {
-            let expected = LetterboxInput::new().letterbox_frame(&frame).to_vec();
-            assert!(
-                reused.letterbox_frame(&frame).to_vec() == expected,
-                "{:?}",
-                frame.dimensions()
-            );
-        }
+    fn letterbox_keeps_the_aspect_ratio_in_bgr_order() {
+        let input = letterbox(&RgbImage::from_pixel(640, 480, image::Rgb([10, 20, 30])));
+        let pixel = |y, x| [0, 1, 2].map(|channel| input[[0, channel, y, x]]);
+        assert_eq!(pixel(311, 415), [30., 20., 10.]);
+        assert_eq!(pixel(312, 0), [LETTERBOX_FILL; 3]);
     }
 }

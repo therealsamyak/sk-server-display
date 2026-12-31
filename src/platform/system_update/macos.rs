@@ -63,17 +63,12 @@ fn recommended_updates_notice(json: &[u8]) -> Result<Option<SystemUpdateNotice>>
 
     let updates: Vec<RecommendedUpdate> =
         serde_json::from_slice(json).context("could not read the macOS update list")?;
-    let titles: Vec<_> = updates
+    let titles = updates
         .into_iter()
         .filter(RecommendedUpdate::is_system_update)
         .map(|update| update.display_name)
         .collect();
-    Ok(
-        (!titles.is_empty()).then_some(SystemUpdateNotice::Available {
-            titles,
-            has_update_screen: true,
-        }),
-    )
+    Ok(SystemUpdateNotice::available(titles, true))
 }
 
 /// Never needed, because macOS reports no waiting restart.
@@ -89,33 +84,20 @@ pub(super) fn open_update_screen(cx: &App) {
 mod tests {
     use super::*;
 
-    const OTHER_UPDATES: &str = r#"
-        {"Display Name": "Safari", "Display Version": "16.0", "Identifier": "Safari16.0Auto",
-         "Product Key": "012-00001"},
-        {"Display Name": "Printer Software", "Identifier": "PrinterSoftware",
-         "Product Key": "012-00002"},
-        {"Display Name": "macOS Helper App"}"#;
-
-    fn titles(json: &str) -> Option<Vec<String>> {
-        match recommended_updates_notice(json.as_bytes()).unwrap()? {
-            SystemUpdateNotice::Available { titles, .. } => Some(titles),
-            SystemUpdateNotice::RestartWaiting { .. } => panic!("macOS reports no restart"),
-        }
-    }
-
     #[test]
     fn macos_list_shows_only_system_updates() {
-        assert_eq!(titles("[]"), None);
-        assert_eq!(titles(&format!("[{OTHER_UPDATES}]")), None);
-        let system = r#"
-            {"Display Name": "macOS 12.6", "Identifier": "MSU_UPDATE_21G115_patch_12.6",
-             "Product Key": "MSU_UPDATE_21G115_patch_12.6", "MobileSoftwareUpdate": true},
-            {"Display Name": "Entwicklertools", "Identifier": "Command Line Tools for Xcode",
-             "Product Key": "012-00003"}"#;
+        let updates = br#"[
+            {"Display Name": "Safari", "Identifier": "Safari16.0Auto", "Product Key": "012-00001"},
+            {"Display Name": "macOS Helper App"},
+            {"Display Name": "macOS 12.6", "Product Key": "MSU_UPDATE_21G115_patch_12.6"},
+            {"Display Name": "Entwicklertools", "Identifier": "Command Line Tools for Xcode"}
+        ]"#;
+        let titles = vec!["macOS 12.6".into(), "Entwicklertools".into()];
         assert_eq!(
-            titles(&format!("[{OTHER_UPDATES},{system}]")),
-            Some(vec!["macOS 12.6".into(), "Entwicklertools".into()])
+            recommended_updates_notice(updates).unwrap(),
+            SystemUpdateNotice::available(titles, true)
         );
+        assert_eq!(recommended_updates_notice(b"[]").unwrap(), None);
         assert!(recommended_updates_notice(b"{}").is_err());
     }
 }

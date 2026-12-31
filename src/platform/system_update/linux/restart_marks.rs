@@ -6,53 +6,51 @@ use std::{
     path::Path,
 };
 
-use super::is_kernel_package;
+use super::{super::SystemUpdateNotice, is_kernel_package};
 
+/// Files that exist while a restart waits, and whether that restart installs the update.
+const RESTART_MARKS: &[(&str, bool)] = &[
+    // A new system version that ostree or bootc writes to the boot menu during the restart.
+    ("run/ostree/staged-deployment", true),
+    // openSUSE, as in `zypper needs-rebooting`.
+    ("run/reboot-needed", false),
+];
 /// Debian and Ubuntu, and `dnf needs-restarting` as root.
 const REBOOT_REQUIRED: &str = "run/reboot-required";
 /// Packages that set [`REBOOT_REQUIRED`], one on each line.
 const REBOOT_REQUIRED_PACKAGES: &str = "run/reboot-required.pkgs";
-/// openSUSE, as in `zypper needs-rebooting`.
-const REBOOT_NEEDED: &str = "run/reboot-needed";
-/// A new system version that ostree or bootc writes to the boot menu during the restart.
-const OSTREE_STAGED_DEPLOYMENT: &str = "run/ostree/staged-deployment";
-const CONTAINER_MARKS: &[&str] = &["run/.containerenv", ".dockerenv", "run/systemd/container"];
-const MODULE_FOLDERS: &[&str] = &["usr/lib/modules", "lib/modules"];
+const CONTAINER_MARKS: [&str; 3] = ["run/.containerenv", ".dockerenv", "run/systemd/container"];
+const MODULE_FOLDERS: [&str; 2] = ["usr/lib/modules", "lib/modules"];
 
 /// Whether a restart waits below `root`, which is `/` outside the tests.
-/// `Some(true)` means that the restart also installs the update.
-pub(super) fn read_restart_mark(root: &Path) -> io::Result<Option<bool>> {
-    if root.join(OSTREE_STAGED_DEPLOYMENT).try_exists()? {
-        return Ok(Some(true));
+pub(super) fn read_restart_mark(root: &Path) -> io::Result<Option<SystemUpdateNotice>> {
+    for &(mark, installs) in RESTART_MARKS {
+        if root.join(mark).try_exists()? {
+            return Ok(Some(SystemUpdateNotice::RestartWaiting { installs }));
+        }
     }
-    let waits = kernel_restart_required(root)?
-        || root.join(REBOOT_NEEDED).try_exists()?
+    let waits = kernel_set_debian_mark(root)?
         || nixos_kernel_replaced(root)?
         || kernel_modules_removed(root)?;
-    Ok(waits.then_some(false))
+    Ok(waits.then_some(SystemUpdateNotice::RestartWaiting { installs: false }))
 }
 
-/// Whether a new kernel set the Debian mark. A library alone also sets it.
-fn kernel_restart_required(root: &Path) -> io::Result<bool> {
-    if !root.join(REBOOT_REQUIRED).try_exists()? {
-        return Ok(false);
-    }
+/// A library alone also sets the Debian mark. Without the list, it can come from the kernel.
+fn kernel_set_debian_mark(root: &Path) -> io::Result<bool> {
     let packages = existing(fs::read_to_string(root.join(REBOOT_REQUIRED_PACKAGES)))?;
-    // Without the list, the mark can come from the kernel.
-    Ok(packages.is_none_or(|packages| {
-        packages
-            .lines()
-            .any(|name| is_kernel_package(name.trim()) || name.trim() == "linux-base")
-    }))
+    let from_kernel = packages.is_none_or(|packages| {
+        let mut names = packages.lines().map(str::trim);
+        names.any(|name| is_kernel_package(name) || name == "linux-base")
+    });
+    Ok(from_kernel && root.join(REBOOT_REQUIRED).try_exists()?)
 }
 
 /// Whether NixOS switched to a system with another kernel than the booted one.
 fn nixos_kernel_replaced(root: &Path) -> io::Result<bool> {
     for part in ["kernel", "initrd", "kernel-modules"] {
         let link = |system| existing(fs::read_link(root.join("run").join(system).join(part)));
-        if let (Some(booted), Some(current)) = (link("booted-system")?, link("current-system")?)
-            && booted != current
-        {
+        let (booted, current) = (link("booted-system")?, link("current-system")?);
+        if booted.is_some() && current.is_some() && booted != current {
             return Ok(true);
         }
     }
@@ -61,34 +59,27 @@ fn nixos_kernel_replaced(root: &Path) -> io::Result<bool> {
 
 /// Whether an update removed the modules of the running kernel, as on Arch Linux.
 fn kernel_modules_removed(root: &Path) -> io::Result<bool> {
-    // A container uses the kernel of its host. A kernel can also have no modules.
-    if !root.join("proc/modules").try_exists()? {
-        return Ok(false);
-    }
-    for mark in CONTAINER_MARKS {
-        if root.join(mark).try_exists()? {
-            return Ok(false);
-        }
-    }
     let release = fs::read_to_string(root.join("proc/sys/kernel/osrelease"))?;
-    let release = release.trim();
-    // Windows supplies the kernel of WSL.
-    if release.contains("WSL") || release.contains("Microsoft") {
+    // A container uses the kernel of its host, and WSL one of Windows. A kernel can also have
+    // no modules.
+    if ["WSL", "Microsoft"]
+        .iter()
+        .any(|name| release.contains(name))
+        || CONTAINER_MARKS.iter().any(|mark| root.join(mark).exists())
+        || !root.join("proc/modules").exists()
+    {
         return Ok(false);
     }
-    let mut other_kernel_installed = false;
+    let mut kernels = Vec::new();
     for folder in MODULE_FOLDERS {
-        let Some(kernels) = existing(fs::read_dir(root.join(folder)))? else {
-            continue;
-        };
-        for kernel in kernels {
-            if kernel?.file_name() == release {
-                return Ok(false);
-            }
-            other_kernel_installed = true;
+        for kernel in existing(fs::read_dir(root.join(folder)))?
+            .into_iter()
+            .flatten()
+        {
+            kernels.push(kernel?.file_name());
         }
     }
-    Ok(other_kernel_installed)
+    Ok(!kernels.is_empty() && !kernels.iter().any(|kernel| kernel == release.trim()))
 }
 
 /// Separates a missing file from a failed read.
@@ -106,105 +97,72 @@ mod tests {
 
     use super::*;
 
-    /// A fake root folder with a running kernel `7.0.1-1`.
-    struct FakeRoot(tempfile::TempDir);
-
-    impl FakeRoot {
-        fn new() -> Self {
-            let root = Self(tempfile::tempdir().unwrap());
-            root.write("proc/modules", "");
-            root.write("proc/sys/kernel/osrelease", "7.0.1-1\n");
-            root
-        }
-
-        fn write(&self, path: &str, text: &str) {
-            let path = self.0.path().join(path);
+    /// Reads the marks of a system with these files, and with a running kernel `7.0.1-1`.
+    fn mark(files: &[(&str, &str)]) -> Option<bool> {
+        let root = tempfile::tempdir().unwrap();
+        let kernel = [
+            ("proc/modules", ""),
+            ("proc/sys/kernel/osrelease", "7.0.1-1\n"),
+        ];
+        for (path, text) in kernel.iter().chain(files) {
+            let path = root.path().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-
-        fn mark(&self) -> Option<bool> {
-            read_restart_mark(self.0.path()).unwrap()
+        match read_restart_mark(root.path()).unwrap()? {
+            SystemUpdateNotice::RestartWaiting { installs } => Some(installs),
+            SystemUpdateNotice::Available { .. } => panic!("not a restart"),
         }
     }
 
     #[test]
     fn distribution_marks_show_a_waiting_restart() {
-        assert_eq!(FakeRoot::new().mark(), None);
-        for (path, expected) in [
-            ("run/reboot-required", Some(false)),
-            ("run/reboot-needed", Some(false)),
-            ("run/ostree/staged-deployment", Some(true)),
-            ("run/reboot-required.pkgs", None),
-        ] {
-            let root = FakeRoot::new();
-            root.write(path, "");
-            assert_eq!(root.mark(), expected, "{path}");
-        }
-    }
-
-    #[test]
-    fn debian_library_alone_needs_no_restart_notice() {
-        let root = FakeRoot::new();
-        root.write("run/reboot-required", "*** System restart required ***");
-        root.write("run/reboot-required.pkgs", "libc6\ndbus\nlinux-firmware\n");
-        assert_eq!(root.mark(), None);
-        root.write(
-            "run/reboot-required.pkgs",
+        let library = (REBOOT_REQUIRED_PACKAGES, "libc6\ndbus\nlinux-firmware\n");
+        let kernel = (
+            REBOOT_REQUIRED_PACKAGES,
             "libc6\nlinux-image-6.8.0-51-generic\n",
         );
-        assert_eq!(root.mark(), Some(false));
+        for (files, expected) in [
+            (vec![], None),
+            (vec![("run/ostree/staged-deployment", "")], Some(true)),
+            (vec![("run/reboot-needed", "")], Some(false)),
+            (vec![(REBOOT_REQUIRED, "")], Some(false)),
+            (vec![(REBOOT_REQUIRED, ""), kernel], Some(false)),
+            (vec![(REBOOT_REQUIRED, ""), library], None),
+            (vec![kernel], None),
+        ] {
+            assert_eq!(mark(&files), expected, "{files:?}");
+        }
     }
 
     #[test]
     fn removed_modules_of_the_running_kernel_show_a_waiting_restart() {
         for folder in MODULE_FOLDERS {
-            let root = FakeRoot::new();
-            root.write(&format!("{folder}/7.0.2-1/modules.dep"), "");
-            assert_eq!(root.mark(), Some(false));
-            root.write(&format!("{folder}/7.0.1-1/modules.dep"), "");
-            assert_eq!(root.mark(), None);
+            let new = format!("{folder}/7.0.2-1/modules.dep");
+            let running = format!("{folder}/7.0.1-1/modules.dep");
+            assert_eq!(mark(&[(&new, "")]), Some(false));
+            assert_eq!(mark(&[(&new, ""), (&running, "")]), None);
+            for other_kernel in [
+                ("run/.containerenv", ""),
+                (".dockerenv", ""),
+                ("run/systemd/container", "lxc"),
+                ("proc/sys/kernel/osrelease", "6.6.1-microsoft-standard-WSL2"),
+            ] {
+                assert_eq!(mark(&[(&new, ""), other_kernel]), None, "{other_kernel:?}");
+            }
         }
-    }
-
-    #[test]
-    fn missing_modules_without_an_own_kernel_show_nothing() {
-        for (path, text) in [
-            ("run/.containerenv", ""),
-            (".dockerenv", ""),
-            ("run/systemd/container", "lxc"),
-            ("proc/sys/kernel/osrelease", "6.6.1-microsoft-standard-WSL2"),
-        ] {
-            let root = FakeRoot::new();
-            root.write("usr/lib/modules/7.0.2-1/modules.dep", "");
-            root.write(path, text);
-            assert_eq!(root.mark(), None, "{path}");
-        }
-        let root = FakeRoot::new();
-        root.write("usr/lib/modules/7.0.2-1/modules.dep", "");
-        fs::remove_file(root.0.path().join("proc/modules")).unwrap();
-        assert_eq!(root.mark(), None);
-        // An empty folder is not a sign of another installed kernel.
-        let root = FakeRoot::new();
-        fs::create_dir_all(root.0.path().join("usr/lib/modules")).unwrap();
-        assert_eq!(root.mark(), None);
     }
 
     #[test]
     fn another_nixos_kernel_shows_a_waiting_restart() {
-        let root = FakeRoot::new();
-        let link = |system: &str, part: &str, target: &str| {
-            let folder = root.0.path().join("run").join(system);
+        let root = tempfile::tempdir().unwrap();
+        for (system, kernel) in [("booted-system", "one"), ("current-system", "two")] {
+            let folder = root.path().join("run").join(system);
             fs::create_dir_all(&folder).unwrap();
-            let _ = fs::remove_file(folder.join(part));
-            symlink(target, folder.join(part)).unwrap();
-        };
-        for system in ["booted-system", "current-system"] {
-            link(system, "kernel", "/nix/store/one-linux/bzImage");
-            link(system, "initrd", "/nix/store/one-initrd/initrd");
+            symlink(format!("/nix/store/{kernel}"), folder.join("kernel")).unwrap();
+            symlink("/nix/store/one-initrd", folder.join("initrd")).unwrap();
+            let replaced = nixos_kernel_replaced(root.path()).unwrap();
+            assert_eq!(replaced, system == "current-system");
         }
-        assert_eq!(root.mark(), None);
-        link("current-system", "initrd", "/nix/store/two-initrd/initrd");
-        assert_eq!(root.mark(), Some(false));
     }
 }

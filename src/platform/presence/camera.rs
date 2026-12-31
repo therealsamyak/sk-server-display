@@ -1,324 +1,264 @@
-//! Camera worker for presence detection.
+//! Camera worker: checks one frame after the other for a person, and drops it.
 //!
-//! The worker runs on its own thread because camera APIs block. It checks each
-//! frame locally and drops it. The UI can receive a resized preview in memory.
+//! It runs on its own thread, because camera calls block. It ends when the receiver of
+//! its signals is dropped.
 
 use std::{
+    fmt::Display,
     sync::{
-        Mutex,
+        Mutex, TryLockError,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
 };
 
-use image::{RgbImage, imageops::FilterType};
-use nokhwa::NokhwaError;
+use anyhow::{Result, anyhow};
+use async_channel::Sender;
+use image::{RgbImage, imageops};
 
 mod capture;
 mod discovery;
 mod empty_scene;
-mod formats;
-#[cfg(test)]
-mod tests;
 
 use super::detector::{PERSON_SCORE_THRESHOLD, PersonDetector};
-use capture::{open_presence_camera, request_camera_permission};
-#[cfg(target_os = "windows")]
-use discovery::init_presence_com_thread;
-use discovery::select_presence_camera;
+use capture::{open_camera, request_camera_permission};
 pub(crate) use discovery::{PresenceCameraChoice, list_presence_cameras};
-use empty_scene::{EmptySceneGate, SceneBrightness};
+use empty_scene::EmptySceneGate;
 
-/// Wait times between two camera checks.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PresenceCheckIntervals {
-    display_on: Duration,
-    /// Shorter, so the display wakes soon after a person returns.
-    display_off: Duration,
-}
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// Shorter, so the display wakes soon after a person returns.
+const DISPLAY_OFF_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const CAMERA_MISSING_TEXT: &str = "The selected camera is not connected.";
+const PREVIEW_WIDTH: u32 = 240;
+/// Longest wait for the previous worker, longer than one camera check can block.
+const PREVIOUS_WORKER_DEADLINE: Duration = Duration::from_secs(8);
 
-const PRESENCE_CHECK_INTERVALS: PresenceCheckIntervals = PresenceCheckIntervals {
-    display_on: Duration::from_secs(1),
-    display_off: Duration::from_millis(200),
-};
-/// Width of the camera preview on the Advanced page, in pixels.
-const PRESENCE_PREVIEW_WIDTH: u32 = 240;
-
-/// Camera preview for the Advanced page. The worker fills it only while the
-/// page is open. The frame stays in memory and is replaced by the next one.
+/// What the presence controller wants from the running worker.
 #[derive(Debug, Default)]
-pub(crate) struct PresencePreview {
-    wanted: AtomicBool,
-    frame: Mutex<Option<RgbImage>>,
+pub(super) struct CameraRequests {
+    /// The display is off, so check more often.
+    pub(super) display_off: AtomicBool,
+    /// The Advanced page is open and shows the frames.
+    pub(super) preview: AtomicBool,
 }
 
-impl PresencePreview {
-    /// Starts or stops the camera preview.
-    pub(crate) fn set_preview_wanted(&self, wanted: bool) {
-        self.wanted.store(wanted, Ordering::Relaxed);
-        if !wanted {
-            self.take_preview_frame();
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PresenceCheck {
+    pub(super) person: bool,
+    pub(super) score_percent: u8,
+}
 
-    /// Takes the newest preview frame, if the worker stored one.
-    pub(crate) fn take_preview_frame(&self) -> Option<RgbImage> {
-        self.frame
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-    }
-
-    /// Stores a small copy of the frame while the preview is open.
-    fn offer_preview_frame(&self, frame: &RgbImage) {
-        if !self.wanted.load(Ordering::Relaxed) || frame.width() == 0 {
-            return;
-        }
-        let height = (u64::from(frame.height()) * u64::from(PRESENCE_PREVIEW_WIDTH)
-            / u64::from(frame.width()))
-        .max(1) as u32;
-        let small =
-            image::imageops::resize(frame, PRESENCE_PREVIEW_WIDTH, height, FilterType::Triangle);
-        let mut slot = self
-            .frame
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.wanted.load(Ordering::Relaxed) {
-            *slot = Some(small);
+impl PresenceCheck {
+    fn from_score(score: f32) -> Self {
+        Self {
+            person: score >= PERSON_SCORE_THRESHOLD,
+            score_percent: (score.clamp(0.0, 1.0) * 100.0).round() as u8,
         }
     }
 }
 
-/// Message from the camera worker to the presence controller.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PresenceSignal {
-    /// The operating system shows the camera permission prompt.
+pub(super) enum CameraSignal {
     #[cfg_attr(
         not(target_os = "macos"),
-        expect(
-            dead_code,
-            reason = "only macOS asks for camera access before the camera opens"
-        )
+        expect(dead_code, reason = "only macOS asks before the camera opens")
     )]
     WaitingForPermission,
-    /// The camera streams frames.
-    CameraReady { name: String },
-    /// The worker checked one frame. `score` is the person score in percent. A
-    /// frame that did not change since an empty one has the score of that one.
-    FrameChecked { person: bool, score: u8 },
-    /// Detection stopped. The controller retries later.
-    Failed(PresenceFailure),
+    Opened,
+    Frame {
+        check: PresenceCheck,
+        preview: Option<RgbImage>,
+    },
+    /// The last signal, with the text for the user.
+    Failed(String),
 }
 
-/// Reason that presence detection cannot run.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PresenceFailure {
-    /// The user or the operating system denied camera access.
-    PermissionDenied,
-    /// No camera is connected.
-    NoCamera,
-    /// The camera that the user chose is not connected.
-    CameraMissing,
-    /// The camera could not open, or it stopped sending frames.
-    CameraError(String),
-    /// The person detector could not run.
-    DetectorError(String),
+pub(super) fn camera_error(reason: impl Display) -> anyhow::Error {
+    anyhow!("Camera unavailable: {reason}.")
 }
 
-impl PresenceFailure {
-    /// Text for the Advanced page of the Settings menu.
-    pub(crate) fn presence_failure_text(&self) -> String {
-        match self {
-            Self::PermissionDenied => CAMERA_DENIED_TEXT.into(),
-            Self::NoCamera => "No camera found.".into(),
-            Self::CameraMissing => "The selected camera is not connected.".into(),
-            Self::CameraError(error) => format!("Camera unavailable: {error}."),
-            Self::DetectorError(error) => format!("Person detection unavailable: {error}."),
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-const CAMERA_DENIED_TEXT: &str =
-    "Camera access denied. Allow it in System Settings > Privacy & Security > Camera.";
-#[cfg(target_os = "windows")]
-const CAMERA_DENIED_TEXT: &str =
-    "Camera access denied. Allow desktop apps in Settings > Privacy & security > Camera.";
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const CAMERA_DENIED_TEXT: &str = "Camera access denied. Check the camera device permissions.";
-
-/// Source of camera frames for the detection loop.
-pub(super) trait PresenceFrameSource {
-    /// Reads the next frame as RGB pixels.
-    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure>;
-}
-
-/// Why the worker ends.
-enum WorkerExit {
-    /// The controller dropped its channels.
-    Stopped,
-    Failed(PresenceFailure),
-}
-
-impl From<PresenceFailure> for WorkerExit {
-    fn from(failure: PresenceFailure) -> Self {
-        Self::Failed(failure)
-    }
-}
-
-/// Returns true after the controller drops the stop sender.
-fn presence_stopped(stop: &Receiver<()>) -> bool {
-    matches!(stop.try_recv(), Err(TryRecvError::Disconnected))
-}
-
-/// Reads, checks, and drops one frame per interval until a stop or a failure.
-///
-/// The detector does not run while the scene stays as empty as it was at its
-/// last run. Any movement starts it in the same check.
-///
-/// While `display_off` is set, checks run more often. A person must then also be
-/// in a second frame, so the extra checks do not cause more false wakes.
-/// `person_score` gives the highest person score of a frame, from 0 to 1.
-/// `send` returns false when the controller no longer listens.
-pub(super) fn run_presence_loop(
-    source: &mut impl PresenceFrameSource,
-    person_score: &mut impl FnMut(&RgbImage) -> Result<f32, String>,
-    preview: &PresencePreview,
-    display_off: &AtomicBool,
-    stop: &Receiver<()>,
-    intervals: PresenceCheckIntervals,
-    send: &mut impl FnMut(PresenceSignal) -> bool,
-) {
-    let mut empty_scene = EmptySceneGate::default();
-    let mut check_frame = || {
-        let frame = source.read_presence_frame()?;
-        preview.offer_preview_frame(&frame);
-        let brightness = SceneBrightness::measure(&frame);
-        let now = Instant::now();
-        if let Some(score) = empty_scene.unchanged_empty_score(&brightness, now) {
-            return Ok(score);
-        }
-        let score = person_score(&frame).map_err(PresenceFailure::DetectorError)?;
-        empty_scene.record_person_score(brightness, score, now);
-        Ok(score)
-    };
-    loop {
-        let checked = check_frame().and_then(|score| {
-            if score >= PERSON_SCORE_THRESHOLD
-                && display_off.load(Ordering::Relaxed)
-                && !presence_stopped(stop)
-            {
-                // A score this high always leads to another detector run.
-                return Ok(score.min(check_frame()?));
-            }
-            Ok(score)
-        });
-        let signal = match checked {
-            Ok(score) => PresenceSignal::FrameChecked {
-                person: score >= PERSON_SCORE_THRESHOLD,
-                score: (score.clamp(0.0, 1.0) * 100.0).round() as u8,
-            },
-            Err(failure) => {
-                log::warn!("camera sleep stopped: {failure:?}");
-                send(PresenceSignal::Failed(failure));
-                return;
-            }
-        };
-        if !send(signal) {
-            return;
-        }
-        let interval = if display_off.load(Ordering::Relaxed) {
-            intervals.display_off
-        } else {
-            intervals.display_on
-        };
-        match stop.recv_timeout(interval) {
-            Err(RecvTimeoutError::Timeout) => {}
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-        }
-    }
-}
-
-/// Opens the saved camera, or the first camera, and reports presence until
-/// the controller stops.
-///
-/// Drop the `stop` sender to end the worker. The worker also ends when the
-/// signal receiver is dropped.
+/// Watches the saved camera, or the first camera, until the receiver is dropped.
 pub(super) fn run_presence_camera(
-    stop: Receiver<()>,
-    signals: async_channel::Sender<PresenceSignal>,
-    camera: Option<String>,
-    preview: &PresencePreview,
-    display_off: &AtomicBool,
+    camera: Option<&str>,
+    requests: &CameraRequests,
+    signals: &Sender<CameraSignal>,
 ) {
-    #[cfg(target_os = "windows")]
-    init_presence_com_thread();
-    let mut send = |signal| signals.send_blocking(signal).is_ok();
-    let result = request_camera_permission(&stop, &mut send).and_then(|()| {
-        // Load the detector first, so a detector failure never turns on the camera.
-        let mut detector = PersonDetector::new().map_err(PresenceFailure::DetectorError)?;
-        let mut person_score = |frame: &RgbImage| detector.person_score(frame);
-        // Detection can stop while the model loads. Do not open the camera then.
-        if presence_stopped(&stop) {
-            return Err(WorkerExit::Stopped);
+    if let Err(error) = watch_camera(camera, requests, signals) {
+        let text = error.to_string();
+        if signals.send_blocking(CameraSignal::Failed(text)).is_ok() {
+            log::warn!("camera sleep stopped: {error:#}");
         }
-        let choice = select_presence_camera(list_presence_cameras()?, camera.as_deref())?;
-        // Detection can also stop while the camera list loads.
-        if presence_stopped(&stop) {
-            return Err(WorkerExit::Stopped);
-        }
-        #[cfg(debug_assertions)]
-        if let Some(path) = std::env::var_os("STATUS_DISPLAY_CAMERA_FRAME") {
-            if send(PresenceSignal::CameraReady { name: choice.name }) {
-                run_presence_loop(
-                    &mut capture::FixtureFrame(path.into()),
-                    &mut person_score,
-                    preview,
-                    display_off,
-                    &stop,
-                    PRESENCE_CHECK_INTERVALS,
-                    &mut send,
-                );
-            }
-            return Ok(());
-        }
-        let (mut camera, name) = open_presence_camera(choice, &stop)?;
-        if presence_stopped(&stop) || !send(PresenceSignal::CameraReady { name }) {
-            return Err(WorkerExit::Stopped);
-        }
-        run_presence_loop(
-            &mut camera,
-            &mut person_score,
-            preview,
-            display_off,
-            &stop,
-            PRESENCE_CHECK_INTERVALS,
-            &mut send,
-        );
-        Ok(())
-    });
-    if let Err(WorkerExit::Failed(failure)) = result {
-        log::warn!("presence detection stopped: {failure:?}");
-        send(PresenceSignal::Failed(failure));
     }
 }
 
-/// Separates denied camera access from other camera errors.
-fn classify_camera_error(error: &NokhwaError, action: &str) -> PresenceFailure {
-    let text = error.to_string();
-    let lowercase = text.to_lowercase();
-    let denied = [
-        "permission denied",
-        "access is denied",
-        "access denied",
-        "0x80070005",
-        "not authorized",
-        "notauthorized",
-    ];
-    if denied.iter().any(|needle| lowercase.contains(needle)) {
-        PresenceFailure::PermissionDenied
-    } else {
-        PresenceFailure::CameraError(format!("{action}: {text}"))
+fn watch_camera(
+    camera: Option<&str>,
+    requests: &CameraRequests,
+    signals: &Sender<CameraSignal>,
+) -> Result<()> {
+    // A camera read can block in the system. Two workers never hold the camera.
+    static CAMERA_IN_USE: Mutex<()> = Mutex::new(());
+    let started = Instant::now();
+    let _camera_in_use = loop {
+        match CAMERA_IN_USE.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(error)) => break error.into_inner(),
+            Err(TryLockError::WouldBlock) if started.elapsed() < PREVIOUS_WORKER_DEADLINE => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(camera_error("the camera is not responding"));
+            }
+        }
+    };
+    request_camera_permission(signals)?;
+    // Load the detector first, so a failure here never turns on the camera.
+    let detector = PersonDetector::new()?;
+    let choice = select_camera(list_presence_cameras()?, camera)?;
+    if signals.is_closed() {
+        return Ok(());
+    }
+    let mut read_frame = open_camera(&choice)?;
+    let mut empty_scene = EmptySceneGate::default();
+    let mut display_off = false;
+    signals.send_blocking(CameraSignal::Opened)?;
+    while !signals.is_closed() {
+        let (frame, score) = check_next_frame(
+            &mut read_frame,
+            &mut |frame| detector.person_score(frame),
+            &mut empty_scene,
+            display_off,
+        )?;
+        signals.send_blocking(CameraSignal::Frame {
+            check: PresenceCheck::from_score(score),
+            preview: (requests.preview.load(Ordering::Relaxed)).then(|| small_copy(&frame)),
+        })?;
+        display_off = requests.display_off.load(Ordering::Relaxed);
+        std::thread::sleep(if display_off {
+            DISPLAY_OFF_CHECK_INTERVAL
+        } else {
+            CHECK_INTERVAL
+        });
+    }
+    Ok(())
+}
+
+/// Reads a frame and gives its highest person score, from 0 to 1. While the display is
+/// off, a person must also be in a second frame, so more checks cause no false wakes.
+fn check_next_frame(
+    read_frame: &mut impl FnMut() -> Result<RgbImage>,
+    person_score: &mut impl FnMut(&RgbImage) -> Result<f32>,
+    empty_scene: &mut EmptySceneGate,
+    display_off: bool,
+) -> Result<(RgbImage, f32)> {
+    let mut check = || {
+        let frame = read_frame()?;
+        let score = empty_scene.person_score(&frame, Instant::now(), &mut *person_score)?;
+        anyhow::Ok((frame, score))
+    };
+    let (frame, score) = check()?;
+    if display_off && score >= PERSON_SCORE_THRESHOLD {
+        let (frame, second_score) = check()?;
+        return Ok((frame, score.min(second_score)));
+    }
+    Ok((frame, score))
+}
+
+fn small_copy(frame: &RgbImage) -> RgbImage {
+    let height = frame.height() * PREVIEW_WIDTH / frame.width().max(1);
+    imageops::thumbnail(frame, PREVIEW_WIDTH, height.max(1))
+}
+
+/// A disconnected camera never falls back to another camera.
+fn select_camera(
+    cameras: Vec<PresenceCameraChoice>,
+    saved: Option<&str>,
+) -> Result<PresenceCameraChoice> {
+    if cameras.is_empty() {
+        return Err(anyhow!("No camera found."));
+    }
+    cameras
+        .into_iter()
+        .find(|camera| saved.is_none_or(|saved| camera.id == saved))
+        .ok_or_else(|| anyhow!(CAMERA_MISSING_TEXT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks gray frames of these levels until they end, with a detector that sees a
+    /// person above 100. Returns the results and the number of detector runs.
+    fn check_gray_frames(levels: &[u8], display_off: bool) -> (Vec<bool>, usize) {
+        let mut frames = levels
+            .iter()
+            .map(|&level| RgbImage::from_pixel(64, 48, image::Rgb([level; 3])));
+        let mut read = || frames.next().ok_or_else(|| camera_error("no frame"));
+        let mut detector_runs = 0;
+        let mut detect = |frame: &RgbImage| {
+            detector_runs += 1;
+            Ok(if frame.get_pixel(0, 0)[0] > 100 {
+                0.9
+            } else {
+                0.1
+            })
+        };
+        let mut gate = EmptySceneGate::default();
+        let mut people = Vec::new();
+        while let Ok((_, score)) = check_next_frame(&mut read, &mut detect, &mut gate, display_off)
+        {
+            people.push(PresenceCheck::from_score(score).person);
+        }
+        (people, detector_runs)
+    }
+
+    #[test]
+    fn each_frame_reports_presence_with_few_detector_runs() {
+        let (empty, person) = (20, 200);
+        for (name, levels, display_off, people, detector_runs) in [
+            ("static", vec![empty; 3], false, vec![false; 3], 1),
+            ("static, dark", vec![empty; 3], true, vec![false; 3], 1),
+            ("person", vec![person; 3], false, vec![true; 3], 3),
+            (
+                "arrival",
+                vec![empty, empty, person, person],
+                false,
+                vec![false, false, true, true],
+                3,
+            ),
+            // A dark display needs a person in two frames.
+            (
+                "arrival, dark",
+                vec![empty, empty, person, person],
+                true,
+                vec![false, false, true],
+                3,
+            ),
+            (
+                "one bright frame, dark",
+                vec![empty, person, empty],
+                true,
+                vec![false, false],
+                3,
+            ),
+        ] {
+            let checked = check_gray_frames(&levels, display_off);
+            assert_eq!(checked, (people, detector_runs), "{name}");
+        }
+    }
+
+    #[test]
+    fn camera_selection_uses_the_saved_camera_or_the_first_camera() {
+        let camera = |id: &str| PresenceCameraChoice {
+            id: id.into(),
+            name: format!("Camera {id}"),
+            index: nokhwa::utils::CameraIndex::Index(0),
+        };
+        let select = |saved| select_camera(vec![camera("front"), camera("usb")], saved);
+        assert_eq!(select(None).unwrap().id, "front");
+        assert_eq!(select(Some("usb")).unwrap().id, "usb");
+        let missing = select(Some("gone")).unwrap_err().to_string();
+        assert_eq!(missing, "The selected camera is not connected.");
+        let none = select_camera(Vec::new(), Some("usb")).unwrap_err();
+        assert_eq!(none.to_string(), "No camera found.");
     }
 }

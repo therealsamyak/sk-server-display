@@ -12,54 +12,32 @@ mod update_app;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use ashpd::zbus::{
-    self, Connection, Proxy,
-    proxy::{Builder, CacheProperties},
-};
 
 use super::SystemUpdateNotice;
 pub(super) use restart_request::request_system_restart;
 pub(super) use update_app::open_update_screen;
 
-const ROOT: &str = "/";
-
 pub(super) async fn read_waiting_restart() -> Result<Option<SystemUpdateNotice>> {
-    let mark = restart_marks::read_restart_mark(Path::new(ROOT))
+    // A failure of PackageKit must not hide a mark from the files.
+    let prepared = packagekit::kernel_update_prepared().await;
+    if matches!(prepared, Ok(true)) {
+        return Ok(Some(SystemUpdateNotice::RestartWaiting { installs: true }));
+    }
+    let mark = restart_marks::read_restart_mark(Path::new("/"))
         .context("could not read the restart marks")?;
-    // A failure here must not hide a mark from the files.
-    let prepared = packagekit::kernel_update_prepared(Path::new(ROOT)).await;
-    let installs = match (mark, &prepared) {
-        (Some(true), _) | (_, Ok(true)) => true,
-        (Some(false), _) => false,
-        (None, _) => return prepared.map(|_| None),
-    };
-    Ok(Some(SystemUpdateNotice::RestartWaiting { installs }))
+    match mark {
+        Some(notice) => Ok(Some(notice)),
+        None => prepared.map(|_| None),
+    }
 }
 
 pub(super) async fn find_available_update() -> Result<Option<SystemUpdateNotice>> {
-    let titles = kernel_updates::find_kernel_or_release_updates(Path::new(ROOT)).await?;
-    Ok((!titles.is_empty()).then(|| SystemUpdateNotice::Available {
-        titles,
-        has_update_screen: update_app::system_update_command().is_some(),
-    }))
+    let titles = kernel_updates::find_kernel_or_release_updates().await?;
+    let has_update_screen = update_app::system_update_command().is_some();
+    Ok(SystemUpdateNotice::available(titles, has_update_screen))
 }
 
 /// Whether a package has the kernel image of Debian and Ubuntu, Fedora, or openSUSE.
 fn is_kernel_package(name: &str) -> bool {
     name.starts_with("linux-image-") || matches!(name, "kernel-core" | "kernel-default")
-}
-
-async fn dbus_proxy<'a>(
-    bus: &Connection,
-    destination: &'a str,
-    path: &'a str,
-    interface: &'a str,
-) -> zbus::Result<Proxy<'a>> {
-    Builder::<Proxy<'_>>::new(bus)
-        .destination(destination)?
-        .path(path)?
-        .interface(interface)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
 }

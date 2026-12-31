@@ -1,166 +1,120 @@
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::RecvTimeoutError;
-use std::{sync::mpsc::Receiver, time::Duration};
+use std::time::{Duration, Instant};
 
-use image::RgbImage;
+use anyhow::{Result, anyhow};
+use async_channel::Sender;
+use image::{ImageFormat, RgbImage};
 use nokhwa::{
-    Camera,
+    Buffer, Camera, NokhwaError,
     pixel_format::RgbFormat,
-    utils::{RequestedFormat, RequestedFormatType},
+    utils::{CameraFormat, FrameFormat, RequestedFormat, RequestedFormatType},
 };
 
 use super::{
-    PresenceCameraChoice, PresenceFailure, PresenceFrameSource, PresenceSignal, WorkerExit,
-    classify_camera_error,
-    discovery::{opened_presence_camera_matches, presence_camera_backend},
-    formats::{decode_presence_frame, presence_camera_format_candidates},
-    presence_stopped,
+    CAMERA_MISSING_TEXT, CameraSignal, PresenceCameraChoice, camera_error,
+    discovery::{camera_backend, camera_choice, camera_failure},
 };
 
-/// Asks for camera access on macOS. Other platforms check access when the
-/// camera opens.
+/// Asks for camera access on macOS. Other systems check it when the camera opens.
 #[cfg(target_os = "macos")]
-pub(super) fn request_camera_permission(
-    stop: &Receiver<()>,
-    send: &mut impl FnMut(PresenceSignal) -> bool,
-) -> Result<(), WorkerExit> {
+pub(super) fn request_camera_permission(signals: &Sender<CameraSignal>) -> Result<()> {
     // Fake cameras for desktop QA need no access.
-    #[cfg(debug_assertions)]
-    if std::env::var_os("STATUS_DISPLAY_CAMERA_FIXTURE").is_some() {
+    let fixture = cfg!(debug_assertions) && std::env::var_os(super::discovery::FIXTURE).is_some();
+    if fixture || nokhwa::nokhwa_check() {
         return Ok(());
     }
-    if nokhwa::nokhwa_check() {
-        return Ok(());
-    }
-    if !send(PresenceSignal::WaitingForPermission) {
-        return Err(WorkerExit::Stopped);
-    }
+    signals.send_blocking(CameraSignal::WaitingForPermission)?;
     let (granted_sender, granted) = std::sync::mpsc::channel();
     nokhwa::nokhwa_initialize(move |allowed| {
-        if granted_sender.send(allowed).is_err() {
-            log::debug!("camera permission answer arrived after presence detection stopped");
-        }
+        // The worker can be gone when the user answers.
+        granted_sender.send(allowed).ok();
     });
     loop {
         match granted.recv_timeout(Duration::from_millis(200)) {
             Ok(true) => return Ok(()),
-            Ok(false) | Err(RecvTimeoutError::Disconnected) => {
-                return Err(PresenceFailure::PermissionDenied.into());
-            }
-            Err(RecvTimeoutError::Timeout) if presence_stopped(stop) => {
-                return Err(WorkerExit::Stopped);
-            }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !signals.is_closed() => {}
+            Ok(false) | Err(_) => anyhow::bail!(super::discovery::CAMERA_DENIED_TEXT),
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn request_camera_permission(
-    _: &Receiver<()>,
-    _: &mut impl FnMut(PresenceSignal) -> bool,
-) -> Result<(), WorkerExit> {
+#[expect(clippy::unnecessary_wraps, reason = "macOS can refuse")]
+pub(super) fn request_camera_permission(_: &Sender<CameraSignal>) -> Result<()> {
     Ok(())
 }
 
-/// Queued frames to skip before each check, so the detector sees a new frame.
-///
-/// Linux V4L2 streams queue four buffers. At one check each second, the oldest
-/// queued frame is seconds old. On macOS, nokhwa returns the oldest queued
-/// frame and drops the rest, so one skipped read is enough. Windows skips
-/// queued frames by read time, see [`QUEUED_FRAME_READ_TIME`].
-#[cfg(target_os = "linux")]
-const STALE_CAMERA_FRAMES: usize = 4;
-#[cfg(target_os = "macos")]
-const STALE_CAMERA_FRAMES: usize = 1;
-
-/// A Windows read that ends sooner returned a queued frame. The source reader
-/// queues the last few frames, which are up to a third of a second old. A read
-/// of a new frame waits for the camera.
-#[cfg(target_os = "windows")]
+/// A read that ends sooner gave a queued frame, which can be as old as the last check. A
+/// read of a new frame waits for the camera.
 const QUEUED_FRAME_READ_TIME: Duration = Duration::from_millis(5);
-/// Most queued frames to skip, for a camera that always answers at once.
-#[cfg(target_os = "windows")]
-const MAX_QUEUED_FRAMES: usize = 10;
-
+/// Most reads for one check, for a camera that always answers at once.
+const MAX_FRAME_READS: usize = 10;
 /// Longest time to read the frames for one check.
-///
-/// With the two-second Linux frame timeout, one check blocks for at most about
-/// five seconds, so a worker always stops within the controller's stop grace.
 const CAMERA_CHECK_DEADLINE: Duration = Duration::from_secs(3);
 
-impl PresenceFrameSource for Camera {
-    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
-        let started = std::time::Instant::now();
-        let mut capture = || {
-            let mut result = self.frame();
-            // Skip one bad buffer, including during the stale-frame flush.
-            // A stalled driver must still respect the overall check deadline.
-            if matches!(result, Err(nokhwa::NokhwaError::ReadFrameError(_)))
-                && started.elapsed() < CAMERA_CHECK_DEADLINE
-            {
-                result = self.frame();
+fn read_new_frame(camera: &mut Camera) -> Result<RgbImage> {
+    let started = Instant::now();
+    let mut reads = 0;
+    loop {
+        reads += 1;
+        let read_started = Instant::now();
+        let frame = camera.frame();
+        let last = reads >= MAX_FRAME_READS || started.elapsed() >= CAMERA_CHECK_DEADLINE;
+        match frame {
+            // Skip a bad buffer.
+            Err(NokhwaError::ReadFrameError(_)) if !last => {}
+            Err(error) => {
+                return Err(camera_failure(&error, "the camera stopped sending frames"));
             }
-            let frame = result.map_err(|error| {
-                classify_camera_error(&error, "the camera stopped sending frames")
-            })?;
-            if started.elapsed() > CAMERA_CHECK_DEADLINE {
-                return Err(PresenceFailure::CameraError(
-                    "the camera sends frames too slowly".into(),
-                ));
+            Ok(_) if started.elapsed() > CAMERA_CHECK_DEADLINE => {
+                return Err(camera_error("the camera sends frames too slowly"));
             }
-            Ok(frame)
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        for _ in 0..STALE_CAMERA_FRAMES {
-            capture()?;
+            Ok(frame) if last || read_started.elapsed() >= QUEUED_FRAME_READ_TIME => {
+                return decode_frame(&frame);
+            }
+            Ok(_) => {}
         }
-        #[cfg(target_os = "windows")]
-        for _ in 0..MAX_QUEUED_FRAMES {
-            let read_started = std::time::Instant::now();
-            let frame = capture()?;
-            if read_started.elapsed() >= QUEUED_FRAME_READ_TIME {
-                return decode_presence_frame(&frame).map_err(PresenceFailure::CameraError);
-            }
-        }
-        decode_presence_frame(&capture()?).map_err(PresenceFailure::CameraError)
     }
 }
 
-/// Image file that stands in for a camera in debug builds. QA replaces the
-/// file to make a person arrive or leave.
-#[cfg(debug_assertions)]
-pub(super) struct FixtureFrame(pub(super) std::path::PathBuf);
-
-#[cfg(debug_assertions)]
-impl PresenceFrameSource for FixtureFrame {
-    fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
-        image::open(&self.0)
-            .map(|image| image.into_rgb8())
-            .map_err(|error| PresenceFailure::CameraError(error.to_string()))
+fn decode_frame(buffer: &Buffer) -> Result<RgbImage> {
+    let error = |error: &dyn std::error::Error| {
+        camera_error(format_args!("could not decode a camera frame: {error}"))
+    };
+    if buffer.source_frame_format() == FrameFormat::MJPEG {
+        image::load_from_memory_with_format(buffer.buffer(), ImageFormat::Jpeg)
+            .map(image::DynamicImage::into_rgb8)
+            .map_err(|cause| error(&cause))
+    } else {
+        buffer
+            .decode_image::<RgbFormat>()
+            .map_err(|cause| error(&cause))
     }
 }
 
-/// Opens the chosen camera. Stops before the stream starts when detection stopped.
-pub(super) fn open_presence_camera(
-    choice: PresenceCameraChoice,
-    stop: &Receiver<()>,
-) -> Result<(Camera, String), WorkerExit> {
-    let backend = presence_camera_backend()?;
+/// Starts the camera, and gives the function that reads its next new frame.
+pub(super) fn open_camera(
+    choice: &PresenceCameraChoice,
+) -> Result<Box<dyn FnMut() -> Result<RgbImage>>> {
+    // QA replaces the image file to make a person arrive or leave.
     #[cfg(debug_assertions)]
-    if choice.id.starts_with("fixture-camera-") {
-        return Err(PresenceFailure::CameraError("fixture cameras do not open".into()).into());
+    if std::env::var_os(super::discovery::FIXTURE).is_some() {
+        let path = std::env::var_os("STATUS_DISPLAY_CAMERA_FRAME")
+            .ok_or_else(|| camera_error("fixture cameras do not open"))?;
+        return Ok(Box::new(move || {
+            image::open(&path)
+                .map(image::DynamicImage::into_rgb8)
+                .map_err(camera_error)
+        }));
     }
-    // macOS lists both ends of each frame rate range but opens only the top
-    // end, so the first listed format can fail. The highest rate always opens.
+    // macOS lists both ends of each frame rate range but opens only the top end, so the
+    // first listed format can fail. The highest rate always opens.
     let any_format =
         RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
-    let mut camera = Camera::with_backend(choice.index.clone(), any_format, backend)
-        .map_err(|error| classify_camera_error(&error, "could not open the camera"))?;
-    // The camera opens by index, which another camera may have taken since
-    // discovery. Recheck the camera's ID and name before streaming.
-    if !opened_presence_camera_matches(camera.info(), &choice) {
-        return Err(PresenceFailure::CameraMissing.into());
+    let mut camera = Camera::with_backend(choice.index.clone(), any_format, camera_backend()?)
+        .map_err(|error| camera_failure(&error, "could not open the camera"))?;
+    // The camera opens by index, which another camera can have taken since the list.
+    if camera_choice(camera.info()).is_none_or(|opened| opened.id != choice.id) {
+        return Err(anyhow!(CAMERA_MISSING_TEXT));
     }
     let opened = camera.camera_format();
     let listed = camera.compatible_camera_formats().unwrap_or_else(|error| {
@@ -168,35 +122,85 @@ pub(super) fn open_presence_camera(
         Vec::new()
     });
     log::debug!("camera formats: {listed:?}");
-    // Try formats near 640 × 480 first. Stop at the open format: later
-    // candidates are farther from that size.
-    for format in presence_camera_format_candidates(listed, opened) {
-        if format == opened {
-            break;
-        }
+    for format in formats_better_than(opened, listed) {
         let exact = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(format));
         match camera.set_camera_requset(exact) {
             Ok(_) => break,
             Err(error) => log::debug!("camera format {format} refused: {error}"),
         }
     }
-    if presence_stopped(stop) {
-        return Err(WorkerExit::Stopped);
-    }
-    // A refused format change on Linux can apply the size and pixel format
-    // without the frame rate, and leave nokhwa's cached format stale. Read the
-    // format that the camera uses, so frames decode with the right layout.
+    // A refused format change can apply the size and pixel format without the frame rate,
+    // and leave nokhwa's cached format stale. Frames then decode with the wrong layout.
     #[cfg(target_os = "linux")]
     camera
         .refresh_camera_format()
-        .map_err(|error| classify_camera_error(&error, "could not read the camera format"))?;
+        .map_err(|error| camera_failure(&error, "could not read the camera format"))?;
     camera
         .open_stream()
-        .map_err(|error| classify_camera_error(&error, "could not start the camera"))?;
-    log::info!(
-        "camera sleep opened {} at {}",
-        choice.name,
-        camera.camera_format()
+        .map_err(|error| camera_failure(&error, "could not start the camera"))?;
+    let format = camera.camera_format();
+    log::info!("camera sleep opened {} at {format}", choice.name);
+    Ok(Box::new(move || read_new_frame(&mut camera)))
+}
+
+/// Formats to try before the open one, best first: near 640 × 480, then by decoder cost,
+/// then the highest frame rate. A small format keeps copies and decoding light.
+fn formats_better_than(
+    opened: CameraFormat,
+    mut formats: Vec<CameraFormat>,
+) -> impl Iterator<Item = CameraFormat> {
+    // nokhwa lists the wrong formats on macOS, so try common sizes there.
+    #[cfg(target_os = "macos")]
+    formats.extend(
+        [(640, 480), (960, 540), (1280, 720)].map(|(width, height)| {
+            let size = nokhwa::utils::Resolution::new(width, height);
+            CameraFormat::new(size, opened.format(), opened.frame_rate())
+        }),
     );
-    Ok((camera, choice.name))
+    formats.retain(|format| format.frame_rate() > 0);
+    formats.push(opened);
+    formats.sort_by_key(|format| {
+        let decoder_cost = match format.format() {
+            FrameFormat::MJPEG => 0,
+            FrameFormat::YUYV => 1,
+            FrameFormat::NV12 => 2,
+            FrameFormat::RAWRGB | FrameFormat::RAWBGR => 3,
+            FrameFormat::GRAY => 4,
+        };
+        let (width, height) = (format.width().abs_diff(640), format.height().abs_diff(480));
+        let distance = u64::from(width).pow(2) + u64::from(height).pow(2);
+        let rate = std::cmp::Reverse(format.frame_rate());
+        (distance, decoder_cost, rate)
+    });
+    formats
+        .into_iter()
+        .take_while(move |&format| format != opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nokhwa::utils::Resolution;
+
+    #[test]
+    fn camera_prefers_a_small_compressed_stream() {
+        let format = |width, height, kind, rate| {
+            CameraFormat::new(Resolution::new(width, height), kind, rate)
+        };
+        let best = [
+            format(640, 480, FrameFormat::MJPEG, 30),
+            format(640, 480, FrameFormat::MJPEG, 15),
+            format(640, 480, FrameFormat::YUYV, 30),
+            format(320, 240, FrameFormat::MJPEG, 30),
+        ];
+        let opened = format(1920, 1080, FrameFormat::MJPEG, 30);
+        let farther = format(3840, 2160, FrameFormat::MJPEG, 30);
+        let listed = vec![farther, best[3], opened, best[2], best[1], best[0]];
+        let tried: Vec<_> = formats_better_than(opened, listed.clone())
+            .filter(|format| listed.contains(format))
+            .collect();
+        assert!(tried.starts_with(&best));
+        assert!(!tried.contains(&farther));
+        assert_eq!(formats_better_than(best[0], listed).count(), 0);
+    }
 }

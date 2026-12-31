@@ -36,7 +36,6 @@ const SYSTEM_UPDATE_LABEL: &str = "System update";
 /// waiting system update can widen them.
 const BUTTON_LABELS: &[&str] = &[
     keep_awake_label(IdlePowerState::Off).0,
-    #[cfg(target_os = "linux")]
     keep_awake_label(IdlePowerState::Pending).0,
     keep_awake_label(IdlePowerState::Active).0,
     keep_awake_label(IdlePowerState::Failed).0,
@@ -52,7 +51,6 @@ const BUTTON_COUNT: usize = 4;
 const fn keep_awake_label(state: IdlePowerState) -> (&'static str, &'static str) {
     match state {
         IdlePowerState::Off => ("Stay awake", "Stay awake"),
-        #[cfg(target_os = "linux")]
         IdlePowerState::Pending => ("Starting…", "Cancel stay awake"),
         IdlePowerState::Active => ("Allow sleep", "Allow sleep"),
         IdlePowerState::Failed => ("Retry awake", "Retry stay awake"),

@@ -16,10 +16,9 @@ use windows::{
         Foundation::{HANDLE, HLOCAL},
         System::{
             Power::{
-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
-                PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex,
-                PowerSetActiveScheme, PowerSettingRegisterNotification,
-                PowerSettingUnregisterNotification, PowerWriteACValueIndex, PowerWriteDCValueIndex,
+                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, PowerGetActiveScheme,
+                PowerReadACValueIndex, PowerSetActiveScheme, PowerSettingRegisterNotification,
+                PowerWriteACValueIndex,
             },
             SystemServices::{
                 GUID_CONSOLE_DISPLAY_STATE, GUID_VIDEO_POWERDOWN_TIMEOUT, GUID_VIDEO_SUBGROUP,
@@ -43,50 +42,44 @@ const DISPLAY_STATE_UNKNOWN: u32 = u32::MAX;
 /// Newest state from Windows: 0 off, 1 on, 2 dimmed.
 static DISPLAY_STATE: AtomicU32 = AtomicU32::new(DISPLAY_STATE_UNKNOWN);
 
-/// Turns the display off and waits until it is off. The caller holds a system
-/// power request, so the computer stays awake.
+/// Turns the display off and waits until it is off. The caller holds a system power request,
+/// so the computer stays awake. Camera sleep needs mains power here, so only its timeouts
+/// change.
 pub(super) fn turn_display_off_when_idle() -> Result<()> {
-    let watch = DisplayStateWatch::start()?;
-    if watch.display_is_off() {
+    watch_display_state()?;
+    let is_off = |state| state == DISPLAY_OFF;
+    if is_off(DISPLAY_STATE.load(Ordering::Acquire)) {
         return Ok(());
     }
     let scheme = PowerScheme::active()?;
     let shortened = scheme.apply_one_second_display_timeout();
-    let off = shortened.is_ok() && watch.wait_for_display(true, DISPLAY_OFF_DEADLINE);
+    if shortened.is_ok() {
+        wait_for_display_state(DISPLAY_OFF_DEADLINE, is_off);
+    }
     // Use the saved timeouts again.
-    let restored = scheme.apply();
+    if let Err(error) = scheme.apply() {
+        log::warn!("{error:#}");
+    }
     shortened?;
-    restored?;
+    let off = is_off(DISPLAY_STATE.load(Ordering::Acquire));
     ensure!(off, "the computer is in use");
     Ok(())
 }
 
 /// Checks that the display turns on after input.
 pub(super) fn ensure_display_turns_on() -> Result<()> {
-    ensure!(
-        DisplayStateWatch::start()?.wait_for_display(false, DISPLAY_ON_DEADLINE),
-        "the display stayed off"
-    );
+    watch_display_state()?;
+    let on = wait_for_display_state(DISPLAY_ON_DEADLINE, |state| state != DISPLAY_OFF);
+    ensure!(on, "the display stayed off");
     Ok(())
 }
 
-/// Display timeout on the lock screen, which ignores the normal timeout.
-/// https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/display-settings-console-lock-display-off-timeout
-const GUID_LOCK_SCREEN_DISPLAY_TIMEOUT: GUID =
-    GUID::from_u128(0x8ec4b3a5_6868_48c2_be75_4f3044be88a7);
 /// Settings group of both timeouts. A static has the address that Win32 needs.
 static DISPLAY_SETTINGS: GUID = GUID_VIDEO_SUBGROUP;
-const DISPLAY_TIMEOUTS: [GUID; 2] = [
-    GUID_VIDEO_POWERDOWN_TIMEOUT,
-    GUID_LOCK_SCREEN_DISPLAY_TIMEOUT,
-];
-
-/// Saved seconds of one timeout.
-#[derive(Clone, Copy)]
-struct DisplayTimeout {
-    plugged_in: u32,
-    on_battery: u32,
-}
+static DISPLAY_TIMEOUT: GUID = GUID_VIDEO_POWERDOWN_TIMEOUT;
+/// The lock screen ignores the normal timeout.
+/// https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/display-settings-console-lock-display-off-timeout
+static LOCK_SCREEN_DISPLAY_TIMEOUT: GUID = GUID::from_u128(0x8ec4b3a5_6868_48c2_be75_4f3044be88a7);
 
 /// The active power plan of the user.
 struct PowerScheme(Owned<HLOCAL>);
@@ -116,131 +109,94 @@ impl PowerScheme {
             .context("could not apply the power plan")
     }
 
-    /// Windows copies the plan when it is applied. The saved timeouts return
-    /// right after that, so a crash never leaves the short timeouts saved.
+    /// Windows copies the plan when it is applied. The saved timeouts return right after that,
+    /// so a crash never leaves the short timeouts saved.
     fn apply_one_second_display_timeout(&self) -> Result<()> {
-        let [desktop, lock_screen] = &DISPLAY_TIMEOUTS;
-        let saved = [
-            (desktop, self.read_timeout(desktop)?),
-            (lock_screen, self.read_timeout(lock_screen)?),
-        ];
-        let one_second = DisplayTimeout {
-            plugged_in: 1,
-            on_battery: 1,
-        };
-        let applied = saved
-            .iter()
-            .try_for_each(|(setting, _)| self.write_timeout(setting, one_second))
+        let desktop = self.read_timeout(&DISPLAY_TIMEOUT)?;
+        let lock_screen = self.read_timeout(&LOCK_SCREEN_DISPLAY_TIMEOUT)?;
+        let applied = self
+            .write_timeout(&DISPLAY_TIMEOUT, 1)
+            .and_then(|()| self.write_timeout(&LOCK_SCREEN_DISPLAY_TIMEOUT, 1))
             .and_then(|()| self.apply());
         // Try to restore both, also after a failure.
-        let restored = saved.map(|(setting, timeout)| self.write_timeout(setting, timeout));
-        for result in restored {
-            result?;
-        }
-        applied
+        let restored = self.write_timeout(&DISPLAY_TIMEOUT, desktop);
+        self.write_timeout(&LOCK_SCREEN_DISPLAY_TIMEOUT, lock_screen)
+            .and(restored)
+            .and(applied)
     }
 
-    fn read_timeout(&self, setting: &GUID) -> Result<DisplayTimeout> {
-        let group = Some(&raw const DISPLAY_SETTINGS);
-        let setting = Some(std::ptr::from_ref(setting));
-        let (mut plugged_in, mut on_battery) = (0, 0);
-        // SAFETY: all IDs and both outputs are valid for each call.
+    fn read_timeout(&self, setting: &'static GUID) -> Result<u32> {
+        let mut seconds = 0;
+        // SAFETY: all IDs and the output are valid for the call.
         unsafe {
-            PowerReadACValueIndex(None, Some(self.id()), group, setting, &mut plugged_in)
-                .ok()
-                .context("could not read the display timeout")?;
-            ensure!(
-                PowerReadDCValueIndex(None, Some(self.id()), group, setting, &mut on_battery) == 0,
-                "could not read the display timeout on battery"
-            );
-        }
-        Ok(DisplayTimeout {
-            plugged_in,
-            on_battery,
-        })
-    }
-
-    fn write_timeout(&self, setting: &GUID, timeout: DisplayTimeout) -> Result<()> {
-        let group = Some(&raw const DISPLAY_SETTINGS);
-        let setting = Some(std::ptr::from_ref(setting));
-        // SAFETY: all IDs are valid for each call.
-        unsafe {
-            PowerWriteACValueIndex(None, self.id(), group, setting, timeout.plugged_in)
-                .ok()
-                .context("could not change the display timeout")?;
-            ensure!(
-                PowerWriteDCValueIndex(None, self.id(), group, setting, timeout.on_battery) == 0,
-                "could not change the display timeout on battery"
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Keeps [`DISPLAY_STATE`] current.
-struct DisplayStateWatch(HPOWERNOTIFY);
-
-#[expect(unsafe_code, reason = "GPUI does not report the display state")]
-impl DisplayStateWatch {
-    /// Waits for the current state, which Windows reports from another thread.
-    fn start() -> Result<Self> {
-        unsafe extern "system" fn store_state(
-            _: *const core::ffi::c_void,
-            _: u32,
-            setting: *const core::ffi::c_void,
-        ) -> u32 {
-            // SAFETY: Windows passes a POWERBROADCAST_SETTING with a u32 for this setting.
-            let state = unsafe {
-                let data = &raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data;
-                data.cast::<u32>().read_unaligned()
-            };
-            DISPLAY_STATE.store(state, Ordering::Release);
-            0
-        }
-        let mut callback = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-            Callback: Some(store_state),
-            Context: std::ptr::null_mut(),
-        };
-        // The state from an earlier watch can be wrong now.
-        DISPLAY_STATE.store(DISPLAY_STATE_UNKNOWN, Ordering::Release);
-        let mut handle = std::ptr::null_mut();
-        // SAFETY: Windows copies the parameters. The callback is a static function.
-        unsafe {
-            PowerSettingRegisterNotification(
-                &GUID_CONSOLE_DISPLAY_STATE,
-                DEVICE_NOTIFY_CALLBACK,
-                HANDLE((&raw mut callback).cast()),
-                &mut handle,
+            PowerReadACValueIndex(
+                None,
+                Some(self.id()),
+                Some(&raw const DISPLAY_SETTINGS),
+                Some(setting),
+                &mut seconds,
             )
         }
         .ok()
-        .context("could not watch the display state")?;
-        let watch = Self(HPOWERNOTIFY(handle as isize));
-        ensure!(
-            wait_for_display_state(FIRST_STATE_DEADLINE, |state| state != DISPLAY_STATE_UNKNOWN),
-            "Windows did not report the display state"
-        );
-        Ok(watch)
+        .context("could not read the display timeout")?;
+        Ok(seconds)
     }
 
-    fn display_is_off(&self) -> bool {
-        DISPLAY_STATE.load(Ordering::Acquire) == DISPLAY_OFF
-    }
-
-    /// Waits until the display is off, or until it is not off.
-    fn wait_for_display(&self, off: bool, deadline: Duration) -> bool {
-        wait_for_display_state(deadline, |state| (state == DISPLAY_OFF) == off)
+    fn write_timeout(&self, setting: &'static GUID, seconds: u32) -> Result<()> {
+        // SAFETY: all IDs are valid for the call.
+        unsafe {
+            PowerWriteACValueIndex(
+                None,
+                self.id(),
+                Some(&raw const DISPLAY_SETTINGS),
+                Some(setting),
+                seconds,
+            )
+        }
+        .ok()
+        .context("could not change the display timeout")
     }
 }
 
-#[expect(unsafe_code, reason = "Win32 needs each registration removed")]
-impl Drop for DisplayStateWatch {
-    fn drop(&mut self) {
-        // SAFETY: this registration is removed once.
-        if let Err(error) = unsafe { PowerSettingUnregisterNotification(self.0) }.ok() {
-            log::warn!("could not stop watching the display state: {error}");
-        }
+/// Keeps [`DISPLAY_STATE`] current until the app ends, and waits for the first state.
+#[expect(unsafe_code, reason = "GPUI does not report the display state")]
+fn watch_display_state() -> Result<()> {
+    unsafe extern "system" fn store_state(
+        _: *const core::ffi::c_void,
+        _: u32,
+        setting: *const core::ffi::c_void,
+    ) -> u32 {
+        // SAFETY: Windows passes a POWERBROADCAST_SETTING with a u32 for this setting.
+        let state = unsafe {
+            let data = &raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data;
+            data.cast::<u32>().read_unaligned()
+        };
+        DISPLAY_STATE.store(state, Ordering::Release);
+        0
     }
+    if DISPLAY_STATE.load(Ordering::Acquire) != DISPLAY_STATE_UNKNOWN {
+        return Ok(());
+    }
+    let mut callback = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(store_state),
+        Context: std::ptr::null_mut(),
+    };
+    let mut registration = std::ptr::null_mut();
+    // SAFETY: Windows copies the parameters. The callback is a static function.
+    unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&raw mut callback).cast()),
+            &mut registration,
+        )
+    }
+    .ok()
+    .context("could not watch the display state")?;
+    let known =
+        wait_for_display_state(FIRST_STATE_DEADLINE, |state| state != DISPLAY_STATE_UNKNOWN);
+    ensure!(known, "Windows did not report the display state");
+    Ok(())
 }
 
 /// Polls [`DISPLAY_STATE`]. Returns whether the state arrived in time.

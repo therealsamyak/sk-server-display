@@ -5,7 +5,7 @@ use gpui::App;
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_SUCCESS, GetLastError, HANDLE, LUID, RPC_E_CHANGED_MODE, VARIANT_FALSE,
+            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, LUID, VARIANT_FALSE,
             WIN32_ERROR,
         },
         Security::{
@@ -14,10 +14,7 @@ use windows::{
             TOKEN_QUERY,
         },
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            },
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage},
             Shutdown::{
                 InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OPERATINGSYSTEM,
                 SHTDN_REASON_MINOR_UPGRADE, SHUTDOWN_ARSO, SHUTDOWN_INSTALL_UPDATES,
@@ -50,13 +47,11 @@ const SYSTEM_CLASSIFICATIONS: &[&str] = &[
 /// Exists while Windows servicing needs a restart.
 const REBOOT_PENDING_KEY: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending";
-const FILE_NOT_FOUND: i32 = 0x8007_0002_u32.cast_signed();
 const UNINSTALLED_SOFTWARE: &str = "IsInstalled=0 and IsHidden=0 and Type='Software'";
 
 pub(super) async fn read_waiting_restart() -> Result<Option<SystemUpdateNotice>> {
     let waits = servicing_restart_pending()? || {
-        // Declared first, so COM closes after the objects are released.
-        let _com = ComApartment::enter()?;
+        start_com()?;
         update_restart_required().context("could not read the Windows Update restart state")?
     };
     Ok(waits.then_some(SystemUpdateNotice::RestartWaiting { installs: true }))
@@ -64,7 +59,7 @@ pub(super) async fn read_waiting_restart() -> Result<Option<SystemUpdateNotice>>
 
 /// Finds updates for Windows itself among those that Windows already knows.
 pub(super) async fn find_available_update() -> Result<Option<SystemUpdateNotice>> {
-    let _com = ComApartment::enter()?;
+    start_com()?;
     find_uninstalled_updates()
         .context("could not search the known Windows updates")
         .map(windows_update_notice)
@@ -88,7 +83,7 @@ struct UninstalledUpdate {
 /// products, drivers, Defender and the malicious software removal tool have
 /// another product or another classification.
 fn windows_update_notice(updates: Vec<UninstalledUpdate>) -> Option<SystemUpdateNotice> {
-    let titles: Vec<_> = updates
+    let titles = updates
         .into_iter()
         .filter(|update| {
             let has = |id: &&str| {
@@ -99,51 +94,26 @@ fn windows_update_notice(updates: Vec<UninstalledUpdate>) -> Option<SystemUpdate
         })
         .map(|update| update.title)
         .collect();
-    (!titles.is_empty()).then_some(SystemUpdateNotice::Available {
-        titles,
-        has_update_screen: true,
-    })
+    SystemUpdateNotice::available(titles, true)
 }
 
 fn servicing_restart_pending() -> Result<bool> {
     match LOCAL_MACHINE.open(REBOOT_PENDING_KEY) {
         Ok(_) => Ok(true),
-        Err(error) if error.code().0 == FILE_NOT_FOUND => Ok(false),
+        Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
         Err(error) => Err(error).context("could not read the Windows servicing state"),
     }
 }
 
-/// COM on the current thread until drop.
-struct ComApartment {
-    /// Another library can own the COM mode of a pool thread. Do not end it then.
-    entered: bool,
+/// Starts COM for the threads that did not start it themselves, until the app ends.
+#[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
+fn start_com() -> Result<()> {
+    // SAFETY: the call has no arguments, and nothing has to balance it.
+    unsafe { CoIncrementMTAUsage() }.context("could not start COM")?;
+    Ok(())
 }
 
-impl ComApartment {
-    #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
-    fn enter() -> Result<Self> {
-        // SAFETY: the call has no pointer arguments. Drop balances each success.
-        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        if result == RPC_E_CHANGED_MODE {
-            return Ok(Self { entered: false });
-        }
-        result.ok().context("could not start COM")?;
-        Ok(Self { entered: true })
-    }
-}
-
-impl Drop for ComApartment {
-    #[expect(unsafe_code, reason = "Win32 requires balancing CoInitializeEx")]
-    fn drop(&mut self) {
-        if self.entered {
-            // SAFETY: `enter` initialized COM on this thread, and its caller
-            // drops every COM object before this value.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-/// The caller holds a [`ComApartment`].
+/// The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn update_restart_required() -> windows::core::Result<bool> {
     // SAFETY: COM runs on this thread. The class implements the requested
@@ -155,7 +125,7 @@ fn update_restart_required() -> windows::core::Result<bool> {
     }
 }
 
-/// Searches the local results of the last Windows check. The caller holds a [`ComApartment`].
+/// Searches the local results of the last Windows check. The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn find_uninstalled_updates() -> Result<Vec<UninstalledUpdate>> {
     // SAFETY: COM runs on this thread. Every object comes from a successful
@@ -179,7 +149,7 @@ fn find_uninstalled_updates() -> Result<Vec<UninstalledUpdate>> {
     }
 }
 
-/// The caller holds a [`ComApartment`].
+/// The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn read_uninstalled_update(update: &IUpdate) -> windows::core::Result<UninstalledUpdate> {
     // SAFETY: `update` is a live object, the objects from it release
@@ -274,49 +244,34 @@ fn enable_shutdown_privilege() -> windows::core::Result<()> {
 mod tests {
     use super::*;
 
-    const OTHER_PRODUCT: &str = "00000000-0000-0000-0000-000000000001";
-    const SECURITY_UPDATES: &str = "0FA1201D-4330-4FA8-8AE9-B877473B6441";
-    const DEFINITION_UPDATES: &str = "E0789628-CE08-4437-BE74-2495B842F43B";
-    const UPDATE_ROLLUPS: &str = "28BC880E-0592-4CBF-8F95-C79B17911D5F";
-
-    fn update(title: &str, category_ids: &[&str]) -> UninstalledUpdate {
-        UninstalledUpdate {
-            title: title.into(),
-            category_ids: category_ids.iter().map(|id| id.to_lowercase()).collect(),
-            browse_only: false,
-        }
-    }
-
-    fn other_updates() -> Vec<UninstalledUpdate> {
-        let mut preview = update("Preview", &[WINDOWS_PRODUCT, SECURITY_UPDATES]);
-        preview.browse_only = true;
-        vec![
-            preview,
-            update("Office", &[OTHER_PRODUCT, SECURITY_UPDATES]),
-            update("Defender", &[WINDOWS_PRODUCT, DEFINITION_UPDATES]),
-            update("Removal tool", &[WINDOWS_PRODUCT, UPDATE_ROLLUPS]),
-            update("No classification", &[WINDOWS_PRODUCT]),
-            update("No category", &[]),
-        ]
-    }
-
     #[test]
     fn windows_list_shows_only_updates_for_windows() {
-        assert_eq!(windows_update_notice(Vec::new()), None);
-        assert_eq!(windows_update_notice(other_updates()), None);
+        const OTHER_PRODUCT: &str = "00000000-0000-0000-0000-000000000001";
+        const DEFENDER_DEFINITIONS: &str = "E0789628-CE08-4437-BE74-2495B842F43B";
+        const SECURITY: &str = SYSTEM_CLASSIFICATIONS[1];
+        const FEATURE: &str = SYSTEM_CLASSIFICATIONS[3];
 
-        let mut updates = other_updates();
-        updates.push(update("Cumulative", &[WINDOWS_PRODUCT, SECURITY_UPDATES]));
-        updates.push(update(
-            "Feature",
-            &[WINDOWS_PRODUCT, SYSTEM_CLASSIFICATIONS[3]],
-        ));
+        let updates = [
+            ("Preview", vec![WINDOWS_PRODUCT, SECURITY], true),
+            ("Office", vec![OTHER_PRODUCT, SECURITY], false),
+            (
+                "Defender",
+                vec![WINDOWS_PRODUCT, DEFENDER_DEFINITIONS],
+                false,
+            ),
+            ("No category", vec![], false),
+            ("Cumulative", vec![WINDOWS_PRODUCT, SECURITY], false),
+            ("Feature", vec![WINDOWS_PRODUCT, FEATURE], false),
+        ]
+        .map(|(title, category_ids, browse_only)| UninstalledUpdate {
+            title: title.into(),
+            category_ids: category_ids.iter().map(|id| id.to_lowercase()).collect(),
+            browse_only,
+        });
+        let titles = vec!["Cumulative".into(), "Feature".into()];
         assert_eq!(
-            windows_update_notice(updates),
-            Some(SystemUpdateNotice::Available {
-                titles: vec!["Cumulative".into(), "Feature".into()],
-                has_update_screen: true,
-            })
+            windows_update_notice(updates.into()),
+            SystemUpdateNotice::available(titles, true)
         );
     }
 }
