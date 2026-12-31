@@ -7,45 +7,43 @@
 
 mod chrome;
 mod desktop_app;
+mod devtools;
+#[cfg(test)]
+mod tests;
 
 use std::{
-    io::{BufRead as _, BufReader, Read, Write as _},
+    io::{BufRead as _, BufReader, PipeReader, Write as _},
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    process::{Command as Process, Stdio},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gpui::{CursorStyle, RenderImage};
-use serde_json::{Value, json};
+use serde::{
+    Deserialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
+use serde_json::json;
 
-use chrome::{ChromeProcess, find_headless_chrome, start_headless_chrome};
 #[cfg(target_os = "linux")]
 pub(crate) use desktop_app::find_program;
-use desktop_app::{find_t3_command, open_t3_server, running_t3_server};
+use devtools::{
+    AttachedTab, CreatedTarget, DialogType, DragData, Evaluated, Event, FileChooserMode, Lifecycle,
+    MediaFeature, Navigated, PageReport, Reply, Request, Screenshot, Targets,
+};
+pub(crate) use devtools::{
+    Command, KeyInput, KeyInputType, MouseInput, MouseInputButton, MouseInputType,
+};
 
-/// Page function that reports to [`T3Screen`]. See `t3_code_page.js`.
-const PAGE_BINDING: &str = "tellStatusDisplay";
-const PAGE_SCRIPT: &str = include_str!("t3_code_page.js");
 /// High enough to keep small text sharp.
 const FRAME_JPEG_QUALITY: u32 = 92;
-/// Longest wait for the browser of an earlier screen to save its profile.
-const PROFILE_WAIT: Duration = Duration::from_secs(3);
 
 pub(crate) enum T3ScreenEvent {
-    /// T3 Code did not run, so its desktop app starts now.
-    AppStarting,
-    /// The interface loads, for the first time or again. It has no frames until
-    /// the user can use it.
-    Loading,
-    /// [`T3Screen::take_frame`] has a new frame of the usable interface.
-    FrameReady,
+    Changed(T3ScreenState),
     /// The server of a kept interface stopped or moved, so open the interface again.
     ServerGone,
     CursorChanged(CursorStyle),
@@ -53,6 +51,15 @@ pub(crate) enum T3ScreenEvent {
     LinkOpened(String),
     /// The page asks for files. Answer with [`T3Screen::attach_files`].
     FilesRequested(FileRequest),
+}
+
+pub(crate) enum T3ScreenState {
+    /// T3 Code did not run, so its desktop app starts now.
+    StartingApp,
+    /// The interface loads, for the first time or again.
+    Loading,
+    /// The user can use the interface. This is its newest frame.
+    Live(Arc<RenderImage>),
     /// The interface could not open or stopped, with the reason for the user.
     Stopped(String),
 }
@@ -66,247 +73,264 @@ pub(crate) struct FileRequest {
 
 /// The T3 Code interface in a headless Chrome. Dropping it closes Chrome.
 pub(crate) struct T3Screen {
-    page: PageLink,
+    page: Arc<Mutex<Page>>,
     events: async_channel::Sender<T3ScreenEvent>,
 }
 
 impl T3Screen {
     /// Opens the interface on another thread, which reports through the receiver.
-    /// Its frames have `scale` pixels for each window pixel. It sends them after
-    /// [`Self::resize`].
+    /// Its frames have `scale` pixels for each window pixel.
     pub(crate) fn open(scale: f32) -> (Self, async_channel::Receiver<T3ScreenEvent>) {
-        let (events, receiver) = async_channel::unbounded();
+        // A slow dashboard keeps the reader waiting, and Chrome then skips frames.
+        let (events, receiver) = async_channel::bounded(1);
         let (commands, queued) = mpsc::channel();
-        let page = PageLink {
-            commands,
-            state: Arc::default(),
-            scale,
-        };
         let screen = Self {
-            page: page.clone(),
+            page: Arc::new(Mutex::new(Page::new(commands, scale))),
             events: events.clone(),
         };
-        std::thread::spawn(move || {
-            let reason = match run_t3_screen(page, queued, &events) {
+        let page = screen.page.clone();
+        thread::spawn(move || {
+            let reason = match run_t3_screen(page, queued, scale, &events) {
                 Ok(()) => "T3 Code stopped.".to_owned(),
                 Err(error) => format!("{error:#}"),
             };
             // The window may be closed already.
-            events.try_send(T3ScreenEvent::Stopped(reason)).ok();
+            let stopped = T3ScreenEvent::Changed(T3ScreenState::Stopped(reason));
+            events.send_blocking(stopped).ok();
         });
         (screen, receiver)
     }
 
-    /// The newest frame, unless it was taken before.
-    pub(crate) fn take_frame(&self) -> Option<Arc<RenderImage>> {
-        self.page.state().frame.take()
-    }
-
-    /// Sends a Chrome DevTools command to the page, without waiting for a reply.
-    pub(crate) fn send(&self, method: &str, params: Value) {
-        self.page.send(method, params);
+    /// Sends input or another command to the page, without waiting for a reply.
+    pub(crate) fn send(&self, command: Command) {
+        lock_page(&self.page).send_to_tab(command);
     }
 
     pub(crate) fn scale(&self) -> f32 {
-        self.page.scale
+        lock_page(&self.page).scale
     }
 
     /// Sets the size in window pixels.
-    pub(crate) fn resize(&self, width: u32, height: u32) {
-        self.page.state().size = Some((width, height));
-        self.page.send_size();
-        self.page.restart_frames();
+    pub(crate) fn resize(&self, size: (u32, u32)) {
+        let mut page = lock_page(&self.page);
+        if page.size != size {
+            page.size = size;
+            page.send_size();
+            page.restart_frames();
+        }
     }
 
     /// Stops the frames. The page keeps its state, but it no longer has the focus.
     pub(crate) fn hide(&self) {
-        self.page.state().hidden = true;
-        self.page.restart_frames();
-        self.page.send_focus();
+        lock_page(&self.page).set_visibility(Visibility::Hidden);
     }
 
-    /// Pause the hidden tab's timers and rendering, never the T3 server.
-    /// A page still opening must be able to finish its sign-in.
+    /// Pauses the timers and rendering of the hidden tab, never the T3 server.
+    /// A page that still opens must be able to finish its sign-in.
     pub(crate) fn pause_hidden_page(&self) {
-        let mut state = self.page.state();
-        if state.hidden && state.usable && !state.frozen {
-            state.frozen = self
-                .page
-                .send_command(
-                    &state,
-                    "Page.setWebLifecycleState",
-                    json!({"state": "frozen"}),
-                )
-                .is_some();
+        let mut page = lock_page(&self.page);
+        if page.visibility == Visibility::Hidden && matches!(page.tab, Tab::Live { .. }) {
+            page.visibility = Visibility::Paused;
+            page.send_to_tab(Command::SetLifecycle {
+                state: Lifecycle::Frozen,
+            });
         }
     }
 
     /// Sends frames again after [`Self::hide`], if the server still runs.
     pub(crate) fn show(&self) {
-        let origin = {
-            let mut state = self.page.state();
-            state.hidden = false;
-            if std::mem::take(&mut state.frozen) {
-                self.page.send_command(
-                    &state,
-                    "Page.setWebLifecycleState",
-                    json!({"state": "active"}),
-                );
-                // An active tab can still be hidden and throttle its timers.
-                self.page
-                    .send_command(&state, "Page.bringToFront", json!({}));
-            }
-            state.origin.clone()
+        let mut page = lock_page(&self.page);
+        if page.visibility == Visibility::Paused {
+            page.send_to_tab(Command::SetLifecycle {
+                state: Lifecycle::Active,
+            });
+            // An active tab can still be hidden and throttle its timers.
+            page.send_to_tab(Command::BringToFront);
+        }
+        page.set_visibility(Visibility::Shown);
+        // The opening of an interface that is not live finds its server itself.
+        let Tab::Live { origin, .. } = &page.tab else {
+            return;
         };
-        self.page.send_focus();
-        self.page.restart_frames();
-        // Without an origin, the interface still opens.
-        let Some(origin) = origin else { return };
-        let events = self.events.clone();
-        std::thread::spawn(move || {
-            let server = t3_home_folder().and_then(|home| running_t3_server(&home));
+        let (origin, events) = (origin.clone(), self.events.clone());
+        thread::spawn(move || {
+            let server = t3_home_folder().and_then(|home| desktop_app::running_t3_server(&home));
             if server != Some(origin) {
-                events.try_send(T3ScreenEvent::ServerGone).ok();
+                events.send_blocking(T3ScreenEvent::ServerGone).ok();
             }
         });
     }
 
     /// Gives the chosen files to a file input of the page.
-    pub(crate) fn attach_files(&self, request: FileRequest, files: &[PathBuf]) {
-        self.send(
-            "DOM.setFileInputFiles",
-            json!({"files": files, "backendNodeId": request.input}),
-        );
+    pub(crate) fn attach_files(&self, request: FileRequest, files: Vec<PathBuf>) {
+        self.send(Command::SetInputFiles {
+            files,
+            backend_node_id: request.input,
+        });
     }
 
     /// Drops files on the page at a position in window pixels.
     pub(crate) fn drop_files(&self, x: f32, y: f32, files: &[PathBuf]) {
-        for kind in ["dragEnter", "dragOver", "drop"] {
-            self.send(
-                "Input.dispatchDragEvent",
-                json!({
-                    "type": kind,
-                    "x": x,
-                    "y": y,
-                    // 1 allows a copy.
-                    "data": {"items": [], "files": files, "dragOperationsMask": 1},
-                }),
-            );
+        let data = DragData {
+            items: [],
+            files: files.to_vec(),
+            drag_operations_mask: 1, // Copy
+        };
+        for r#type in ["dragEnter", "dragOver", "drop"] {
+            let data = data.clone();
+            self.send(Command::Drag { r#type, x, y, data });
         }
     }
 
     /// Pastes text or an image as if the user pasted it in the page.
-    pub(crate) fn paste(&self, text: Option<String>, image: Option<(&str, &[u8])>) {
+    pub(crate) fn paste(&self, text: Option<&str>, image: Option<(&str, &[u8])>) {
         let image =
             image.map(|(kind, bytes)| json!({"kind": kind, "data": BASE64_STANDARD.encode(bytes)}));
         let content = json!({"text": text, "image": image});
-        self.send(
-            "Runtime.evaluate",
-            json!({"expression": format!("pasteFromStatusDisplay({content})")}),
-        );
+        self.send(evaluate(format!("pasteFromStatusDisplay({content})")));
     }
 }
 
 impl Drop for T3Screen {
     fn drop(&mut self) {
+        let mut page = lock_page(&self.page);
+        // The command is for the browser and not for its tab.
+        page.tab = Tab::Starting;
         // A normal exit saves the sign-in for the next start.
-        self.page
-            .commands
-            .send(json!({"id": next_command_id(), "method": "Browser.close"}))
-            .ok();
+        page.send(Command::CloseBrowser);
     }
 }
 
-/// The page in Chrome, as the window and the thread that reads from Chrome share it.
-#[derive(Clone)]
-struct PageLink {
-    commands: mpsc::Sender<Value>,
-    state: Arc<Mutex<PageState>>,
+/// The page in Chrome, which the window and the thread that reads from Chrome share.
+struct Page {
+    commands: mpsc::Sender<Vec<u8>>,
+    last_id: u64,
     scale: f32,
+    /// Size in window pixels. Chrome uses a size of its own for 0.
+    size: (u32, u32),
+    visibility: Visibility,
+    tab: Tab,
 }
 
-#[derive(Default)]
-struct PageState {
-    /// DevTools session of the page, once Chrome has one.
-    session: Option<String>,
-    /// Origin of the T3 Code server, once the page shows its interface.
-    origin: Option<String>,
-    /// Size in window pixels.
-    size: Option<(u32, u32)>,
-    /// The user can use the page, so it streams frames. Until then it has only a
-    /// splash or less.
-    usable: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum Visibility {
+    Shown,
     /// The user closed the window, and the page waits for the next opening.
-    hidden: bool,
-    frozen: bool,
-    frame: Option<Arc<RenderImage>>,
+    Hidden,
+    /// Chrome also paused the hidden tab.
+    Paused,
 }
 
-impl PageLink {
-    fn state(&self) -> MutexGuard<'_, PageState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+enum Tab {
+    Starting,
+    /// The interface loads. Until the user can use it, it streams no frames.
+    Loading {
+        session: String,
+    },
+    Live {
+        session: String,
+        /// Address of the T3 Code server.
+        origin: String,
+    },
+}
 
-    fn send(&self, method: &str, params: Value) {
-        self.send_command(&self.state(), method, params);
-    }
+fn lock_page(page: &Mutex<Page>) -> MutexGuard<'_, Page> {
+    page.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
-    /// Returns the ID of the command, unless the page is not open yet.
-    fn send_command(&self, state: &PageState, method: &str, params: Value) -> Option<u64> {
-        let session = state.session.as_ref()?;
-        let id = next_command_id();
-        self.commands
-            .send(json!({"id": id, "sessionId": session, "method": method, "params": params}))
-            .ok()?;
-        Some(id)
-    }
-
-    fn send_size(&self) {
-        let state = self.state();
-        if let Some((width, height)) = state.size {
-            self.send_command(
-                &state,
-                "Emulation.setDeviceMetricsOverride",
-                json!({"width": width, "height": height, "deviceScaleFactor": 0, "mobile": false}),
-            );
+impl Page {
+    fn new(commands: mpsc::Sender<Vec<u8>>, scale: f32) -> Self {
+        Self {
+            commands,
+            last_id: 0,
+            scale,
+            size: (0, 0),
+            visibility: Visibility::Shown,
+            tab: Tab::Starting,
         }
     }
 
-    /// A page with the focus tells T3 Code that the user looks at it.
-    fn send_focus(&self) {
-        let state = self.state();
-        self.send_command(
-            &state,
-            "Emulation.setFocusEmulationEnabled",
-            json!({"enabled": !state.hidden}),
-        );
+    /// Sends a command to the tab, or to the browser before it has one.
+    /// Returns the ID of the reply.
+    fn send(&mut self, command: Command) -> u64 {
+        self.last_id += 1;
+        let request = Request {
+            id: self.last_id,
+            session_id: match &self.tab {
+                Tab::Starting => None,
+                Tab::Loading { session } | Tab::Live { session, .. } => Some(session),
+            },
+            command,
+        };
+        match serde_json::to_vec(&request) {
+            Ok(message) => {
+                // Without a receiver, Chrome closed and its reader reports that.
+                self.commands.send(message).ok();
+            }
+            Err(error) => log::warn!("could not write a browser command: {error}"),
+        }
+        self.last_id
     }
 
-    /// Streams frames of the current size while the page is usable and shown.
-    fn restart_frames(&self) {
-        // Both threads can restart, so the lock keeps each stop next to its start.
-        let state = self.state();
+    fn send_to_tab(&mut self, command: Command) {
+        if !matches!(self.tab, Tab::Starting) {
+            self.send(command);
+        }
+    }
+
+    fn send_size(&mut self) {
+        let (width, height) = self.size;
+        self.send_to_tab(Command::SetSize {
+            width,
+            height,
+            device_scale_factor: 0,
+            mobile: false,
+        });
+    }
+
+    fn set_visibility(&mut self, visibility: Visibility) {
+        self.visibility = visibility;
+        // A page with the focus tells T3 Code that the user looks at it.
+        self.send_to_tab(Command::SetFocus {
+            enabled: visibility == Visibility::Shown,
+        });
+        self.restart_frames();
+    }
+
+    /// Streams frames of the current size while the page is live and shown.
+    fn restart_frames(&mut self) {
         // Chrome declines a new frame size while it streams.
-        self.send_command(&state, "Page.stopScreencast", json!({}));
-        if let Some((width, height)) = state.size.filter(|_| state.usable && !state.hidden) {
-            self.send_command(
-                &state,
-                "Page.startScreencast",
-                json!({
-                    "format": "jpeg",
-                    "quality": FRAME_JPEG_QUALITY,
-                    "maxWidth": (width as f32 * self.scale).ceil() as u32,
-                    "maxHeight": (height as f32 * self.scale).ceil() as u32,
-                }),
-            );
+        self.send_to_tab(Command::StopScreencast);
+        if self.visibility == Visibility::Shown && matches!(self.tab, Tab::Live { .. }) {
+            let pixels = |length: u32| (length as f32 * self.scale).ceil() as u32;
+            self.send_to_tab(Command::StartScreencast {
+                format: "jpeg",
+                quality: FRAME_JPEG_QUALITY,
+                max_width: pixels(self.size.0),
+                max_height: pixels(self.size.1),
+            });
+        }
+    }
+
+    /// Follows the tab from one document to the next. `origin` is that of a usable one.
+    fn change_document(&mut self, origin: Option<&str>) {
+        if let Tab::Loading { session } | Tab::Live { session, .. } = &mut self.tab {
+            let session = std::mem::take(session);
+            self.tab = match origin.map(str::to_owned) {
+                Some(origin) => Tab::Live { session, origin },
+                None => Tab::Loading { session },
+            };
+            self.restart_frames();
         }
     }
 }
 
-/// Chrome declines a command with the ID of one that still runs.
-fn next_command_id() -> u64 {
-    static LAST_ID: AtomicU64 = AtomicU64::new(0);
-    LAST_ID.fetch_add(1, Ordering::Relaxed) + 1
+fn evaluate(expression: String) -> Command {
+    Command::Evaluate {
+        expression,
+        await_promise: true,
+        return_by_value: true,
+    }
 }
 
 fn t3_home_folder() -> Option<PathBuf> {
@@ -322,92 +346,65 @@ pub(crate) fn t3_code_usable() -> bool {
 }
 
 fn run_t3_screen(
-    page: PageLink,
-    queued: mpsc::Receiver<Value>,
+    page: Arc<Mutex<Page>>,
+    queued: mpsc::Receiver<Vec<u8>>,
+    scale: f32,
     events: &async_channel::Sender<T3ScreenEvent>,
 ) -> Result<()> {
     let started = Instant::now();
     let t3_home = t3_home_folder().context("no home folder")?;
-    let chrome = find_headless_chrome(&t3_home).context(
+    let chrome = chrome::find_headless_chrome(&t3_home).context(
         "No browser engine found. Open a browser tab in T3 Code once, or install Google Chrome, then try again.",
     )?;
     let profile = private_chrome_profile()?;
     let _profile_use = wait_for_profile();
     // Chrome starts while the server replies or starts.
-    let ChromeProcess {
-        mut child,
-        commands: mut stdin,
-        replies,
-    } = start_headless_chrome(&chrome, &profile, page.scale)?;
+    let mut chrome = chrome::start_headless_chrome(&chrome, &profile, scale)?;
     // A full pipe must not block the dashboard, so another thread writes to it.
-    std::thread::spawn(move || {
-        for command in queued {
-            let mut message = command.to_string().into_bytes();
+    thread::spawn(move || {
+        for mut message in queued {
             message.push(0);
-            if stdin.write_all(&message).is_err() {
+            if chrome.commands.write_all(&message).is_err() {
                 return;
             }
         }
     });
-    let mut chrome = ChromePipe {
+    let mut browser = Browser {
         page,
-        replies: BufReader::with_capacity(64 * 1024, replies),
+        replies: BufReader::with_capacity(64 * 1024, chrome.replies),
         events: events.clone(),
-        opening: Some(started),
-        signed_in: false,
-        page_usable: false,
-        first_frame: None,
-        last_jpeg: String::new(),
-        page_loads: 0,
-        top_frame: String::new(),
+        started,
+        tab_id: String::new(),
         top_context: None,
+        document: Document::Requested,
     };
-    // Prepare the blank tab while the desktop app starts or answers its probe.
-    // Navigation still waits for both the browser setup and the server.
-    let result = std::thread::scope(|scope| {
-        let server = scope.spawn(|| {
-            open_t3_server(&t3_home, || {
-                events.try_send(T3ScreenEvent::AppStarting).ok();
-            })
-        });
-        chrome.prepare_tab()?;
-        server
-            .join()
-            .map_err(|_| anyhow::anyhow!("T3 server startup failed"))?
+    let result = desktop_app::open_t3_server(&t3_home, || {
+        browser.report(T3ScreenEvent::Changed(T3ScreenState::StartingApp));
     })
-    .and_then(|origin| {
-        chrome.log_opening("server found");
-        chrome.open_t3_page(&origin)?;
-        while let Some(message) = chrome.read_message()? {
-            chrome.handle_page_event(&message)?;
-        }
-        Ok(())
-    });
+    .and_then(|origin| browser.follow_t3_page(&origin));
     if result.is_err() {
         // Chrome may still run, for example after its page crashed.
-        child.kill().ok();
+        chrome.child.kill().ok();
     }
-    child.wait().ok();
+    chrome.child.wait().ok();
     result
 }
 
-/// Waits until the browser of an earlier screen closed, because a second Edge
-/// or Chrome hands its work to the first one of the same profile and exits.
+/// Waits up to 3 seconds until the browser of an earlier screen closed, because a
+/// second Edge or Chrome hands its work to the first one of the same profile and exits.
 fn wait_for_profile() -> Option<MutexGuard<'static, ()>> {
     static PROFILE: Mutex<()> = Mutex::new(());
-    let deadline = Instant::now() + PROFILE_WAIT;
-    loop {
-        match PROFILE.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => return Some(error.into_inner()),
-            Err(_) if Instant::now() > deadline => return None,
-            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+    for _ in 0..300 {
+        if let Ok(guard) = PROFILE.try_lock() {
+            return Some(guard);
         }
+        thread::sleep(Duration::from_millis(10));
     }
+    None
 }
 
 /// Keeps Windows from opening a console window for a command.
-fn hide_console(command: &mut Command) {
+fn hide_console(command: &mut Process) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -433,9 +430,14 @@ fn private_chrome_profile() -> Result<PathBuf> {
 }
 
 /// One-time link that signs this display in, from the installed `t3` command.
-/// Its fragment holds the token.
 fn t3_pairing_url(origin: &str) -> Result<String> {
-    let mut command = Command::new(find_t3_command()?);
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pairing {
+        pair_url: String,
+    }
+
+    let mut command = Process::new(desktop_app::find_t3_command()?);
     hide_console(&mut command);
     let output = command
         .args(["auth", "pairing", "create", "--json", "--ttl", "5m"])
@@ -448,345 +450,296 @@ fn t3_pairing_url(origin: &str) -> Result<String> {
         output.status.success(),
         "T3 Code did not let this display sign in"
     );
-    serde_json::from_slice::<Value>(&output.stdout)
+    serde_json::from_slice::<Pairing>(&output.stdout)
+        .map(|pairing| pairing.pair_url)
         .ok()
-        .and_then(|pairing| Some(pairing["pairUrl"].as_str()?.to_owned()))
         .context("T3 Code did not return a sign-in link")
 }
 
-struct ChromePipe {
-    page: PageLink,
-    replies: BufReader<Box<dyn Read + Send>>,
+/// The thread's end of the pipe to Chrome.
+struct Browser {
+    page: Arc<Mutex<Page>>,
+    replies: BufReader<PipeReader>,
     events: async_channel::Sender<T3ScreenEvent>,
-    /// Time of the click, until the first frame.
-    opening: Option<Instant>,
-    /// The opening finished its sign-in, so the page may show.
-    signed_in: bool,
-    /// The current document reported that the user can use it.
-    page_usable: bool,
-    /// Command that takes the first picture of the usable interface.
-    first_frame: Option<u64>,
-    // Suppress identical consecutive frames within one document.
-    last_jpeg: String,
-    /// Number of documents that the page loaded.
-    page_loads: u32,
-    /// ID of the frame that holds the interface.
-    top_frame: String,
-    /// JavaScript context of that frame. Pages that T3 Code embeds have others.
+    /// Time of the click.
+    started: Instant,
+    /// ID of the tab, and also of its top frame.
+    tab_id: String,
+    /// JavaScript context of the top frame. Pages that T3 Code embeds have others.
     top_context: Option<i64>,
+    document: Document,
 }
 
-fn launch_tab(targets: &Value) -> Option<&str> {
-    let mut pages = targets["targetInfos"]
-        .as_array()?
-        .iter()
-        .filter(|info| info["type"] == "page");
-    let first = pages.next()?;
-    if pages.next().is_some()
-        || first["url"] != "about:blank"
-        || first["attached"] != false
-        || !first["openerId"].is_null()
-    {
-        return None;
+enum Document {
+    /// Chrome still has the last document.
+    Requested,
+    Loading,
+    /// The page reported that the user can use it.
+    Usable,
+    /// The window shows this frame, as base64. An identical one draws nothing.
+    Shown(String),
+}
+
+enum Message {
+    Event(Event),
+    Reply(Reply),
+}
+
+impl Browser {
+    fn report(&self, event: T3ScreenEvent) {
+        // The window may be closed already.
+        self.events.send_blocking(event).ok();
     }
-    first["targetId"].as_str().filter(|id| !id.is_empty())
-}
 
-impl ChromePipe {
-    /// Logs the time from the click to a step of the opening.
-    fn log_opening(&self, step: &str) {
-        if let Some(started) = self.opening {
-            log::debug!("T3 Code {step} after {} ms", started.elapsed().as_millis());
+    fn log_step(&self, step: &str) {
+        let time = self.started.elapsed().as_millis();
+        log::debug!("T3 Code {step} after {time} ms");
+    }
+
+    /// Opens the interface, and then follows it until Chrome closes.
+    fn follow_t3_page(&mut self, origin: &str) -> Result<()> {
+        self.log_step("server found");
+        self.prepare_tab()?;
+        self.log_step("browser started");
+        // The interface loads while the page asks for the session, because this
+        // display is already signed in on every start but the first.
+        self.navigate(origin.to_owned())?;
+        self.log_step("page loads");
+        let session: Evaluated = self.call(evaluate(format!(
+            "fetch('{origin}/api/auth/session').then(reply => reply.json()).then(session => session.authenticated)"
+        )))?;
+        if session.result.value != true {
+            let link = t3_pairing_url(origin)?;
+            // An open pairing page ignores the token of a new link, so leave it first.
+            self.navigate("about:blank".to_owned())?;
+            self.navigate(link)?;
+        }
+        self.log_step("signed in");
+        loop {
+            if matches!(self.document, Document::Usable) {
+                self.show_usable_page(origin)?;
+            }
+            match self.read_message()? {
+                Some(message) => self.handle_message(message)?,
+                None => return Ok(()),
+            }
         }
     }
 
     fn prepare_tab(&mut self) -> Result<()> {
-        // Both launchers pass about:blank. Reuse that tab only when unambiguous.
-        let targets = self.call("Target.getTargets", json!({}))?;
-        let target = match launch_tab(&targets) {
-            Some(id) => json!({"targetId": id}),
-            None => self.call("Target.createTarget", json!({"url": "about:blank"}))?,
+        // Chrome starts with a blank tab.
+        let targets: Targets = self.call(Command::GetTargets)?;
+        let blank = targets
+            .target_infos
+            .into_iter()
+            .find(|target| target.r#type == "page" && target.url == "about:blank");
+        self.tab_id = if let Some(target) = blank {
+            target.target_id
+        } else {
+            let url = "about:blank";
+            let created: CreatedTarget = self.call(Command::CreateTarget { url })?;
+            created.target_id
         };
-        // The top frame of a page has the ID of its target.
-        self.top_frame = target["targetId"].as_str().unwrap_or_default().to_owned();
-        let attached = self.call(
-            "Target.attachToTarget",
-            json!({"targetId": target["targetId"], "flatten": true}),
-        )?;
-        let session = attached["sessionId"]
-            .as_str()
-            .context("the browser did not open a page")?
-            .to_owned();
-        self.page.state().session = Some(session);
-        self.log_opening("browser started");
-        // The page gets its size before it loads, so it lays out once.
-        self.page.send_size();
-        self.page.send_focus();
-        self.call_all(&[
-            ("Page.enable", json!({})),
-            ("Runtime.enable", json!({})),
-            ("Runtime.addBinding", json!({"name": PAGE_BINDING})),
-            (
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({"source": PAGE_SCRIPT}),
-            ),
-            (
-                "Page.setInterceptFileChooserDialog",
-                json!({"enabled": true}),
-            ),
-            // The dashboard is dark, so T3 Code follows it when its theme is System.
-            (
-                "Emulation.setEmulatedMedia",
-                json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]}),
-            ),
-        ])?;
-        Ok(())
-    }
-
-    /// Opens the interface, and signs in if T3 Code asks for it.
-    fn open_t3_page(&mut self, origin: &str) -> Result<()> {
-        // The interface loads while the page asks for the session, because this
-        // display is already signed in on every start but the first.
-        self.navigate(origin)?;
-        self.log_opening("page loads");
-        let signed_in = self.evaluate(&format!(
-            "fetch('{origin}/api/auth/session').then(reply => reply.json()).then(session => session.authenticated)"
-        ))?;
-        if signed_in != true {
-            self.sign_in(origin)?;
+        let tab: AttachedTab = self.call(Command::AttachToTarget {
+            target_id: self.tab_id.clone(),
+            flatten: true,
+        })?;
+        {
+            let mut page = lock_page(&self.page);
+            page.tab = Tab::Loading {
+                session: tab.session_id,
+            };
+            // The page gets its size before it loads, so it lays out once.
+            page.send_size();
+            let visibility = page.visibility;
+            page.set_visibility(visibility);
         }
-        self.log_opening("signed in");
-        self.page.state().origin = Some(origin.to_owned());
-        self.signed_in = true;
-        self.show_usable_page();
-        Ok(())
-    }
-
-    /// Signs in with a new one-time link and loads the interface again.
-    fn sign_in(&mut self, origin: &str) -> Result<()> {
-        let link = t3_pairing_url(origin)?;
-        self.log_opening("sign-in link created");
-        // The pairing page of T3 Code sends the token in the same way, but
-        // it loads the whole interface for that.
-        let token = url::Url::parse(&link).ok().and_then(|link| {
-            let mut values = url::form_urlencoded::parse(link.fragment()?.as_bytes());
-            Some(values.find(|(name, _)| name == "token")?.1.into_owned())
-        });
-        if let Some(token) = token {
-            let body = json!({"credential": token}).to_string();
-            let accepted = self.evaluate(&format!(
-                "fetch('{origin}/api/auth/browser-session', {{method: 'POST', headers: {{'content-type': 'application/json'}}, body: {}}}).then(reply => reply.ok)",
-                json!(body)
-            ))?;
-            if accepted == true {
-                return self.navigate(origin);
-            }
+        // The dashboard is dark, so T3 Code follows it when its theme is System.
+        let dark = MediaFeature {
+            name: "prefers-color-scheme",
+            value: "dark",
+        };
+        for command in [
+            Command::EnablePage,
+            Command::EnableRuntime,
+            Command::AddBinding {
+                name: "tellStatusDisplay",
+            },
+            Command::AddPageScript {
+                source: include_str!("t3_code_page.js"),
+            },
+            Command::InterceptFileChooser { enabled: true },
+            Command::EmulateMedia { features: [dark] },
+        ] {
+            self.call::<IgnoredAny>(command)?;
         }
-        // Another version of T3 Code can need its own page. An open pairing page
-        // ignores the token of a new link, so leave it first.
-        self.navigate("about:blank")?;
-        self.navigate(&link)
+        Ok(())
     }
 
     /// Loads a page, and returns when it replaced the last one.
-    fn navigate(&mut self, url: &str) -> Result<()> {
-        let loads = self.page_loads;
-        let reply = self.call("Page.navigate", json!({"url": url}))?;
+    fn navigate(&mut self, url: String) -> Result<()> {
+        self.document = Document::Requested;
+        let reply: Navigated = self.call(Command::Navigate { url })?;
         // The URL can hold a token, so errors never include it.
-        ensure!(reply["errorText"].is_null(), "T3 Code did not reply.");
-        while self.page_loads == loads {
-            let message = self
-                .read_message()?
-                .context("The browser of T3 Code stopped")?;
-            self.handle_page_event(&message)?;
+        ensure!(reply.error_text.is_none(), "T3 Code did not reply.");
+        while matches!(self.document, Document::Requested) {
+            let message = self.read_message()?;
+            self.handle_message(message.context("The browser of T3 Code stopped")?)?;
         }
         Ok(())
     }
 
-    /// Value of a JavaScript promise in the page. A failed one has none.
-    fn evaluate(&mut self, expression: &str) -> Result<Value> {
-        let mut reply = self.call(
-            "Runtime.evaluate",
-            json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
-        )?;
-        Ok(reply["result"]["value"].take())
-    }
-
-    /// Sends a command and waits for its result.
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        Ok(self.call_all(&[(method, params)])?.remove(0))
-    }
-
-    /// Sends commands together and waits for their results.
-    fn call_all(&mut self, calls: &[(&str, Value)]) -> Result<Vec<Value>> {
-        let session = self.page.state().session.clone();
-        let ids: Vec<_> = calls
-            .iter()
-            .map(|(method, params)| {
-                let id = next_command_id();
-                let mut command = json!({"id": id, "method": method, "params": params});
-                if let Some(session) = &session {
-                    command["sessionId"] = json!(session);
-                }
-                self.page.commands.send(command).ok();
-                id
-            })
-            .collect();
-        let mut results = vec![Value::Null; calls.len()];
-        let mut missing = calls.len();
-        while missing > 0 {
-            let Some(mut message) = self.read_message()? else {
-                bail!("The browser of T3 Code stopped at {}", calls[0].0);
-            };
-            let Some(index) = ids.iter().position(|id| message["id"] == *id) else {
-                self.handle_page_event(&message)?;
-                continue;
-            };
-            if let Some(error) = message["error"]["message"].as_str() {
-                bail!(
-                    "The browser of T3 Code failed at {}: {error}",
-                    calls[index].0
-                );
-            }
-            results[index] = message["result"].take();
-            missing -= 1;
+    /// Shows the interface. The first frames of a stream can still have the
+    /// splash, but a screenshot draws the page again.
+    fn show_usable_page(&mut self, origin: &str) -> Result<()> {
+        self.log_step("usable");
+        let screenshot = self.call::<Screenshot>(Command::CaptureScreenshot {
+            format: "jpeg",
+            quality: FRAME_JPEG_QUALITY,
+        });
+        if !matches!(self.document, Document::Usable) {
+            // The page loads again.
+            return Ok(());
         }
-        Ok(results)
-    }
-
-    /// Shows the interface once it is signed in and usable. The first frames of a
-    /// stream can still have the splash, but a screenshot draws the page again.
-    fn show_usable_page(&mut self) {
-        if self.signed_in && self.page_usable {
-            self.log_opening("usable");
-            self.first_frame = self.page.send_command(
-                &self.page.state(),
-                "Page.captureScreenshot",
-                json!({"format": "jpeg", "quality": FRAME_JPEG_QUALITY}),
-            );
+        self.document = Document::Shown(String::new());
+        lock_page(&self.page).change_document(Some(origin));
+        match screenshot {
+            Ok(screenshot) => self.show_frame(screenshot.data)?,
+            // The stream has the first frame then.
+            Err(error) => log::debug!("{error:#}"),
         }
+        self.log_step("first frame");
+        Ok(())
     }
 
     /// Gives a base64 JPEG to the window.
-    fn show_frame(&mut self, jpeg: &Value) -> Result<()> {
-        if self.page.state().hidden {
-            return Ok(());
-        }
-        let jpeg = jpeg
-            .as_str()
-            .filter(|data| !data.is_empty())
-            .context("empty frame")?;
-        if self.last_jpeg == jpeg {
-            return Ok(());
-        }
-        let frame = decode_t3_frame(&BASE64_STANDARD.decode(jpeg)?)?;
-        jpeg.clone_into(&mut self.last_jpeg);
-        // Without room for a second frame, a slow dashboard skips frames.
-        if self.page.state().frame.replace(frame).is_none() {
-            self.events.try_send(T3ScreenEvent::FrameReady).ok();
+    fn show_frame(&mut self, jpeg: String) -> Result<()> {
+        // A last frame can arrive after the page loads again.
+        if let Document::Shown(last) = &mut self.document
+            && *last != jpeg
+        {
+            let frame = decode_t3_frame(&BASE64_STANDARD.decode(&jpeg)?)?;
+            *last = jpeg;
+            self.report(T3ScreenEvent::Changed(T3ScreenState::Live(frame)));
         }
         Ok(())
     }
 
-    /// The next message, or `None` after Chrome closed.
-    fn read_message(&mut self) -> Result<Option<Value>> {
-        let mut message = Vec::new();
-        self.replies.read_until(0, &mut message)?;
-        if message.pop() != Some(0) {
-            return Ok(None);
+    /// Sends a command and waits for its result.
+    fn call<T: DeserializeOwned>(&mut self, command: Command) -> Result<T> {
+        let id = lock_page(&self.page).send(command);
+        loop {
+            let message = self.read_message()?;
+            let message = message.context("The browser of T3 Code stopped")?;
+            if let Message::Reply(reply) = &message
+                && reply.id == id
+            {
+                if let Some(error) = &reply.error {
+                    bail!("The browser of T3 Code failed: {}", error.message);
+                }
+                return Ok(T::deserialize(&reply.result)?);
+            }
+            self.handle_message(message)?;
         }
-        Ok(Some(serde_json::from_slice(&message)?))
     }
 
-    fn handle_page_event(&mut self, message: &Value) -> Result<()> {
-        if self.first_frame.is_some() && message["id"].as_u64() == self.first_frame {
-            self.first_frame = None;
-            self.page.state().usable = true;
-            // Without a screenshot, the stream has the first frame.
-            if message["error"].is_null() {
-                self.show_frame(&message["result"]["data"])?;
+    /// The next message that this module knows, or `None` after Chrome closed.
+    fn read_message(&mut self) -> Result<Option<Message>> {
+        loop {
+            let mut message = Vec::new();
+            self.replies.read_until(0, &mut message)?;
+            if message.pop() != Some(0) {
+                return Ok(None);
             }
-            self.log_opening("first frame");
-            self.opening = None;
-            self.page.restart_frames();
-            return Ok(());
+            if let Ok(event) = serde_json::from_slice(&message) {
+                return Ok(Some(Message::Event(event)));
+            }
+            if let Ok(reply) = serde_json::from_slice(&message) {
+                return Ok(Some(Message::Reply(reply)));
+            }
         }
-        let params = &message["params"];
-        match message["method"].as_str() {
-            Some("Page.screencastFrame") => {
-                // A last frame can arrive after the page loads again.
-                if self.page.state().usable {
-                    self.show_frame(&params["data"])?;
-                }
-                self.page.send(
-                    "Page.screencastFrameAck",
-                    json!({"sessionId": params["sessionId"]}),
-                );
-            }
-            // The page has a new document. Frames inside it have a parent.
-            Some("Page.frameNavigated") if params["frame"]["parentId"].is_null() => {
-                ensure!(
-                    params["frame"]["unreachableUrl"].is_null(),
-                    "T3 Code did not reply."
-                );
-                self.page_loads += 1;
-                self.last_jpeg.clear();
-                self.page_usable = false;
-                self.first_frame = None;
-                {
-                    let mut state = self.page.state();
-                    state.usable = false;
-                    state.frame = None;
-                }
-                self.page.restart_frames();
-                self.events.try_send(T3ScreenEvent::Loading).ok();
-            }
-            Some("Page.fileChooserOpened") => {
-                if let Some(input) = params["backendNodeId"].as_i64() {
-                    let request = FileRequest {
-                        multiple: params["mode"] == "selectMultiple",
-                        input,
-                    };
-                    self.events
-                        .try_send(T3ScreenEvent::FilesRequested(request))
-                        .ok();
-                }
-            }
-            // An open dialog stops the page. Decline a question that nobody can see.
-            Some("Page.javascriptDialogOpening") => self.page.send(
-                "Page.handleJavaScriptDialog",
-                json!({"accept": params["type"] != "confirm" && params["type"] != "prompt"}),
-            ),
-            Some("Runtime.executionContextCreated") => {
-                let context = &params["context"];
-                let place = &context["auxData"];
-                if place["frameId"] == self.top_frame && place["isDefault"] == true {
-                    self.top_context = context["id"].as_i64();
-                }
-            }
-            Some("Runtime.bindingCalled") if params["name"] == PAGE_BINDING => {
-                let context = params["executionContextId"].as_i64();
-                let from_top = context.is_some() && context == self.top_context;
-                let report = params["payload"].as_str().unwrap_or_default();
-                if from_top
-                    && serde_json::from_str::<Value>(report).is_ok_and(|it| it["kind"] == "usable")
-                {
-                    self.page_usable = true;
-                    self.show_usable_page();
-                } else if let Some(event) = page_report_event(report)
-                    && (from_top || embedded_page_may_report(&event))
-                {
-                    self.events.try_send(event).ok();
-                }
-            }
-            Some("Inspector.targetCrashed") => bail!("T3 Code stopped working."),
-            _ => {
-                if let Some(error) = message["error"]["message"].as_str() {
-                    log::warn!("the browser of T3 Code declined a command: {error}");
+    }
+
+    fn handle_message(&mut self, message: Message) -> Result<()> {
+        match message {
+            Message::Event(event) => self.handle_event(event)?,
+            Message::Reply(reply) => {
+                if let Some(error) = reply.error {
+                    let reason = error.message;
+                    log::warn!("the browser of T3 Code declined a command: {reason}");
                 }
             }
         }
         Ok(())
+    }
+
+    fn handle_event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Frame { data, session_id } => {
+                self.show_frame(data)?;
+                lock_page(&self.page).send_to_tab(Command::AcknowledgeFrame { session_id });
+            }
+            Event::Navigated { frame } => {
+                if frame.parent_id.is_none() {
+                    ensure!(frame.unreachable_url.is_none(), "T3 Code did not reply.");
+                    self.document = Document::Loading;
+                    lock_page(&self.page).change_document(None);
+                    self.report(T3ScreenEvent::Changed(T3ScreenState::Loading));
+                }
+            }
+            Event::FileChooser {
+                mode,
+                backend_node_id,
+            } => self.report(T3ScreenEvent::FilesRequested(FileRequest {
+                multiple: mode == FileChooserMode::SelectMultiple,
+                input: backend_node_id,
+            })),
+            Event::Dialog { r#type } => {
+                // An open dialog stops the page. Decline a question that nobody can see.
+                let accept = matches!(r#type, DialogType::Alert | DialogType::Beforeunload);
+                lock_page(&self.page).send_to_tab(Command::AnswerDialog { accept });
+            }
+            Event::ContextCreated { context } => {
+                if context.aux_data.is_default && context.aux_data.frame_id == self.tab_id {
+                    self.top_context = Some(context.id);
+                }
+            }
+            Event::PageReport {
+                payload,
+                execution_context_id,
+            } => {
+                if let Ok(report) = serde_json::from_str(&payload) {
+                    let from_top = self.top_context == Some(execution_context_id);
+                    self.handle_page_report(report, from_top);
+                }
+            }
+            Event::Crashed {} => bail!("T3 Code stopped working."),
+        }
+        Ok(())
+    }
+
+    /// T3 Code can embed pages that it does not trust. Those must not open links
+    /// or change the clipboard of the user.
+    fn handle_page_report(&mut self, report: PageReport, from_top: bool) {
+        if !from_top && !matches!(report, PageReport::Cursor(_)) {
+            return;
+        }
+        match report {
+            PageReport::Cursor(css) => {
+                self.report(T3ScreenEvent::CursorChanged(css_cursor_style(&css)));
+            }
+            PageReport::Usable => {
+                if matches!(self.document, Document::Loading) {
+                    self.document = Document::Usable;
+                }
+            }
+            PageReport::Copy(text) => self.report(T3ScreenEvent::TextCopied(text)),
+            PageReport::Open(link) => {
+                if let Some(link) = web_link(&link) {
+                    self.report(T3ScreenEvent::LinkOpened(link));
+                }
+            }
+        }
     }
 }
 
@@ -796,25 +749,10 @@ fn decode_t3_frame(jpeg: &[u8]) -> Result<Arc<RenderImage>> {
     Ok(crate::render_image::from_image(image))
 }
 
-fn page_report_event(report: &str) -> Option<T3ScreenEvent> {
-    let report = serde_json::from_str::<Value>(report).ok()?;
-    let value = report["value"].as_str()?;
-    match report["kind"].as_str()? {
-        "cursor" => Some(T3ScreenEvent::CursorChanged(css_cursor_style(value))),
-        "copy" => Some(T3ScreenEvent::TextCopied(value.to_owned())),
-        "open" => {
-            let link = url::Url::parse(value).ok()?;
-            matches!(link.scheme(), "http" | "https" | "mailto")
-                .then(|| T3ScreenEvent::LinkOpened(link.into()))
-        }
-        _ => None,
-    }
-}
-
-/// T3 Code can embed pages that it does not trust. Those must not open links or
-/// change the clipboard of the user.
-fn embedded_page_may_report(event: &T3ScreenEvent) -> bool {
-    matches!(event, T3ScreenEvent::CursorChanged(_))
+/// A link that is safe to open in another app.
+fn web_link(link: &str) -> Option<String> {
+    let link = url::Url::parse(link).ok()?;
+    matches!(link.scheme(), "http" | "https" | "mailto").then(|| link.into())
 }
 
 fn css_cursor_style(cursor: &str) -> CursorStyle {
@@ -830,204 +768,5 @@ fn css_cursor_style(cursor: &str) -> CursorStyle {
         "col-resize" => CursorStyle::ResizeColumn,
         "row-resize" => CursorStyle::ResizeRow,
         _ => CursorStyle::Arrow,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn page_opens_only_web_and_mail_links() {
-        let opens = |link: &str| {
-            let report = json!({"kind": "open", "value": link}).to_string();
-            matches!(
-                page_report_event(&report),
-                Some(T3ScreenEvent::LinkOpened(_))
-            )
-        };
-        assert!(opens("https://example.com/"));
-        assert!(opens("mailto:someone@example.com"));
-        assert!(!opens("file:///etc/passwd"));
-        assert!(!opens("not a link"));
-    }
-
-    #[test]
-    fn only_reuses_a_single_unattached_blank_page() {
-        let mut page =
-            json!({"type":"page", "attached":false, "url":"about:blank", "targetId":"first"});
-        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), Some("first"));
-        assert_eq!(launch_tab(&json!({"targetInfos":[page, page]})), None);
-        page["attached"] = json!(true);
-        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), None);
-        page["attached"] = json!(false);
-        page["url"] = json!("https://example.com");
-        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), None);
-    }
-
-    fn test_pipe() -> (
-        ChromePipe,
-        async_channel::Receiver<T3ScreenEvent>,
-        mpsc::Receiver<Value>,
-    ) {
-        let (commands, sent) = mpsc::channel();
-        let (events, received) = async_channel::unbounded();
-        let chrome = ChromePipe {
-            page: PageLink {
-                commands,
-                state: Arc::default(),
-                scale: 1.,
-            },
-            replies: BufReader::new(Box::new(std::io::empty())),
-            events,
-            opening: None,
-            signed_in: false,
-            page_usable: false,
-            first_frame: None,
-            last_jpeg: String::new(),
-            page_loads: 0,
-            top_frame: "top".to_owned(),
-            top_context: None,
-        };
-        (chrome, received, sent)
-    }
-
-    #[test]
-    fn repeated_and_hidden_frames_are_acknowledged_without_redrawing() {
-        let (mut chrome, events, sent) = test_pipe();
-        chrome.page.state().session = Some("page".into());
-        chrome.page.state().usable = true;
-        let data =
-            BASE64_STANDARD.encode(include_bytes!("platform/presence/fixtures/empty-room.jpg"));
-        let frame = json!({"method":"Page.screencastFrame","params":{"sessionId":2,"data":data}});
-        chrome.handle_page_event(&frame).unwrap();
-        assert!(matches!(events.try_recv(), Ok(T3ScreenEvent::FrameReady)));
-        assert!(chrome.page.state().frame.take().is_some());
-        chrome.handle_page_event(&frame).unwrap();
-        chrome.page.state().hidden = true;
-        let mut hidden = frame.clone();
-        hidden["params"]["data"] = json!("not a jpeg");
-        chrome.handle_page_event(&hidden).unwrap();
-        assert!(chrome.page.state().frame.is_none());
-        assert!(events.is_empty());
-        assert_eq!(
-            sent.try_iter()
-                .filter(|m| m["method"] == "Page.screencastFrameAck")
-                .count(),
-            3
-        );
-        chrome
-            .handle_page_event(&json!({"method":"Page.frameNavigated","params":{"frame":{}}}))
-            .unwrap();
-        assert!(chrome.last_jpeg.is_empty());
-    }
-
-    #[test]
-    fn embedded_pages_cannot_open_links_or_change_the_clipboard() {
-        let (mut chrome, received, _sent) = test_pipe();
-        for (id, frame, default) in [(7, "top", true), (8, "top", false), (9, "embedded", true)] {
-            let context = json!({"id": id, "auxData": {"frameId": frame, "isDefault": default}});
-            chrome
-                .handle_page_event(&json!({
-                    "method": "Runtime.executionContextCreated", "params": {"context": context},
-                }))
-                .unwrap();
-        }
-        let mut report = |context: i64, kind: &str, value: &str| {
-            let payload = json!({"kind": kind, "value": value}).to_string();
-            chrome
-                .handle_page_event(&json!({
-                    "method": "Runtime.bindingCalled",
-                    "params": {
-                        "name": PAGE_BINDING, "executionContextId": context, "payload": payload,
-                    },
-                }))
-                .unwrap();
-            (received.try_recv().is_ok(), chrome.page_usable)
-        };
-        for (kind, value) in [("open", "https://example.com/"), ("copy", "text")] {
-            assert_eq!(report(9, kind, value), (false, false), "{kind}");
-            assert_eq!(report(7, kind, value), (true, false), "{kind}");
-        }
-        assert_eq!(report(9, "cursor", "pointer"), (true, false));
-        assert_eq!(report(9, "usable", ""), (false, false));
-        assert_eq!(report(7, "usable", ""), (false, true));
-    }
-
-    #[test]
-    fn hidden_tab_pauses_only_when_ready_and_resumes_before_streaming() {
-        let (chrome, _events, sent) = test_pipe();
-        let screen = T3Screen {
-            page: chrome.page,
-            events: chrome.events,
-        };
-        screen.page.state().session = Some("page".into());
-        screen.page.state().size = Some((640, 480));
-        screen.hide();
-        sent.try_iter().for_each(drop);
-        screen.pause_hidden_page();
-        assert!(sent.try_recv().is_err(), "do not pause sign-in");
-        screen.page.state().usable = true;
-        screen.pause_hidden_page();
-        screen.pause_hidden_page();
-        screen.show();
-        screen.pause_hidden_page();
-        let commands: Vec<_> = sent.try_iter().collect();
-        let methods: Vec<_> = commands
-            .iter()
-            .map(|cmd| cmd["method"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            methods,
-            [
-                "Page.setWebLifecycleState",
-                "Page.setWebLifecycleState",
-                "Page.bringToFront",
-                "Emulation.setFocusEmulationEnabled",
-                "Page.stopScreencast",
-                "Page.startScreencast"
-            ]
-        );
-        assert_eq!(commands[0]["params"]["state"], "frozen");
-        assert_eq!(commands[1]["params"]["state"], "active");
-    }
-
-    #[test]
-    fn page_streams_only_while_usable_and_shown() {
-        let (commands, sent) = mpsc::channel();
-        let page = PageLink {
-            commands,
-            state: Arc::default(),
-            scale: 1.5,
-        };
-        let started = || {
-            page.restart_frames();
-            let commands: Vec<Value> = sent.try_iter().collect();
-            let start = commands
-                .into_iter()
-                .find(|command| command["method"] == "Page.startScreencast")?;
-            Some(start["params"]["maxWidth"].clone())
-        };
-        page.state().size = Some((801, 600));
-        page.state().usable = true;
-        assert_eq!(started(), None, "Chrome has no page yet");
-        page.state().session = Some("page".to_owned());
-        assert_eq!(started(), Some(json!(1202)));
-        page.state().hidden = true;
-        assert_eq!(started(), None);
-        page.state().hidden = false;
-        page.state().usable = false;
-        assert_eq!(started(), None);
-    }
-
-    #[test]
-    fn frames_are_bgra() {
-        let mut jpeg = std::io::Cursor::new(Vec::new());
-        image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
-            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
-            .unwrap();
-        let image = decode_t3_frame(jpeg.get_ref()).unwrap();
-        let pixel = &image.as_bytes(0).unwrap()[..4];
-        assert!(pixel[0] < 10 && pixel[2] > 245 && pixel[3] == 255);
     }
 }

@@ -4,18 +4,22 @@
 
 use std::{
     io::ErrorKind,
+    net::Shutdown,
     os::{fd::AsFd as _, unix::net::UnixStream},
     thread::JoinHandle,
 };
 
-use anyhow::Context as _;
 use gpui::{Pixels, Point, Window, point, px};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use rustix::event::{PollFd, PollFlags, poll};
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy as _, QueueHandle, WEnum,
     backend::{Backend, WaylandError},
-    protocol::{wl_registry, wl_seat, wl_touch},
+    protocol::{
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_touch::{self, WlTouch},
+    },
 };
 
 /// Address of a `wl_surface`, only to compare it.
@@ -26,10 +30,11 @@ impl TouchSurface {
     /// The surface of a GPUI window, or `None` outside Wayland.
     pub(crate) fn of_window(window: &Window) -> Option<Self> {
         // GPUI's own `Window::window_handle` returns its window ID, so call the raw handle trait.
-        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-            RawWindowHandle::Wayland(handle) => Some(Self(handle.surface.as_ptr() as usize)),
-            _ => None,
-        }
+        let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
+        let RawWindowHandle::Wayland(handle) = handle else {
+            return None;
+        };
+        Some(Self(handle.surface.as_ptr() as usize))
     }
 }
 
@@ -54,21 +59,15 @@ pub(crate) enum WaylandTouch {
 
 /// The thread that reads touches. It must stop before GPUI closes the connection.
 pub(crate) struct WaylandTouchThread {
-    stop: Option<UnixStream>,
+    stop: UnixStream,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for WaylandTouchThread {
     fn drop(&mut self) {
         // The thread sees the closed stream.
-        self.stop.take();
-        if self
-            .thread
-            .take()
-            .is_some_and(|thread| thread.join().is_err())
-        {
-            log::warn!("the touch thread stopped with a panic");
-        }
+        self.stop.shutdown(Shutdown::Both).ok();
+        self.thread.take().map(JoinHandle::join);
     }
 }
 
@@ -88,16 +87,13 @@ pub(crate) fn read_wayland_touches(
     let connection = Connection::from_backend(backend);
     let (stop, stopped) = UnixStream::pair()?;
     let (touches, receiver) = async_channel::unbounded();
-    let thread = std::thread::Builder::new()
-        .name("wayland-touch".into())
-        .spawn(move || {
-            if let Err(error) = follow_wayland_touches(&connection, &stopped, touches) {
-                log::warn!("touch input stopped: {error:#}");
-            }
-        })
-        .context("cannot start the touch thread")?;
+    let thread = std::thread::spawn(move || {
+        if let Err(error) = follow_wayland_touches(&connection, &stopped, touches) {
+            log::warn!("touch input stopped: {error:#}");
+        }
+    });
     let thread = WaylandTouchThread {
-        stop: Some(stop),
+        stop,
         thread: Some(thread),
     };
     Ok(Some((thread, receiver)))
@@ -125,8 +121,8 @@ fn follow_wayland_touches(
 
 /// The first seat, and its touch screen while it has one.
 struct TouchSeat {
-    seat: Option<wl_seat::WlSeat>,
-    touch: Option<wl_touch::WlTouch>,
+    seat: Option<WlSeat>,
+    touch: Option<WlTouch>,
     touches: async_channel::Sender<WaylandTouch>,
 }
 
@@ -137,12 +133,9 @@ impl TouchSeat {
         stopped: &UnixStream,
     ) -> anyhow::Result<()> {
         loop {
-            match queue.dispatch_pending(self) {
-                Ok(_) => {}
-                Err(error @ DispatchError::BadMessage { .. }) => {
-                    log::debug!("skipped a touch event: {error}");
-                }
-                Err(error) => return Err(error.into()),
+            // A touch on a surface that just closed is a bad message.
+            if let Err(DispatchError::Backend(error)) = queue.dispatch_pending(self) {
+                return Err(error.into());
             }
             ignore_would_block(queue.flush())?;
             let Some(events) = queue.prepare_read() else {
@@ -152,11 +145,7 @@ impl TouchSeat {
                 PollFd::from_borrowed_fd(events.connection_fd(), PollFlags::IN),
                 PollFd::from_borrowed_fd(stopped.as_fd(), PollFlags::IN),
             ];
-            match poll(&mut ready, None) {
-                Ok(_) => {}
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
+            rustix::io::retry_on_intr(|| poll(&mut ready, None))?;
             let [display_ready, stop] = ready.map(|fd| !fd.revents().is_empty());
             if stop {
                 return Ok(());
@@ -167,12 +156,9 @@ impl TouchSeat {
         }
     }
 
-    fn release_touch(&mut self) {
-        if let Some(touch) = self.touch.take()
-            && touch.version() >= 3
-        {
-            touch.release();
-        }
+    fn release_touch(&mut self) -> bool {
+        let touch = self.touch.take();
+        touch.inspect(WlTouch::release).is_some()
     }
 
     fn send(&self, touch: WaylandTouch) {
@@ -189,10 +175,10 @@ fn ignore_would_block(result: Result<(), WaylandError>) -> Result<(), WaylandErr
     }
 }
 
-impl Dispatch<wl_registry::WlRegistry, ()> for TouchSeat {
+impl Dispatch<WlRegistry, ()> for TouchSeat {
     fn event(
         state: &mut Self,
-        registry: &wl_registry::WlRegistry,
+        registry: &WlRegistry,
         event: wl_registry::Event,
         (): &(),
         _: &Connection,
@@ -203,19 +189,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for TouchSeat {
             interface,
             version,
         } = event
-            && interface == wl_seat::WlSeat::interface().name
+            && interface == WlSeat::interface().name
+            // Version 3 can release a touch object. Later versions add nothing used here.
+            && version >= 3
             && state.seat.is_none()
         {
-            // Version 3 can release a touch object. Later versions add nothing used here.
-            state.seat = Some(registry.bind(name, version.min(3), queue, ()));
+            state.seat = Some(registry.bind(name, 3, queue, ()));
         }
     }
 }
 
-impl Dispatch<wl_seat::WlSeat, ()> for TouchSeat {
+impl Dispatch<WlSeat, ()> for TouchSeat {
     fn event(
         state: &mut Self,
-        seat: &wl_seat::WlSeat,
+        seat: &WlSeat,
         event: wl_seat::Event,
         (): &(),
         _: &Connection,
@@ -229,8 +216,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for TouchSeat {
         };
         // A touch screen can come and go while the dashboard runs.
         if !capabilities.contains(wl_seat::Capability::Touch) {
-            if state.touch.is_some() {
-                state.release_touch();
+            if state.release_touch() {
                 state.send(WaylandTouch::Cancel);
             }
         } else if state.touch.is_none() {
@@ -239,31 +225,34 @@ impl Dispatch<wl_seat::WlSeat, ()> for TouchSeat {
     }
 }
 
-impl Dispatch<wl_touch::WlTouch, ()> for TouchSeat {
+impl Dispatch<WlTouch, ()> for TouchSeat {
     fn event(
         state: &mut Self,
-        _: &wl_touch::WlTouch,
+        _: &WlTouch,
         event: wl_touch::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let position = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-        state.send(match event {
-            wl_touch::Event::Down {
-                surface, id, x, y, ..
-            } => WaylandTouch::Down {
+        if let wl_touch::Event::Down {
+            surface, id, x, y, ..
+        } = event
+        {
+            state.send(WaylandTouch::Down {
                 surface: TouchSurface(surface.id().as_ptr() as usize),
                 finger: id,
                 position: position(x, y),
-            },
-            wl_touch::Event::Motion { id, x, y, .. } => WaylandTouch::Motion {
+            });
+        } else if let wl_touch::Event::Motion { id, x, y, .. } = event {
+            state.send(WaylandTouch::Motion {
                 finger: id,
                 position: position(x, y),
-            },
-            wl_touch::Event::Up { id, .. } => WaylandTouch::Up { finger: id },
-            wl_touch::Event::Cancel => WaylandTouch::Cancel,
-            _ => return,
-        });
+            });
+        } else if let wl_touch::Event::Up { id, .. } = event {
+            state.send(WaylandTouch::Up { finger: id });
+        } else if let wl_touch::Event::Cancel = event {
+            state.send(WaylandTouch::Cancel);
+        }
     }
 }

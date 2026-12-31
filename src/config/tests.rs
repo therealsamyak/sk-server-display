@@ -242,7 +242,7 @@ fn window_display_takes_a_name_or_a_number() {
         ("'last'", DisplaySelector::Last),
         ("'auto'", DisplaySelector::Auto),
         ("'primary'", DisplaySelector::Primary),
-        ("3", DisplaySelector::Number(3)),
+        ("3", DisplaySelector::Number(3.try_into().unwrap())),
     ] {
         let config = parse(&format!("[window]\ndisplay = {value}"));
         assert_eq!(config.window.display, display);

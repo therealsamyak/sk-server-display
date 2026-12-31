@@ -1,6 +1,6 @@
-use gpui::{App, Context, DisplayEvent, Subscription};
 #[cfg(target_os = "linux")]
-use gpui::{AppContext as _, Task};
+use gpui::Task;
+use gpui::{App, Context, DisplayEvent, Subscription};
 use std::time::Duration;
 
 use super::StatusDisplayApp;
@@ -9,7 +9,7 @@ use super::StatusWindowSettings;
 use crate::dashboard::quit_status_display;
 use crate::platform::StatusDisplays;
 #[cfg(target_os = "linux")]
-use crate::platform::wayland::{WaylandOutputLayout, WaylandOutputWatch, wayland_socket_path};
+use crate::platform::wayland::{WaylandOutputLayout, WaylandOutputWatch};
 
 /// Wait time after a display event before the window moves. Windows and
 /// macOS report one monitor change as several events.
@@ -46,45 +46,13 @@ impl StatusDisplayApp {
         if settings.inherited_wayland_socket || cx.compositor_name() != "Wayland" {
             return None;
         }
-        let socket_path = match wayland_socket_path(cx) {
-            Ok(path) => path,
-            Err(error) => {
-                log::debug!("cannot resolve the Wayland socket path: {error:#}");
-                return None;
-            }
-        };
-        let connect = cx.background_spawn(WaylandOutputWatch::connect_socket(socket_path));
+        let watch = WaylandOutputWatch::start()
+            .inspect_err(|error| log::debug!("cannot watch the Wayland displays: {error:#}"))
+            .ok()?;
         Some(cx.spawn(async move |app, cx| {
-            let mut watch = match connect.await {
-                Ok(watch) => watch,
-                Err(error) => {
-                    log::debug!("cannot monitor the Wayland display layout: {error:#}");
-                    return;
-                }
-            };
-            let initial_layout = watch.layout();
-            if app
-                .update(cx, |app, cx| {
-                    app.apply_wayland_layout(initial_layout, cx);
-                })
-                .is_err()
-            {
-                return;
-            }
-            loop {
-                let layout = match watch.next_layout().await {
-                    Ok(layout) => layout,
-                    Err(error) => {
-                        log::debug!("Wayland output watch ended: {error:#}");
-                        return;
-                    }
-                };
-                if app
-                    .update(cx, |app, cx| {
-                        app.apply_wayland_layout(layout, cx);
-                    })
-                    .is_err()
-                {
+            while let Ok(layout) = watch.layouts.recv().await {
+                let applied = app.update(cx, |app, cx| app.apply_wayland_layout(layout, cx));
+                if applied.is_err() {
                     return;
                 }
             }
