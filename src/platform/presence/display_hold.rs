@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use gpui::{App, Context};
 
-use super::super::power::{PresenceHold, display_sleep_power_limit};
+use super::super::power::{PresenceHold, connected_display_count, display_sleep_power_limit};
 use super::StatusPresence;
 use super::display_sleep::DisplayHoldStep;
 use super::tracker::PresenceDisplayCommand;
@@ -96,7 +96,7 @@ impl StatusPresence {
     /// True when the display must stay on: other displays are connected, or
     /// the power state cannot keep the computer awake.
     pub(super) fn display_sleep_blocked(&mut self, cx: &mut Context<Self>) -> bool {
-        let limitation = check_display_sleep_scope(cx.displays().len())
+        let limitation = check_display_sleep_scope(connected_display_count(cx))
             .err()
             .or_else(display_sleep_power_limit);
         let Some(limitation) = limitation else {

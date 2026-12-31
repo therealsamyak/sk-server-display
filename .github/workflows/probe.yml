@@ -6,112 +6,39 @@ permissions:
   contents: read
   actions: read
 jobs:
-  desktop:
-    name: ${{ matrix.system.name }} desktop, ${{ matrix.suites }}
-    runs-on: ${{ matrix.system.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        system:
-          # The checks need the input emulation of KWin 6.
-          - name: Linux
-            os: ubuntu-26.04
-        suites:
-          - probe
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
-      - name: Check out the commit
-        uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
-          persist-credentials: false
-
-      - name: Install the Linux tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            kwin-wayland kwin-common qt6-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
-            qt6-base-dev kwayland-dev libei-dev libwayland-dev pkg-config g++ python3-gi gir1.2-glib-2.0 \
-            imagemagick tesseract-ocr
-
-      - name: Add a virtual GPU on Linux
-        if: runner.os == 'Linux'
-        # KWin takes screenshots only when it draws with OpenGL, which needs a GPU device.
-        run: |
-          sudo modprobe vgem || {
-            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-            sudo modprobe vgem
-          }
-          sudo udevadm settle
-          sudo chmod a+rw /dev/dri/card* /dev/dri/renderD*
-
-      - name: Install the Windows tools
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install --no-progress -y tesseract imagemagick
-          "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
-          (Get-Item "C:\Program Files\ImageMagick-*").FullName >> $env:GITHUB_PATH
-
-      - name: Install the macOS tools
-        if: runner.os == 'macOS'
-        run: brew install imagemagick tesseract
-
-      - name: Download the text recognition model
-        shell: bash
-        run: |
-          folder="$RUNNER_TEMP/tessdata"
-          mkdir "$folder"
-          curl -fsSL --retry 3 -o "$folder/eng.traineddata" https://raw.githubusercontent.com/tesseract-ocr/tessdata/4.1.0/eng.traineddata
-          echo "daa0c97d651c19fba3b25e81317cd697e9908c8208090c94c3905381c23fc047 *$folder/eng.traineddata" > "$folder/sums"
-          if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c "$folder/sums"; else sha256sum -c "$folder/sums"; fi
-          echo "TESSDATA_PREFIX=$folder" >> "$GITHUB_ENV"
-
-      - name: Download the app
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: app-${{ matrix.system.name }}
+          name: app-Windows
           path: target/debug
-          run-id: 52889386449
+          run-id: 52891196305
           github-token: ${{ github.token }}
-
-      - name: Put the shaders back
-        if: runner.os == 'Windows'
-        shell: bash
+      - shell: bash
         run: |
-          folder="$(cat target/debug/shaders/folder)"
-          mkdir -p "$folder"
-          cp target/debug/shaders/*.hlsl "$folder/"
-
-      - name: Probe the app
-        run: |
-          chmod +x target/debug/server-status-display; sudo apt-get install -y -q gdb >/dev/null 2>&1
-          
-          cat > tests/qa/probe.py <<'P'
-          import os, sys, time
-          from pathlib import Path
-          from session import start_qa_session, start_app, stop_process
-          s = start_qa_session("p", 1280, 720)
-          Path("c.toml").write_text('[[host]]\nname = "Probe"\nsource = "local"\n')
-          app = Path("target/debug/server-status-display").resolve()
-          tries = [{"__EGL_VENDOR_LIBRARY_FILENAMES": "/dev/null"}, {"EGL_PLATFORM": "surfaceless"}, {"MESA_LOADER_DRIVER_OVERRIDE": "swrast"}, {"LIBGL_KOPPER_DISABLE": "1"}, {"VK_LOADER_LAYERS_DISABLE": "~implicit~"}]
-          for index, env in enumerate(tries):
-              a = start_app(app, Path("c.toml").resolve(), s, env_overrides=env, log=Path(f"a{index}.log"))
-              time.sleep(3)
-              print("=====", env, "status", a.poll(), flush=True)
-              print(Path(f"a{index}.log").read_text(errors="replace")[-900:], flush=True)
-              if a.poll() is None: s.capture(Path(f"desktop-screenshots/{index}.png"))
-              stop_process(a)
-          import subprocess
-          out = subprocess.run(["gdb", "-q", "-batch", "-ex", "set debuginfod enabled off", "-ex", "run", "-ex", "bt 45", "--args", str(app), "--config", "c.toml"], env=s.session_env(), capture_output=True, text=True, timeout=80).stdout
-          print(out[out.find("SIGSEGV") - 200:][:7000])
-          P
-          mkdir -p desktop-screenshots; python3 tests/qa/probe.py
-
-      - name: Keep the screenshots
-        if: always()
+          folder="$(cat target/debug/shaders/folder)"; mkdir -p "$folder"; cp target/debug/shaders/*.hlsl "$folder/"
+          python3 tests/qa/probe_win.py
+      - if: always()
         uses: actions/upload-artifact@v7.0.2
+        with: { name: win, path: desktop-screenshots }
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v6.1.0
         with:
-          name: screenshots-${{ matrix.system.name }}-${{ strategy.job-index }}
-          path: desktop-screenshots
-          if-no-files-found: ignore
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: probe-mac-1
+      - run: cargo build --locked && brew install imagemagick >/dev/null 2>&1
+      - run: python3 tests/qa/probe_mac.py
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with: { name: mac, path: desktop-screenshots }

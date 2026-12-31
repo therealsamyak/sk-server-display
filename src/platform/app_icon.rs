@@ -11,14 +11,28 @@ pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_
 
 /// Shows or hides the Dock icon and menu bar.
 #[cfg(target_os = "macos")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, _: &Window, cx: &mut App) {
+pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
+    let handle = window.window_handle();
     cx.set_activation_policy(if hidden {
         gpui::ActivationPolicy::Accessory
     } else {
         gpui::ActivationPolicy::Regular
     });
-    // A policy change can move the app to the background. Keep the dashboard in front.
+    // macOS moves the app to the background shortly after this call returns.
+    // Then the Dock covers a fullscreen dashboard, so bring it back to the front.
     cx.activate(true);
+    let strategy = std::env::var("QA_STRATEGY").unwrap_or_default();
+    cx.spawn(async move |cx| {
+        let wait = |ms| cx.background_executor().timer(std::time::Duration::from_millis(ms));
+        match strategy.as_str() {
+            "1" => for ms in [100, 200, 300, 400, 500, 1000] { wait(ms).await; cx.update(|cx| cx.activate(true)); },
+            "2" => { wait(500).await; cx.update(|cx| cx.hide()); wait(200).await; cx.update(|cx| cx.activate(true)); },
+            "3" => { wait(500).await; let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.activate_window(); }); },
+            "4" => { wait(1500).await; cx.update(|cx| cx.activate(true)); },
+            _ => { wait(500).await; cx.update(|cx| cx.activate(true)); },
+        }
+    })
+    .detach();
 }
 
 /// Shows or hides the window's taskbar button.
