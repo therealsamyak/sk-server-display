@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{Div, Role, Stateful, div, prelude::*, relative};
+use gpui::{Div, div, prelude::*, relative};
 
 use super::frame::list_row;
 use super::layout::{HEADER_CARD_PADDING, LIST_ROW_GAP};
@@ -48,11 +48,9 @@ pub(super) fn services_panel(view: &FeedView, services: &[ServiceHealth]) -> Div
                 failing.len()
             };
             let more = failing.len() - rows;
-            let rows = failing[..rows].iter().enumerate();
+            let rows = failing[..rows].iter();
             let list = list
-                .children(
-                    rows.map(|(index, service)| service_row(view, service, index, FAILING_BARS)),
-                )
+                .children(rows.map(|service| service_row(view, service, FAILING_BARS)))
                 .when(more > 0, |list| {
                     let more = format!("+{more} more");
                     list.child(
@@ -79,8 +77,7 @@ pub(super) fn services_panel(view: &FeedView, services: &[ServiceHealth]) -> Div
             });
             let rows = services
                 .into_iter()
-                .enumerate()
-                .map(|(index, service)| service_row(view, service, index, HISTORY_SLOTS));
+                .map(|service| service_row(view, service, HISTORY_SLOTS));
             let body = scroll_area("expanded-service-list", &expanded.scroll)
                 .child(list.children(rows))
                 .into_any_element();
@@ -105,19 +102,9 @@ fn failing_services(services: &[ServiceHealth]) -> Vec<&ServiceHealth> {
 }
 
 /// List row of one service: state, name, offline time, and `bars` recent checks.
-fn service_row(
-    view: &FeedView,
-    service: &ServiceHealth,
-    index: usize,
-    bars: usize,
-) -> Stateful<Div> {
+fn service_row(view: &FeedView, service: &ServiceHealth, bars: usize) -> Div {
     let offline = service.state() == ServiceState::Down;
     let time = offline.then(|| offline_time(view, service)).flatten();
-    let label = match (offline, time) {
-        (true, Some(time)) => format!("{}, {}", service.name, time.offline_words()),
-        (true, None) => format!("{}, offline", service.name),
-        (false, _) => service.name.clone(),
-    };
     let beats = service.heartbeats.iter().rev().map(|beat| beat.state);
     let mut states: Vec<_> = beats
         .chain(std::iter::repeat(ServiceState::Unknown))
@@ -131,9 +118,6 @@ fn service_row(
     )
     .when(offline, |row| row.child(outage_timer(view, time)))
     .child(heartbeat_strip(view, &states))
-    .id(("service", index))
-    .role(Role::ListItem)
-    .aria_label(label)
 }
 
 fn state_color(view: &FeedView, state: ServiceState) -> gpui::Hsla {

@@ -1,8 +1,8 @@
 //! Shared GPUI elements for dashboard panels and overlays.
 
 use gpui::{
-    Bounds, Canvas, Div, Hsla, Pixels, Role, ScrollHandle, Stateful, Window, canvas, div,
-    prelude::*, relative,
+    Bounds, Canvas, Div, Hsla, Pixels, ScrollHandle, Stateful, Window, canvas, div, prelude::*,
+    relative,
 };
 
 use super::theme::{Scale, StatusTheme, threshold_color};
@@ -104,7 +104,6 @@ pub(super) fn missing_data_note(
 pub(super) fn panel_button(s: Scale, id: &'static str, height: f32) -> Stateful<Div> {
     centered_row()
         .id(id)
-        .role(Role::Button)
         .flex_none()
         .h(s(height))
         .px(s(8.))

@@ -192,7 +192,6 @@ impl StatusPicker {
                 }))
         };
         let new = choice_button("new-slideshow", "+ New slideshow", creating)
-            .aria_label("New slideshow")
             .justify_start()
             .on_click(cx.listener(|picker, _, window, cx| {
                 picker.open_name_form(None, window, cx);
@@ -390,7 +389,6 @@ impl StatusPicker {
             },
         };
         let remove = button("remove-from-slideshow", "×", ButtonTone::Normal)
-            .aria_label(format!("Remove {title}"))
             .absolute()
             .top_1()
             .right_1()

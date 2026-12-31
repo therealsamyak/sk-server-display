@@ -1,6 +1,142 @@
 //! Position and size of a window that floats inside the dashboard.
 
-use gpui::{Pixels, Point, Size, point};
+use gpui::{
+    Context, CursorStyle, Div, DragMoveEvent, EmptyView, EntityId, Hsla, MouseButton,
+    MouseDownEvent, Pixels, Point, Size, Stateful, div, point, prelude::*,
+};
+
+use super::{
+    elements::{centered_row, status_column},
+    theme::{Scale, StatusTheme},
+};
+
+/// A drag of a floating window. All open windows see it, so it names its own.
+#[derive(Clone, Copy)]
+struct FrameDrag {
+    window: EntityId,
+    kind: FrameDragKind,
+}
+
+#[derive(Clone, Copy)]
+enum FrameDragKind {
+    Move,
+    Resize,
+}
+
+/// A view that floats inside the dashboard. The user can move and resize it.
+pub(super) trait FloatingWindow: Sized + 'static {
+    fn frame(&mut self) -> &mut FloatingFrame;
+
+    /// Whether a drag of the title bar moves the window.
+    fn can_move(&self) -> bool {
+        true
+    }
+
+    /// The window at its place, without content.
+    fn floating_window(
+        &mut self,
+        id: &'static str,
+        viewport: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let window = cx.entity_id();
+        let frame = self.frame();
+        frame.fit(viewport);
+        status_column()
+            .id(id)
+            .absolute()
+            .left(frame.origin.x)
+            .top(frame.origin.y)
+            .w(frame.size.width)
+            .h(frame.size.height)
+            .occlude()
+            .overflow_hidden()
+            .on_drag_move(
+                cx.listener(move |view, event: &DragMoveEvent<FrameDrag>, _, cx| {
+                    let drag = *event.drag(cx);
+                    if drag.window != window {
+                        return;
+                    }
+                    let pointer = event.event.position;
+                    match drag.kind {
+                        FrameDragKind::Move => view.frame().move_to(pointer, viewport),
+                        FrameDragKind::Resize => view.frame().resize_to(pointer, viewport),
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// The bar that moves the window.
+    fn title_bar_row(
+        &self,
+        id: &'static str,
+        s: Scale,
+        theme: StatusTheme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let row = centered_row()
+            .id(id)
+            .flex_none()
+            .px(s(12.))
+            .border_b_1()
+            .border_color(theme.panel_border())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, _| {
+                    view.frame().grab_to_move(event.position);
+                }),
+            );
+        row.when(self.can_move(), |row| {
+            starts_drag(row.cursor_grab(), FrameDragKind::Move, cx)
+        })
+    }
+
+    /// The corner that resizes the window.
+    fn resize_grip(
+        id: &'static str,
+        size: Pixels,
+        corner: Pixels,
+        color: Hsla,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let mark = div()
+            .absolute()
+            .right(size / 4.)
+            .bottom(size / 4.)
+            .size(corner)
+            .border_r_2()
+            .border_b_2()
+            .border_color(color);
+        let grip = div()
+            .id(id)
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .size(size)
+            .occlude()
+            .cursor(CursorStyle::ResizeUpLeftDownRight)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, event: &MouseDownEvent, _, _| {
+                    view.frame().grab_to_resize(event.position);
+                }),
+            )
+            .child(mark);
+        starts_drag(grip, FrameDragKind::Resize, cx)
+    }
+}
+
+fn starts_drag<V: 'static>(
+    element: Stateful<Div>,
+    kind: FrameDragKind,
+    cx: &Context<V>,
+) -> Stateful<Div> {
+    let window = cx.entity_id();
+    element.on_drag(FrameDrag { window, kind }, |_, _, _, cx| {
+        cx.new(|_| EmptyView)
+    })
+}
 
 pub(super) struct FloatingFrame {
     /// Place and size on screen, which always fit the dashboard.

@@ -3,8 +3,7 @@
 use std::num::NonZeroU32;
 
 use gpui::{
-    App, Context, Div, ObjectFit, Role, SharedString, StyledImage as _, div, img, prelude::*, px,
-    rgb,
+    App, Context, Div, ObjectFit, SharedString, StyledImage as _, div, img, prelude::*, px, rgb,
 };
 
 use super::{PickerPage, StatusPicker, StatusPickerEvent, controls::*};
@@ -404,8 +403,6 @@ fn settings_card(title: &'static str) -> Div {
 fn model_license_line(cx: &mut Context<StatusPicker>) -> Div {
     let link = div()
         .id("yolox-license-link")
-        .role(Role::Link)
-        .aria_label("View license")
         .text_color(rgb(PICKER_FOCUS))
         .underline()
         .cursor_pointer()

@@ -170,7 +170,6 @@ fn range_switch(view: &FeedView, range: UsageRange) -> Div {
     let buttons = UsageRange::ALL.map(|choice| {
         panel_button(s, choice.label(), RANGE_BUTTON_HEIGHT)
             .rounded(s(6.))
-            .aria_label(choice.label())
             .text_color(theme.muted())
             .hover(move |button| button.text_color(theme.text()))
             .when(choice == range, |button| {

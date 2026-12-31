@@ -7,19 +7,19 @@ use std::{ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, ClipboardEntry, ClipboardItem, Context, Corners,
-    CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent, ElementInputHandler, EmptyView,
-    Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, FontWeight, Hitbox,
-    HitboxBehavior, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NoAction, PathPromptOptions, Pixels, Point,
-    Render, RenderImage, Role, ScrollEvent, Size, Task, UTF16Selection, Window, canvas, div,
-    ease_in_out, point, prelude::*, px, relative, size,
+    CursorStyle, DevicePixels, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, FontWeight, Hitbox, HitboxBehavior, IntoElement,
+    KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NoAction, PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollEvent,
+    Size, Task, UTF16Selection, Window, canvas, div, ease_in_out, point, prelude::*, px, relative,
+    size,
 };
 
 use self::keys::{devtools_key_down, devtools_modifiers};
 use crate::{
     dashboard::{
-        elements::{centered_row, outlined_panel_button, panel_button, status_column, status_text},
-        floating_frame::FloatingFrame,
+        elements::{outlined_panel_button, panel_button, status_column, status_text},
+        floating_frame::{FloatingFrame, FloatingWindow},
         theme::{Scale, StatusLayout, StatusTheme},
     },
     t3_code::{
@@ -88,9 +88,15 @@ pub(super) enum T3CodeWindowEvent {
 
 impl EventEmitter<T3CodeWindowEvent> for T3CodeWindowView {}
 
-struct T3CodeMoveDrag;
+impl FloatingWindow for T3CodeWindowView {
+    fn frame(&mut self) -> &mut FloatingFrame {
+        &mut self.frame
+    }
 
-struct T3CodeResizeDrag;
+    fn can_move(&self) -> bool {
+        !self.maximized
+    }
+}
 
 impl T3CodeWindowView {
     pub(super) fn new(
@@ -439,28 +445,18 @@ impl T3CodeWindowView {
 
     fn t3_code_title_bar(&self, s: Scale, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        centered_row()
-            .id("t3-code-title-bar")
-            .flex_none()
+        self.title_bar_row("t3-code-title-bar", s, theme, cx)
             .gap(s(8.))
-            .px(s(12.))
             .py(s(6.))
-            .border_b_1()
-            .border_color(theme.panel_border())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                    view.frame.grab_to_move(event.position);
                     if event.click_count == 2 {
                         view.maximized = !view.maximized;
                         cx.notify();
                     }
                 }),
             )
-            .when(!self.maximized, |bar| {
-                bar.cursor_grab()
-                    .on_drag(T3CodeMoveDrag, |_, _, _, cx| cx.new(|_| EmptyView))
-            })
             .child(
                 div()
                     .flex_1()
@@ -578,22 +574,8 @@ impl Render for T3CodeWindowView {
         let s: Scale = &|value| layout.scale(value);
         let theme = self.theme;
         let viewport = window.viewport_size();
-        self.frame.fit(viewport);
-        let (origin, size) = if self.maximized {
-            (Point::default(), viewport)
-        } else {
-            (self.frame.origin, self.frame.size)
-        };
-        status_column()
-            .id("t3-code-window")
-            .absolute()
-            .left(origin.x)
-            .top(origin.y)
-            .w(size.width)
-            .h(size.height)
-            .occlude()
-            .role(Role::Dialog)
-            .aria_label("T3 Code")
+        self.floating_window("t3-code-window", viewport, cx)
+            .when(self.maximized, |window| window.left_0().top_0().size_full())
             .when(!self.maximized, |frame| {
                 frame
                     .rounded(s(10.))
@@ -602,49 +584,11 @@ impl Render for T3CodeWindowView {
             })
             .bg(theme.background())
             .text_color(theme.text())
-            .overflow_hidden()
-            .on_drag_move(
-                cx.listener(move |view, event: &DragMoveEvent<T3CodeMoveDrag>, _, cx| {
-                    view.frame.move_to(event.event.position, viewport);
-                    cx.notify();
-                }),
-            )
-            .on_drag_move(cx.listener(
-                move |view, event: &DragMoveEvent<T3CodeResizeDrag>, _, cx| {
-                    view.frame.resize_to(event.event.position, viewport);
-                    cx.notify();
-                },
-            ))
             .child(self.t3_code_title_bar(s, cx))
             .child(self.t3_code_screen(s, cx))
             .when(!self.maximized, |frame| {
-                frame.child(
-                    div()
-                        .id("t3-code-resize-grip")
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .size(s(16.))
-                        .occlude()
-                        .cursor(CursorStyle::ResizeUpLeftDownRight)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|view, event: &MouseDownEvent, _, _| {
-                                view.frame.grab_to_resize(event.position);
-                            }),
-                        )
-                        .on_drag(T3CodeResizeDrag, |_, _, _, cx| cx.new(|_| EmptyView))
-                        .child(
-                            div()
-                                .absolute()
-                                .right(s(4.))
-                                .bottom(s(4.))
-                                .size(s(8.))
-                                .border_r_2()
-                                .border_b_2()
-                                .border_color(theme.muted()),
-                        ),
-                )
+                let grip = "t3-code-resize-grip";
+                frame.child(Self::resize_grip(grip, s(16.), s(8.), theme.muted(), cx))
             })
     }
 }

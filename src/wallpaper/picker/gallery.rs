@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Context, Div, Role, Size, Stateful, div, prelude::*, px, rgb};
+use gpui::{App, AppContext as _, Context, Div, Size, Stateful, div, prelude::*, px, rgb};
 
 use super::{GalleryKind, PickerPage, StatusPicker, StatusPickerEvent, Thumbnail, controls::*};
 use crate::wallpaper::{
@@ -213,11 +213,11 @@ impl StatusPicker {
         };
         let list = self.config.wallpapers.slideshow(&choice);
         let in_list = list.is_some_and(|list| list.items.contains(&id));
-        let (list_label, list_action) = match (adding, in_list) {
-            (true, true) => ("Remove", "Remove from slideshow"),
-            (true, false) => ("Add", "Add to slideshow"),
-            (false, true) => ("Favorited", "Remove from Favorites"),
-            (false, false) => ("Favorite", "Add to Favorites"),
+        let list_label = match (adding, in_list) {
+            (true, true) => "Remove",
+            (true, false) => "Add",
+            (false, true) => "Favorited",
+            (false, false) => "Favorite",
         };
         let list_tone = match (in_list, available) {
             (true, _) => ButtonTone::Selected,
@@ -229,8 +229,6 @@ impl StatusPicker {
             .id("preview-wallpaper-image")
             .when(available, |image| {
                 image
-                    .role(Role::Button)
-                    .aria_label(format!("Preview {title}"))
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
@@ -244,8 +242,6 @@ impl StatusPicker {
             });
         let membership = button("style-membership", list_label, list_tone)
             .h(px(36.))
-            .aria_label(format!("{list_action} · {title}"))
-            .aria_selected(in_list)
             .when(available || in_list, |button| {
                 button.on_click(cx.listener(move |picker, _, _, cx| {
                     picker.set_in_slideshow(choice.clone(), id, !in_list, cx);
@@ -256,7 +252,6 @@ impl StatusPicker {
             let image = image.clone();
             button("edit-wallpaper", "Edit", ButtonTone::Normal)
                 .h(px(36.))
-                .aria_label(format!("Edit {title}"))
                 .on_click(cx.listener(move |picker, _, window, cx| {
                     picker.open_import_form(Some(&image), window, cx);
                 }))

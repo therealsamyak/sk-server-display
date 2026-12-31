@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, BoxShadow, Context, Div, ElementId, Entity, FontWeight, ObjectFit,
-    RenderImage, Role, ScrollHandle, SharedString, Stateful, StyledImage as _, Toggled, div, img,
-    prelude::*, px, rgb,
+    RenderImage, ScrollHandle, SharedString, Stateful, StyledImage as _, div, img, prelude::*, px,
+    rgb,
 };
 
 use super::{
@@ -127,8 +127,6 @@ pub(super) fn button(
     };
     div()
         .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
         .flex()
         .h(px(44.))
         .flex_none()
@@ -168,7 +166,7 @@ pub(super) fn choice_button(
     } else {
         ButtonTone::Normal
     };
-    button(id, label, tone).aria_selected(selected)
+    button(id, label, tone)
 }
 
 /// One on/off setting with its label.
@@ -184,17 +182,14 @@ impl SettingSwitch {
     pub(super) fn row(self, cx: &mut Context<StatusPicker>) -> Div {
         let Self { id, label, on, set } = self;
         let inset = (SWITCH_HEIGHT - SWITCH_KNOB) / 2. - 1.;
-        let (color, toggled, knob) = if on {
+        let (color, knob) = if on {
             let knob = SWITCH_WIDTH - SWITCH_KNOB - inset - 2.;
-            ([PICKER_FOCUS; 2], Toggled::True, knob)
+            ([PICKER_FOCUS; 2], knob)
         } else {
-            ([PICKER_BORDER, PICKER_BG], Toggled::False, inset)
+            ([PICKER_BORDER, PICKER_BG], inset)
         };
         let switch = div()
             .id(id)
-            .role(Role::Switch)
-            .aria_label(label)
-            .aria_toggled(toggled)
             .flex_none()
             .relative()
             .w(px(SWITCH_WIDTH))
@@ -299,7 +294,6 @@ impl NumberField {
             let field = self.clone();
             button(action, glyph, ButtonTone::Normal)
                 .w(px(46.))
-                .aria_label(format!("{action} {}", self.label.to_lowercase()))
                 .on_click(move |_, _, cx| {
                     let value = change(field.number(cx).min(field.limit), 1).min(field.limit);
                     field.input.update(cx, |input, cx| {

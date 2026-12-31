@@ -1,7 +1,7 @@
 //! Dialog frame around the Settings pages: header, tabs and keyboard handling.
 
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, Render, Role, Window, div, prelude::*, px, rgb, rgba,
+    Context, Div, FontWeight, KeyDownEvent, Render, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use super::{GalleryKind, PickerPage, StatusPicker, StatusPickerEvent, controls::*};
@@ -141,8 +141,6 @@ impl Render for StatusPicker {
             .items_center()
             .justify_center()
             .bg(rgba(0x070b13bd))
-            .role(Role::Dialog)
-            .aria_label("Settings")
             .track_focus(&self.focus)
             .tab_group()
             .on_key_down(cx.listener(Self::handle_key))

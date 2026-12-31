@@ -134,22 +134,6 @@ impl OutageTime {
             at_least: may_be_longer || minutes > shown,
         }
     }
-
-    /// Accessible text, such as `offline for 1 hour 40 minutes`.
-    pub fn offline_words(self) -> String {
-        let words: Vec<_> = [(self.hours, "hour"), (self.minutes, "minute")]
-            .into_iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, unit)| format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
-            .collect();
-        let words = words.join(" ");
-        match (words.is_empty(), self.at_least) {
-            (true, false) => "offline for less than 1 minute".into(),
-            (true, true) => "offline".into(),
-            (false, false) => format!("offline for {words}"),
-            (false, true) => format!("offline for at least {words}"),
-        }
-    }
 }
 
 /// Whether the colon of a running timer shows at `at`, and the time until it
@@ -246,25 +230,17 @@ mod tests {
 
     #[test]
     fn outage_time_counts_hours_up_to_its_limit() {
-        let limit = "offline for at least 99 hours 59 minutes";
-        for (seconds, may_be_longer, timer, words) in [
-            (59, false, "0:00", "offline for less than 1 minute"),
-            (59, true, "0:00+", "offline"),
-            (60, false, "0:01", "offline for 1 minute"),
-            (3_600, false, "1:00", "offline for 1 hour"),
-            (
-                6_000,
-                true,
-                "1:40+",
-                "offline for at least 1 hour 40 minutes",
-            ),
-            (359_999, false, "99:59", "offline for 99 hours 59 minutes"),
-            (360_000, false, "99:59+", limit),
+        for (seconds, may_be_longer, timer) in [
+            (59, false, "0:00"),
+            (59, true, "0:00+"),
+            (3_600, false, "1:00"),
+            (6_000, true, "1:40+"),
+            (359_999, false, "99:59"),
+            (360_000, false, "99:59+"),
         ] {
             let time = OutageTime::new(Duration::from_secs(seconds), may_be_longer);
             let more = if time.at_least { "+" } else { "" };
             assert_eq!(format!("{}:{:02}{more}", time.hours, time.minutes), timer);
-            assert_eq!(time.offline_words(), words);
         }
     }
 

@@ -4,9 +4,9 @@ use std::ops::Range;
 
 use gpui::{
     Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, Render, Role,
-    ShapedLine, SharedString, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point,
-    prelude::*, px, rgb, size,
+    EntityInputHandler, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, Render, ShapedLine,
+    SharedString, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, prelude::*,
+    px, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -340,10 +340,6 @@ impl Render for PickerInput {
 
         div()
             .id(self.label)
-            .role(Role::TextInput)
-            .aria_label(self.label)
-            .aria_value(self.text.clone())
-            .aria_placeholder(self.placeholder)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_click(cx.listener(Self::click))

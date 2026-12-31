@@ -6,23 +6,22 @@ mod palette;
 mod panels;
 
 use gpui::{
-    App, Context, CursorStyle, Div, DragMoveEvent, EmptyView, Entity, EventEmitter, FontWeight,
-    MouseButton, MouseDownEvent, Pixels, Render, Role, ScrollHandle, Size, Subscription, Window,
-    div, prelude::*, px, size,
+    App, Context, Div, Entity, EventEmitter, FontWeight, Pixels, Render, ScrollHandle, Size,
+    Subscription, Window, div, prelude::*, px, size,
 };
 
 use self::{palette::BtopPalette, panels::host_panels};
 use crate::{
     dashboard::{
         elements::{
-            centered_row, missing_data_note, outlined_panel_button, panel_button, rest_of_row,
-            status_column, status_text,
+            missing_data_note, outlined_panel_button, panel_button, rest_of_row, status_column,
+            status_text,
         },
-        floating_frame::FloatingFrame,
+        floating_frame::{FloatingFrame, FloatingWindow},
         format::{DisplayFormats, format_status_uptime},
         panel::shown_reading,
         redraw::StatusRedrawTimer,
-        theme::{Scale, StatusLayout, StatusTheme},
+        theme::{Scale, StatusLayout},
     },
     metrics::{
         DetailWatchGuard, FeedData, FeedFreshness, FeedId, HostDetail, StatusBoard, StatusFeed,
@@ -53,11 +52,10 @@ pub struct BtopWindowClosed;
 
 impl EventEmitter<BtopWindowClosed> for BtopWindowView {}
 
-/// What a drag in the window changes.
-#[derive(Clone, Copy)]
-enum BtopDrag {
-    Move,
-    Resize,
+impl FloatingWindow for BtopWindowView {
+    fn frame(&mut self) -> &mut FloatingFrame {
+        &mut self.frame
+    }
 }
 
 impl BtopWindowView {
@@ -116,38 +114,16 @@ impl Render for BtopWindowView {
         if let Some(change) = next_change {
             self.redraw.redraw_after(change);
         }
-        let label = format!("btop for {}", feed.spec.title);
         let title_bar = self.title_bar(s, feed, freshness, cx);
         let body = self.body(s, feed, freshness, cx);
         self.redraw.schedule_status_redraw(cx);
-        let viewport = window.viewport_size();
-        self.frame.fit(viewport);
-        status_column()
-            .id("btop-window")
-            .absolute()
-            .left(self.frame.origin.x)
-            .top(self.frame.origin.y)
-            .w(self.frame.size.width)
-            .h(self.frame.size.height)
-            .occlude()
-            .role(Role::Dialog)
-            .aria_label(label)
+        let muted = theme.muted();
+        self.floating_window("btop-window", window.viewport_size(), cx)
             .rounded(s(10.))
             .border_1()
             .border_color(theme.panel_border())
             .bg(self.palette.surface)
             .text_color(theme.text())
-            .overflow_hidden()
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<BtopDrag>, _, cx| {
-                    let pointer = event.event.position;
-                    match event.drag(cx) {
-                        BtopDrag::Move => this.frame.move_to(pointer, viewport),
-                        BtopDrag::Resize => this.frame.resize_to(pointer, viewport),
-                    }
-                    cx.notify();
-                }),
-            )
             .child(title_bar)
             .child(
                 status_column()
@@ -158,7 +134,13 @@ impl Render for BtopWindowView {
                     .pb(s(12.))
                     .child(body),
             )
-            .child(resize_grip(s, theme, cx))
+            .child(Self::resize_grip(
+                "btop-resize-grip",
+                s(24.),
+                s(10.),
+                muted,
+                cx,
+            ))
             .into_any_element()
     }
 }
@@ -187,22 +169,9 @@ impl BtopWindowView {
             }
             _ => String::new(),
         };
-        centered_row()
-            .id("btop-title-bar")
-            .flex_none()
+        self.title_bar_row("btop-title-bar", s, theme, cx)
             .gap(s(12.))
-            .px(s(12.))
             .py(s(8.))
-            .border_b_1()
-            .border_color(theme.panel_border())
-            .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.frame.grab_to_move(event.position);
-                }),
-            )
-            .on_drag(BtopDrag::Move, |_, _, _, cx| cx.new(|_| EmptyView))
             .child(
                 rest_of_row(format!("btop · {}", feed.spec.title))
                     .text_size(s(15.))
@@ -239,34 +208,4 @@ impl BtopWindowView {
             .items_center()
             .text_center()
     }
-}
-
-fn resize_grip(
-    s: Scale,
-    theme: StatusTheme,
-    cx: &Context<BtopWindowView>,
-) -> impl IntoElement + use<> {
-    let corner = div()
-        .absolute()
-        .right(s(6.))
-        .bottom(s(6.))
-        .size(s(10.))
-        .border_r_2()
-        .border_b_2()
-        .border_color(theme.muted());
-    div()
-        .id("btop-resize-grip")
-        .absolute()
-        .right_0()
-        .bottom_0()
-        .size(s(24.))
-        .cursor(CursorStyle::ResizeUpLeftDownRight)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, _, _| {
-                this.frame.grab_to_resize(event.position);
-            }),
-        )
-        .on_drag(BtopDrag::Resize, |_, _, _, cx| cx.new(|_| EmptyView))
-        .child(corner)
 }
