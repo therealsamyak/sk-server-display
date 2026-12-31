@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 
 use crate::{
-    metrics::collector::{has_same_http_settings, is_virtual_network_interface},
+    metrics::collector::{ProcessWatch, has_same_http_settings, is_virtual_network_interface},
     metrics::collectors::tailscale::TailnetHostCollector,
     metrics::model::{FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess},
 };
@@ -22,7 +22,8 @@ pub struct GlancesCollector {
     pub base_url: String,
     pub agent: ureq::Agent,
     pub use_v5: Arc<AtomicBool>,
-    /// Whether the host offers the btop view and needs process readings.
+    pub processes: ProcessWatch,
+    /// Whether the host offers the btop view.
     pub show_btop: bool,
     /// Tailscale presence for the card when Glances does not answer.
     pub presence: Option<TailnetHostCollector>,
@@ -234,7 +235,7 @@ impl GlancesCollector {
         let interface = main_network_interface(&interfaces);
         // Glances caps this sample using its own process sort order. The
         // CPU sort below only ranks those returned rows.
-        let mut processes: Vec<HostProcess> = if self.show_btop {
+        let mut processes: Vec<HostProcess> = if self.processes.active() {
             api.get::<Vec<GlancesProcess>>(&format!("processlist/top/{HOST_PROCESS_LIMIT}"))
                 .unwrap_or_default()
                 .into_iter()
@@ -334,6 +335,7 @@ mod tests {
         };
         let collector = |presence| GlancesCollector {
             show_btop: false,
+            processes: Default::default(),
             use_v5: Default::default(),
             // Port 9 on the loopback address refuses the connection.
             base_url: "http://127.0.0.1:9".into(),

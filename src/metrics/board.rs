@@ -122,10 +122,25 @@ impl StatusBoard {
         if let Some(poll) = self.polls.get_mut(&id) {
             poll.task = None;
         }
-        self.start_feed_poll(id, Instant::now(), cx);
-        self.schedule_next_poll(cx);
+        self.refresh_feed(id, cx);
         cx.emit(StatusFeedUpdated { feed: id });
         true
+    }
+
+    /// Fetch the first process sample on opening btop, without polling other hosts.
+    pub fn watch_processes(
+        &mut self,
+        id: FeedId,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Weak<()>> {
+        let watch = self.status_feed(id)?.spec.collector.watch_processes()?;
+        self.refresh_feed(id, cx);
+        Some(watch)
+    }
+
+    fn refresh_feed(&mut self, id: FeedId, cx: &mut Context<Self>) {
+        self.start_feed_poll(id, Instant::now(), cx);
+        self.schedule_next_poll(cx);
     }
 
     /// Starts a poll of every feed now, unless one is already running.

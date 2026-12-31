@@ -237,7 +237,7 @@ fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
 }
 
 #[test]
-fn glances_requests_processes_only_for_btop_hosts() {
+fn glances_requests_processes_only_while_btop_is_open() {
     let process_requests = Arc::new(AtomicUsize::new(0));
     let fixture = HttpFixture::start({
         let process_requests = process_requests.clone();
@@ -260,7 +260,14 @@ fn glances_requests_processes_only_for_btop_hosts() {
 
     config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
     let feeds = build_status_feeds(&config).unwrap();
-    let second = feeds[1].collector.collect_status_reading().unwrap();
+    let collector = &feeds[1].collector;
+    let worker = collector.clone();
+    worker.collect_status_reading().unwrap();
+    assert_eq!(process_requests.load(Ordering::Relaxed), 0);
+    let watch = collector.watch_processes().unwrap();
+    let second = worker.collect_status_reading().unwrap();
+    drop(watch);
+    worker.collect_status_reading().unwrap();
     assert!(matches!(second, FeedData::Host(host) if host.processes[0].pid == 42));
     assert_eq!(process_requests.load(Ordering::Relaxed), 1);
 }
@@ -299,6 +306,7 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
     let mut config = fixture_config(&fixture, &fixture);
     config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
     let feeds = build_status_feeds(&config).unwrap();
+    let _watch = feeds[1].collector.watch_processes().unwrap();
     for _ in 0..2 {
         let FeedData::Host(host) = feeds[1].collector.clone().collect_status_reading().unwrap()
         else {

@@ -113,6 +113,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
                     base_url: metrics_url(url).context("invalid Glances URL for Scrutiny")?,
                     agent: agent(DISK_POLL_INTERVAL),
                     show_btop: false,
+                    processes: Default::default(),
                     use_v5: Default::default(),
                     presence: None,
                 })
@@ -159,6 +160,7 @@ fn host_feed_spec(
                     .with_context(|| format!("invalid Glances URL for {title}"))?,
                 agent: make_agent(),
                 show_btop: host.show_btop.unwrap_or(false),
+                processes: Default::default(),
                 use_v5: Default::default(),
                 presence: host.fallback_device.as_ref().map(tailnet_host),
             })
