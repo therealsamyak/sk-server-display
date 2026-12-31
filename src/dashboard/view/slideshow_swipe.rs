@@ -18,6 +18,7 @@ use super::{StatusView, layout::PagePanels};
 use crate::{
     dashboard::{
         panel::FeedPanelView,
+        redraw::StatusRedrawPause,
         theme::{StatusLayout, StatusTheme},
     },
     metrics::FeedId,
@@ -167,7 +168,11 @@ impl StatusView {
 
     /// Advance after the slide interval once the next wallpaper is ready.
     pub(super) fn update_slideshow(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.slideshow_controls_active() || self.pointer_pressed || self.swipe_in_motion() {
+        if self.slideshow_controls_active()
+            || self.pointer_pressed
+            || self.swipe_in_motion()
+            || cx.global::<StatusRedrawPause>().0
+        {
             return;
         }
         let carousel = self.carousel.read(cx);

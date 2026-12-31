@@ -14,6 +14,7 @@ mod t3_code_button;
 mod toolbar;
 mod touch_scroll;
 mod update_dialog;
+mod wake_input;
 
 use chrono::TimeZone as _;
 use gpui::{
@@ -51,6 +52,7 @@ use feed_expansion::FeedExpansions;
 use slideshow_swipe::{CardStacks, IncomingPanels, SlideshowSwipe};
 use touch_scroll::TouchScroll;
 use update_dialog::{StatusUpdateDialog, UpdateDialogFocus};
+use wake_input::WakePointer;
 
 actions!(
     status_display,
@@ -132,6 +134,7 @@ pub struct StatusView {
     t3_code_check: Option<Task<()>>,
     pointer_pressed: bool,
     touch_scroll: TouchScroll,
+    wake_pointer: WakePointer,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
     incoming_panels: Option<IncomingPanels>,
@@ -186,6 +189,7 @@ impl StatusView {
                 &settings.system_update_check,
                 Self::system_update_check_changed,
             ),
+            Self::observe_wake_keys(cx),
         ];
         let mut view = Self {
             board,
@@ -207,6 +211,7 @@ impl StatusView {
             t3_code_check: None,
             pointer_pressed: false,
             touch_scroll: TouchScroll::default(),
+            wake_pointer: WakePointer::default(),
             card_stacks: CardStacks::default(),
             swipe: None,
             incoming_panels: None,
@@ -468,6 +473,7 @@ impl Render for StatusView {
             .font_family(STATUS_MONO_FONT_FAMILY)
             .line_height(relative(1.25))
             .text_color(theme.text())
+            .child(self.wake_input_layer())
             .child(self.touch_scroll.touch_drag_layer())
             .when(slideshow_taps, |root| {
                 root.child(self.slideshow_side_hitbox(layout, false, cx))

@@ -21,6 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
+from config_edits import glances_hosts
 from session import QaSession, start_app, start_qa_session, stop_process
 
 FIXTURES = Path(__file__).parents[2] / "src/platform/presence/fixtures"
@@ -140,11 +141,11 @@ def system_power_log(session: QaSession, app: subprocess.Popen, log: Path) -> It
 
 @contextmanager
 def running_camera_app(
-    binary: Path, session: QaSession, home: Path, image: str, settings: str,
+    binary: Path, session: QaSession, home: Path, image: str, settings: str, host: str = 'source = "local"',
 ) -> Iterator[tuple[Path, Path, subprocess.Popen]]:
     log, frame = home / "events.log", home / "camera.jpg"
     home.mkdir(parents=True)
-    (home / "config.toml").write_text('[[host]]\nname = "Camera QA"\nsource = "local"\n' + settings)
+    (home / "config.toml").write_text(f'[[host]]\nname = "Camera QA"\n{host}\n{settings}')
     show_camera_image(frame, image)
     fixtures = {"STATUS_DISPLAY_CAMERA_FIXTURE": "QA camera", "STATUS_DISPLAY_CAMERA_FRAME": str(frame)}
 
@@ -195,6 +196,29 @@ def check_camera_sleep(binary: Path, session: QaSession, home: Path, keep_awake:
             )
 
 
+def check_dashboard_pause(binary: Path, session: QaSession, home: Path) -> None:
+    """The app reads no metrics while the display is off, and reads them again when it wakes."""
+    settings = f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\n"
+    with glances_hosts() as (port, polls):
+        host = f'source = "glances"\nurl = "http://127.0.0.1:{port}/server"'
+        with running_camera_app(binary, session, home, "empty-room.jpg", settings, host) as (log, frame, _):
+            wait_for_events(log, 0, {"display off"}, 15 + TIMEOUT_SECONDS, "absence")
+            if polls["server"] < 3:
+                raise CameraSleepFailed(f"only {polls['server']} polls while the display was on")
+            time.sleep(3)  # The last poll can still run.
+            before = polls["server"]
+            # Longer than the sleep time, so the display command repeats.
+            time.sleep(TIMEOUT_SECONDS + 4)
+            if polls["server"] != before:
+                raise CameraSleepFailed(f"{polls['server'] - before} polls while the display was off")
+            start = len(events(log))
+            show_camera_image(frame, "person-silhouette.jpg")
+            wait_for_events(log, start, {"display on"}, 6, "return")
+            time.sleep(5)
+            if polls["server"] < before + 2:
+                raise CameraSleepFailed("the polls did not continue after the display woke")
+
+
 def check_stay_signed_in(binary: Path, session: QaSession, home: Path) -> None:
     """The desktop never becomes idle, so it does not lock while the display is off."""
     settings = f"[camera_sleep]\nenabled = true\nabsence_timeout_seconds = {TIMEOUT_SECONDS}\nstay_signed_in = true\n"
@@ -242,7 +266,7 @@ def check_active_hours(binary: Path, session: QaSession, home: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="Debug build of the app.")
-    checks = ("off", "on", "stay-signed-in", "active-hours")
+    checks = ("off", "on", "pause", "stay-signed-in", "active-hours")
     parser.add_argument("--only", choices=checks, help="Run one check. Off and on are the Stay awake choices.")
     args = parser.parse_args()
     binary = args.app.resolve(strict=True)
@@ -256,6 +280,8 @@ def main() -> None:
             try:
                 if choice == "active-hours":
                     check_active_hours(binary, session, Path(directory) / "home")
+                elif choice == "pause":
+                    check_dashboard_pause(binary, session, Path(directory) / "home")
                 elif choice == "stay-signed-in":
                     check_stay_signed_in(binary, session, Path(directory) / "home")
                 else:
@@ -264,6 +290,8 @@ def main() -> None:
                 session.stop()
         if choice == "active-hours":
             print("PASS: Keep the display on in active hours, and let the camera decide after them.")
+        elif choice == "pause":
+            print("PASS: Read no metrics while the display is off, and read them again when it wakes.")
         elif choice == "stay-signed-in":
             print("PASS: Keep the desktop from its idle lock while the display is off.")
         else:

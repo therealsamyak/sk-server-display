@@ -279,6 +279,11 @@ impl StatusCarousel {
         self.last_switch = Instant::now();
     }
 
+    /// Give the current slide its full time again, such as after the display slept.
+    pub fn restart_slide_timer(&mut self) {
+        self.last_switch = Instant::now();
+    }
+
     /// Exclude bad art from later rotation. If it is showing, move to the next
     /// usable slide, or to the solid background.
     pub fn skip_failed_wallpaper(&mut self, style: WallpaperId) {

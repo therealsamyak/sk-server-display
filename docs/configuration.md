@@ -119,6 +119,7 @@ With camera detection on, the screen turns off when the camera sees no person fo
 - Only one display can be connected.
 - Linux needs KDE Plasma on Wayland, GNOME or X11, and read and write access to the camera device.
 - Windows and macOS need camera permission in the system settings.
+- While the screen is off, the dashboard reads no metrics and the slideshow waits. Both continue when the screen turns on. If you turn it on without a person in view, move the pointer over the dashboard or press a key.
 - While a person is in view, the computer does not lock itself for inactivity.
 - The app cannot unlock a computer. While the screen is off, the computer can lock after its own time. `stay_signed_in`, or **Settings** > **Advanced** > **Stay signed in**, prevents this. Anyone the camera sees can then use the computer.
 - macOS decides alone when it locks. Change **Require password after screen saver begins or display is turned off** in **System Settings** > **Lock Screen**. `stay_signed_in` has no effect there.

@@ -4,7 +4,7 @@ These [Kani](https://github.com/model-checking/kani) proofs check some of the ap
 
 | Proof | What it checks |
 |---|---|
-| `camera_sleep` | For any order of up to 8 events, from camera frames, system hold changes, display command results, wake retries, the start of active hours, and an orderly quit: no two display commands run at once, no sleep starts while the app quits, a dark display always has a wake owed, a display never stays dark while a person counts as present, and the app never quits with the display dark unless a wake failed after quitting began |
+| `camera_sleep` | For any order of up to 8 events, from camera frames, system hold changes, display command results, wake retries, the start of active hours, and an orderly quit: no two display commands run at once, no sleep starts while the app quits, a dark display always has a wake owed, a display never stays dark while a person counts as present, the dashboard pauses only while the display is dark and no person is present, and the app never quits with the display dark unless a wake failed after quitting began |
 | `camera_sleep::tracker_proofs` | Over 6 events: the absence timer sleeps only after a full timeout with no person, repeats the sleep after each further timeout, and wakes only when a person returns |
 | `wallpaper_cover` | For any image and target size, the cover crop stays inside the image and never exceeds the target, with each target side raised to at least 64 pixels. For images up to 16,384 pixels a side, the thumbnail sums stay within `u32` |
 | `slide_order` | With up to 6 slides, next and previous pick the nearest available slide in that direction, wrapping around |
