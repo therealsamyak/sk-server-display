@@ -5085,7 +5085,7 @@ dependencies = [
 
 [[package]]
 name = "server-status-display"
-version = "0.3.0-rc7"
+version = "0.3.0-rc8"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -5103,8 +5103,10 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff",
+ "libc",
  "log",
  "nokhwa",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",

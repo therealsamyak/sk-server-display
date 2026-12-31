@@ -515,7 +515,7 @@ impl StatusView {
                 let hidden = *hidden;
                 let result = self.change_config(cx, |config| config.window.hide_app_icon = hidden);
                 if result.is_ok() {
-                    set_app_icon_hidden(hidden, window, cx);
+                    set_app_icon_hidden(hidden, self.status_is_fullscreen(window), window, cx);
                 } else {
                     picker.update(cx, |picker, cx| picker.show_app_icon_hidden(!hidden, cx));
                 }

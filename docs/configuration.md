@@ -107,6 +107,7 @@ The app sends GET to `url` each minute, with the token from the variable that `t
 - An image `id` has 1 to 64 characters. It cannot be a [preset id](../WALLPAPERS.md), `plain`, `all` or `favorites`.
 - `show`, `favorites` and `items` take image ids, preset ids and `plain`, the solid background.
 - `play` takes `all` (the presets in random order), `favorites` or the name of a slideshow. A slideshow cannot be named "all" or "favorites", also not in capitals.
+- A slideshow waits while Settings, btop, T3 Code or an update dialog is open. An expanded card does not stop it.
 - Use `show` or `play`, not both. Without them, the background is plain.
 
 ## Sleep

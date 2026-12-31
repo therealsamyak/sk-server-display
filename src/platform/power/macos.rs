@@ -148,7 +148,7 @@ pub(crate) fn start_display_wake() -> Result<()> {
 
 /// Number of connected displays, including hardware mirrors and sleeping displays.
 #[expect(unsafe_code, reason = "GPUI has no online display count")]
-fn online_display_count() -> Option<u32> {
+pub(super) fn online_display_count() -> Option<u32> {
     let mut count = 0;
     // SAFETY: a null list asks only for the count, which goes to a valid u32.
     let error = unsafe { CGGetOnlineDisplayList(0, std::ptr::null_mut(), &raw mut count) };

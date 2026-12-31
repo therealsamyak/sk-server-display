@@ -203,7 +203,7 @@ impl StatusDisplayApp {
         self.update_status_view(cx, |view, window, cx| {
             view.apply_status_profile(old, wallpapers_changed, window, cx);
             if let Some(hidden) = app_icon {
-                set_app_icon_hidden(hidden, window, cx);
+                set_app_icon_hidden(hidden, view.status_is_fullscreen(window), window, cx);
             }
             if fullscreen.is_some_and(|fullscreen| view.status_is_fullscreen(window) != fullscreen)
             {

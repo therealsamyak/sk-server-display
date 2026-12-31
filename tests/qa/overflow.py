@@ -9,15 +9,15 @@ import subprocess
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 from driver import (
-    DashboardCheckFailed, build_qa_input, read_qa_frame, send_qa_input, wait_for_qa_frame,
+    DashboardCheckFailed, qa_readings, read_qa_frame, wait_for_qa_frame,
 )
-from session import NestedSession, start_app, start_nested_session, stop_process
+from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -55,7 +55,7 @@ def glances_server():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -80,13 +80,16 @@ def word_tops(words: list[dict[str, str]]) -> dict[str, int]:
 
 
 def wait_for_word_top(
-    session: NestedSession, screenshot: Path, label: str, expected: range, absent: str = "",
+    session: QaSession, screenshot: Path, label: str, expected: range, absent: str = "",
 ) -> dict[str, int]:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        tops = word_tops(read_qa_frame(session, screenshot))
-        if tops.get(label, -1) in expected and (not absent or absent not in tops):
-            return tops
+    started = time.monotonic()
+    while time.monotonic() < started + 10:
+        for words in qa_readings(session, screenshot, None, time.monotonic() - started):
+            tops = word_tops(words)
+            if absent and absent in tops:
+                break
+            if tops.get(label, -1) in expected:
+                return tops
         time.sleep(0.15)
     raise DashboardCheckFailed(f"{label} not at {expected} in {screenshot.name}: {tops.get(label)}")
 
@@ -95,46 +98,46 @@ def near(top: int) -> range:
     return range(top - 3, top + 4)
 
 
-def wait_for_open_window(session: NestedSession, screenshot: Path, *expected: str) -> dict[str, int]:
+def wait_for_open_window(session: QaSession, screenshot: Path, *expected: str) -> dict[str, int]:
     wait_for_qa_frame(session, screenshot, *expected)
     time.sleep(1)  # KWin moves a new window while it opens.
-    return word_tops(read_qa_frame(session, screenshot))
+    return word_tops(wait_for_qa_frame(session, screenshot, *expected))
 
 
-def enter_window(helper: Path, session: NestedSession, y: int) -> None:
+def enter_window(session: QaSession, y: int) -> None:
     # The app loses input that arrives together with the pointer in a new window.
-    send_qa_input(helper, session, "move", "300", str(y))
+    session.send_input("move", "300", str(y))
     time.sleep(0.3)
 
 
-def drag(helper: Path, session: NestedSession, start: tuple[int, int], end: tuple[int, int]) -> None:
-    send_qa_input(helper, session, "drag", *map(str, (*start, *end)))
+def drag(session: QaSession, start: tuple[int, int], end: tuple[int, int]) -> None:
+    session.send_input("drag", *map(str, (*start, *end)))
 
 
 def check_overflowing_column(
-    binary: Path, session: NestedSession, helper: Path, env: dict[str, str], frames: Path,
+    binary: Path, session: QaSession, env: dict[str, str], frames: Path,
 ) -> None:
     weekday = datetime.now(timezone.utc).strftime("%A").lower()
     running = start_app(binary, None, session, env_overrides=env)
     try:
         rest = wait_for_open_window(
-            session, frames / "overflow-before.png", "alpha", "juliet", "40%", weekday,
+            session, frames / "overflow-before.png", "alpha", "charlie", "juliet", "40%", weekday,
         )
         if rest.get("victor", HEIGHT) in WHOLE_LAST_CARD:
             raise DashboardCheckFailed("Seven cards fit, so nothing can scroll")
         y = rest["charlie"]
-        enter_window(helper, session, y)
-        send_qa_input(helper, session, "scroll", "300", str(y), "20")
+        enter_window(session, y)
+        session.send_input("scroll", "300", str(y), "20")
         end = wait_for_word_top(session, frames / "overflow-after.png", "victor", WHOLE_LAST_CARD)
-        drag(helper, session, (300, y), (300, y + 300))
+        drag(session, (300, y), (300, y + 300))
         # A drag that ends on a card must not open it.
         wait_for_word_top(
             session, frames / "overflow-dragged.png", "alpha", near(rest["alpha"]), absent="done",
         )
         # Scroll to the last card and open it.
-        send_qa_input(helper, session, "scroll", "300", str(y), "20")
+        session.send_input("scroll", "300", str(y), "20")
         wait_for_word_top(session, frames / "overflow-end.png", "victor", near(end["victor"]))
-        send_qa_input(helper, session, "click", "300", str(end["victor"]))
+        session.send_input("click", "300", str(end["victor"]))
         opened = word_tops(wait_for_qa_frame(
             session, frames / "overflow-expanded.png", "victor", "done", "load", weekday,
         ))
@@ -142,7 +145,7 @@ def check_overflowing_column(
             raise DashboardCheckFailed("The expanded card did not come into view")
         # The wheel moves the column again after the content of the expanded card ends.
         for _ in range(3):
-            send_qa_input(helper, session, "scroll", "300", str(opened["victor"]), "-20")
+            session.send_input("scroll", "300", str(opened["victor"]), "-20")
         top = wait_for_word_top(
             session, frames / "overflow-expanded-top.png", "alpha", near(rest["alpha"]),
         )
@@ -154,7 +157,7 @@ def check_overflowing_column(
 
 
 def check_fitting_column(
-    binary: Path, session: NestedSession, helper: Path, env: dict[str, str], frames: Path,
+    binary: Path, session: QaSession, env: dict[str, str], frames: Path,
 ) -> None:
     running = start_app(binary, None, session, env_overrides=env)
     try:
@@ -162,9 +165,9 @@ def check_fitting_column(
             session, frames / "fitting-before.png", "alpha", "bravo", "charlie", "40%",
         )
         y = before["bravo"]
-        enter_window(helper, session, y)
-        send_qa_input(helper, session, "scroll", "300", str(y), "20")
-        drag(helper, session, (300, y), (300, y - 200))
+        enter_window(session, y)
+        session.send_input("scroll", "300", str(y), "20")
+        drag(session, (300, y), (300, y - 200))
         time.sleep(0.5)
         after = word_tops(read_qa_frame(session, frames / "fitting-after.png"))
         for label in ("alpha", "bravo", "charlie"):
@@ -182,14 +185,14 @@ def slideshow_config(home: Path) -> str:
             check=True,
         )
     return '[wallpapers]\nplay = "favorites"\nfavorites = ["split", "bottom"]\n' + "".join(
-        f'[[wallpapers.images]]\nid = "{name}"\npath = "{home / name}.png"\n'
+        f'[[wallpapers.images]]\nid = "{name}"\npath = "{(home / name).as_posix()}.png"\n'
         f'placement = "{name}"\nappearance = "opaque"\n'
         for name in ("split", "bottom")
     )
 
 
 def check_slideshow_drags(
-    binary: Path, session: NestedSession, helper: Path, env: dict[str, str], frames: Path,
+    binary: Path, session: QaSession, env: dict[str, str], frames: Path,
 ) -> None:
     running = start_app(binary, None, session, env_overrides=env)
     try:
@@ -198,19 +201,19 @@ def check_slideshow_drags(
         )
         time.sleep(1)  # Both slides must be decoded before a swipe can show the next one.
         y = side["foxtrot"]
-        enter_window(helper, session, y)
-        drag(helper, session, (300, y), (300, y - 300))
+        enter_window(session, y)
+        drag(session, (300, y), (300, y - 300))
         wait_for_word_top(session, frames / "slide-scrolled.png", "victor", WHOLE_LAST_CARD)
-        drag(helper, session, (500, y), (100, y))
+        drag(session, (500, y), (100, y))
         # The next slide shows its band, which starts lower, from the first card.
         band = wait_for_word_top(
             session, frames / "slide-band.png", "alpha", range(side["alpha"] + 20, HEIGHT // 2),
         )
-        send_qa_input(helper, session, "scroll", "300", str(y), "20")
+        session.send_input("scroll", "300", str(y), "20")
         wait_for_word_top(session, frames / "slide-band-scrolled.png", "victor", WHOLE_LAST_CARD)
         if band.get("victor", HEIGHT) in WHOLE_LAST_CARD:
             raise DashboardCheckFailed("The band shows seven cards, so nothing can scroll")
-        drag(helper, session, (100, y), (500, y))
+        drag(session, (100, y), (500, y))
         wait_for_word_top(session, frames / "slide-returned.png", "alpha", near(side["alpha"]))
     finally:
         stop_process(running)
@@ -225,18 +228,16 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="overflow-") as directory, glances_server() as port:
         scratch = Path(directory)
-        helper = scratch / "qa-input"
-        build_qa_input(helper)
-        session = start_nested_session(f"overflow-{os.getpid()}", WIDTH, HEIGHT)
+        session = start_qa_session(f"overflow-{os.getpid()}", WIDTH, HEIGHT)
         try:
             env = write_profile(scratch / "seven", port, NAMES)
-            check_overflowing_column(binary, session, helper, env, args.out)
+            check_overflowing_column(binary, session, env, args.out)
             print("PASS: Scroll seven host cards and expand the last one.", flush=True)
             env = write_profile(scratch / "three", port, NAMES[:3])
-            check_fitting_column(binary, session, helper, env, args.out)
+            check_fitting_column(binary, session, env, args.out)
             print("PASS: Keep three host cards in place.", flush=True)
             env = write_profile(scratch / "slides", port, NAMES, slideshow_config(scratch))
-            check_slideshow_drags(binary, session, helper, env, args.out)
+            check_slideshow_drags(binary, session, env, args.out)
             print("PASS: Scroll with vertical drags and change slides with horizontal drags.", flush=True)
         finally:
             session.stop()

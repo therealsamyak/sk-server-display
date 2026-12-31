@@ -3,69 +3,19 @@ use std::{
     io::{BufRead as _, BufReader},
     os::unix::fs::{FileTypeExt as _, PermissionsExt as _},
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, ensure};
-use rustix::process::{Pid, PidfdFlags, Signal, kill_process, pidfd_open, pidfd_send_signal};
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(20);
+use super::process::Process;
+
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 const SOCKET: &str = "status-bench";
-
-pub(super) struct Process {
-    pub(super) child: Child,
-    program: String,
-}
-
-impl Process {
-    pub(super) fn spawn(command: &mut Command) -> Result<Self> {
-        let program = command.get_program().to_string_lossy().into_owned();
-        let child = command
-            .stdin(Stdio::null())
-            .spawn()
-            .with_context(|| format!("could not start {program}"))?;
-        Ok(Self { child, program })
-    }
-
-    pub(super) fn wait_for(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
-        let start = Instant::now();
-        loop {
-            let status = self.child.try_wait()?;
-            if status.is_some() || start.elapsed() >= timeout {
-                return Ok(status);
-            }
-            thread::sleep(POLL_INTERVAL.min(timeout.saturating_sub(start.elapsed())));
-        }
-    }
-
-    fn stop(&mut self) -> Result<()> {
-        if self.child.try_wait()?.is_some() {
-            return Ok(());
-        }
-        // Keep children in the terminal's process group so Ctrl-C reaches them too.
-        match kill_process(Pid::from_child(&self.child), Signal::TERM) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-            Err(error) => return Err(error.into()),
-        }
-        if self.wait_for(Duration::from_secs(5))?.is_none() {
-            self.child.kill()?;
-            self.child.wait()?;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if let Err(error) = self.stop() {
-            eprintln!("could not stop {}: {error}", self.program);
-        }
-    }
-}
 
 struct PrivateBus {
     daemon: Process,
@@ -148,7 +98,8 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn start(width: u32, height: u32) -> Result<Self> {
+    pub(super) fn start(width: Option<u32>, height: Option<u32>) -> Result<Self> {
+        let (width, height) = (width.unwrap_or(1920), height.unwrap_or(1080));
         let runtime = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is unset")?;
         let runtime = tempfile::Builder::new()
             .prefix("status-bench-")
@@ -171,7 +122,9 @@ impl Session {
             .stderr(Stdio::null())
             .env_remove("DISPLAY")
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-            .env("XDG_RUNTIME_DIR", runtime.path());
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            // KWin cannot always tell that Spectacle may take screenshots.
+            .env("KWIN_SCREENSHOT_NO_PERMISSION_CHECKS", "1");
         let kwin = Process::spawn(&mut command)?;
         let mut session = Self { kwin, bus, runtime };
         let socket = session.runtime.path().join(SOCKET);

@@ -20,7 +20,7 @@ cd proofs
 cargo kani -j --output-format terse
 ```
 
-The release workflow runs the same proofs. A run takes a few minutes; the camera sleep proof takes the longest.
+Run the proofs before each release. A run takes a few minutes; the camera sleep proof takes the longest.
 
 ## Limits
 

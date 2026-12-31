@@ -343,19 +343,23 @@ mod tests {
         assert!(!has_macos_app(folder.path(), "com.example.other"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn launcher_that_fails_ends_the_wait() {
         let home = tempfile::tempdir().unwrap();
-        let wait = |program: &str| {
-            let mut app = Command::new(program).spawn().unwrap();
+        let (shell, option) = if cfg!(windows) {
+            ("cmd", "/c")
+        } else {
+            ("sh", "-c")
+        };
+        let wait = |script: &str| {
+            let mut app = Command::new(shell).args([option, script]).spawn().unwrap();
             wait_for_t3_server(&mut app, home.path(), Duration::from_millis(600))
                 .unwrap_err()
                 .to_string()
         };
-        assert!(wait("false").contains("could not start"));
+        assert!(wait("exit 1").contains("could not start"));
         // Another copy of the app exits, and the first one may still start.
-        assert!(wait("true").contains("too long"));
+        assert!(wait("exit 0").contains("too long"));
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

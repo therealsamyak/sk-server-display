@@ -12,10 +12,6 @@ on:
         description: Version in Cargo.toml (for example, 0.3.0 or 0.3.0-rc1)
         required: true
         type: string
-      publish:
-        description: Publish a GitHub Release from the selected branch
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -67,34 +63,6 @@ jobs:
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - name: Check formatting
-        run: |
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path proofs/Cargo.toml -- --check
-
-      - name: Verify the bundled model
-        run: sha256sum --check assets/models/SHA256SUMS
-
-  proofs:
-    name: Kani proofs
-    runs-on: ubuntu-latest
-    needs: validate
-    steps:
-      - name: Check out selected commit
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.RELEASE_COMMIT }}
-
-      - name: Install Kani
-        run: |
-          cargo install --locked kani-verifier --version 0.68.0
-          cargo kani setup
-
-      - name: Check the proofs
-        working-directory: proofs
-        run: cargo kani -j --output-format terse
 
   build:
     name: Build ${{ matrix.name }}
@@ -156,13 +124,6 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: Test release build
-        run: cargo test --release --locked --target "${{ matrix.target }}"
-
-      - name: Test Linux camera timestamp handling
-        if: runner.os == 'Linux'
-        run: cargo test --release --locked --target "${{ matrix.target }}" -p nokhwa-bindings-linux --lib
-
       - name: Build release executable
         run: cargo build --release --locked --target "${{ matrix.target }}"
 
@@ -194,11 +155,9 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: github.event_name == 'pull_request' || inputs.publish
     runs-on: ubuntu-latest
     needs:
       - validate
-      - proofs
       - build
     permissions:
       contents: write

@@ -18,7 +18,6 @@ struct Results {
     clean_build_seconds: f64,
     incremental_build_seconds: f64,
     binary_bytes: u64,
-    stripped_binary_bytes: u64,
     dependency_crates: usize,
 }
 
@@ -29,7 +28,10 @@ pub(super) fn run(out: &Path) -> Result<()> {
 
     println!("clean release build");
     let clean_build_seconds = timed_build(target.path())?;
-    fs::File::open(Path::new(ROOT).join(VIEW_FILE))
+    // Windows needs write access to change the modification time.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(Path::new(ROOT).join(VIEW_FILE))
         .with_context(|| format!("could not open {VIEW_FILE}"))?
         .set_modified(SystemTime::now())
         .with_context(|| format!("could not touch {VIEW_FILE}"))?;
@@ -40,23 +42,13 @@ pub(super) fn run(out: &Path) -> Result<()> {
     let binary = target.path().join("release").join(&name);
     let release = out.join("target/release");
     fs::create_dir_all(&release)?;
-    let stripped = target.path().join(format!("{PACKAGE}.stripped"));
-    fs::copy(&binary, &stripped)?;
-    let status = Command::new("strip")
-        .arg(&stripped)
-        .status()
-        .context("could not run strip")?;
-    ensure!(status.success(), "strip failed with {status}");
-
     let results = Results {
         clean_build_seconds,
         incremental_build_seconds,
         binary_bytes: binary.metadata()?.len(),
-        stripped_binary_bytes: stripped.metadata()?.len(),
         dependency_crates: dependency_count()?,
     };
     fs::rename(binary, release.join(name))?;
-    fs::rename(stripped, out.join(format!("{PACKAGE}.stripped")))?;
     super::write_json(&out.join("build-results.json"), &results)?;
     println!("{}", serde_json::to_string(&results)?);
     Ok(())

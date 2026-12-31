@@ -12,12 +12,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agents import usage_proxy
-from driver import DashboardCheckFailed, build_qa_input, send_qa_input, wait_for_qa_frame
-from session import start_app, start_nested_session, stop_process
+from driver import DashboardCheckFailed, recognize_text, wait_for_qa_frame
+from session import start_app, start_qa_session, stop_process
 
 WIDTH = 1600
 # Settings and T3 Code, with a gap below each. `--system-update` adds the third button.
 CONTROLS_HEIGHT = 2 * (44 + 8)
+# A real desktop can need a taller display mode.
 HEIGHT = 640 + CONTROLS_HEIGHT
 PADDING = 32
 CARD_WIDTH = round(0.30 * (WIDTH - 2 * PADDING))
@@ -40,19 +41,17 @@ def usage_text(frame: Path, *, header_y: int, right: bool) -> tuple[str, int, in
         "magick", str(frame), "-crop", f"{CARD_WIDTH}x{bottom - top + 1}+{x}+{top}",
         "+repage", "-colorspace", "Gray", "-negate", "-resize", "300%", "pgm:-",
     ])
-    text = subprocess.check_output(
-        ["tesseract", "stdin", "stdout", "--psm", "6"],
-        input=pixels, stderr=subprocess.DEVNULL,
-    ).decode().lower()
+    text = recognize_text(pixels, 6).lower()
     return " ".join(text.split()), top, bottom
 
 
 def check_corners(
     binary: Path, scratch: Path, frames: Path, cases: list[str], system_update: bool,
 ) -> None:
-    helper = scratch / "qa-input"
-    build_qa_input(helper)
-    session = start_nested_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
+    global WIDTH, HEIGHT, CARD_WIDTH
+    session = start_qa_session(f"usage-corners-{os.getpid()}", WIDTH, HEIGHT)
+    WIDTH, HEIGHT = session.width, session.height
+    CARD_WIDTH = round(0.30 * (WIDTH - 2 * PADDING))
     try:
         now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
         with usage_proxy(now, deny_repeated_week=False, widest_totals=True) as (port, _, _, _):
@@ -87,7 +86,7 @@ def check_corners(
                             session, frames / f"{corners}-button.png", "system update",
                             region=(WIDTH - 250, 20, 250, PADDING + CONTROLS_HEIGHT - 20),
                         )
-                    send_qa_input(helper, session, "type", "u")
+                    session.send_input("type", "u")
                     frame = frames / f"{corners}-expanded.png"
                     words = wait_for_qa_frame(
                         session, frame, "cache write", "usage", "done", "device fixture", weekday,
@@ -106,9 +105,9 @@ def check_corners(
                         raise DashboardCheckFailed(f"Services in the wrong column in {corners}")
                     text, top, bottom = usage_text(frame, header_y=positions["usage"][1], right=right)
                     labels = ("codex", "claude", "gemini", "other", "dec 13", "dec 19", "cache write", "output")
-                    # Text recognition can read a small B as 8 and skip the point in the large total.
+                    # Text recognition can read a small B as 8, and the point as a dash or with a space.
                     totals = ("33.33B", "27.77B", "21.12B", "17.77B", "33.3%", "27.8%", "21.1%", "17.8%", "66.66B")
-                    patterns = [re.escape(total).replace("B", "[b8]") for total in totals]
+                    patterns = [re.escape(total).replace("B", "[b8]").replace(r"\.", " ?[.-] ?") for total in totals]
                     if not all(re.search(pattern, text) for pattern in (r"99[. ]{1,2}99[b8]", *patterns)):
                         raise DashboardCheckFailed(f"Usage totals clipped in {corners}: {text}")
                     if not all(label in text for label in labels) or text.index("dec 19") >= text.index("output"):

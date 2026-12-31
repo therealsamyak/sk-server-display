@@ -1,6 +1,6 @@
 [package]
 name = "server-status-display"
-version = "0.3.0-rc7"
+version = "0.3.0-rc8"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -87,10 +87,12 @@ rustix = { version = "1.1", features = ["process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "6501df15765d66d6c2a2b66b1eb22434ccef3f86" }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay", "CGError"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "ps"] }
+raw-window-handle = "0.6.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "inhibit"] }
@@ -102,6 +104,18 @@ v4l = { version = "0.14", features = ["v4l2-sys"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 uuid = { version = "1", features = ["v5"] }
+
+# Process statistics for the runtime benchmark and its test.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.

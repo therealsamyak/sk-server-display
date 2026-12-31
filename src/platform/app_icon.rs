@@ -4,26 +4,23 @@
 //! Linux has no switch for it. Wayland gives a normal window no control over
 //! its taskbar entry, and the fullscreen layer surface has none.
 
-use gpui::{App, Window};
+use gpui::Window;
 
 /// Whether the platform can hide the app icon.
 pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// Shows or hides the Dock icon and menu bar.
+/// Shows or hides the Dock icon, and keeps the window fullscreen if `fullscreen` is true.
 #[cfg(target_os = "macos")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, _: &Window, cx: &mut App) {
-    cx.set_activation_policy(if hidden {
-        gpui::ActivationPolicy::Accessory
-    } else {
-        gpui::ActivationPolicy::Regular
-    });
-    // A policy change can move the app to the background. Keep the dashboard in front.
-    cx.activate(true);
-}
+pub(crate) use super::macos_fullscreen::set_app_icon_hidden;
 
 /// Shows or hides the window's taskbar button.
 #[cfg(target_os = "windows")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, _: &mut App) {
+pub(crate) fn set_app_icon_hidden(
+    hidden: bool,
+    _fullscreen: bool,
+    window: &Window,
+    _: &mut gpui::App,
+) {
     if let Err(error) = set_taskbar_button_hidden(hidden, window) {
         log::warn!("could not change the taskbar button: {error:#}");
     }
@@ -31,7 +28,20 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, _: &mut App) {
 
 /// Leaves the app icon under compositor control.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn set_app_icon_hidden(_: bool, _: &Window, _: &mut App) {}
+pub(crate) fn set_app_icon_hidden(_: bool, _fullscreen: bool, _: &Window, _: &mut gpui::App) {}
+
+/// Whether the window covers its display.
+pub(crate) fn window_is_fullscreen(window: &Window) -> bool {
+    window.is_fullscreen() || window.is_simple_fullscreen()
+}
+
+/// Makes the window fullscreen, or ends it, in the way that the system needs for the icon choice.
+#[cfg(target_os = "macos")]
+pub(crate) use super::macos_fullscreen::toggle_window_fullscreen;
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn toggle_window_fullscreen(_icon_hidden: bool, window: &Window) {
+    window.toggle_fullscreen();
+}
 
 #[cfg(target_os = "windows")]
 #[expect(unsafe_code, reason = "GPUI has no option to hide the taskbar button")]

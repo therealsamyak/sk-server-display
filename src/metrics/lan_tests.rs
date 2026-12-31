@@ -96,7 +96,7 @@ fn metrics_reply(path: &str) -> &'static str {
         "/api/4/mem" => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"total\":1024,\"used\":256}",
         "/api/status-page/display" => concat!(
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-            r#"{"publicGroupList":[{"monitorList":[{"id":1,"name":"Test service"}]}]}"#,
+            r#"{"publicGroupList":[{"id":1,"name":"Test service","monitorList":[{"id":1,"name":"Test container"}]}]}"#,
         ),
         "/api/status-page/heartbeat/display" => concat!(
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",

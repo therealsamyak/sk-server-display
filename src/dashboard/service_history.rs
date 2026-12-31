@@ -1,4 +1,4 @@
-//! Heartbeat strips for the Services summary and monitor rows.
+//! Heartbeat strips for the Services summary and service rows.
 
 use gpui::{Div, Hsla, ParentElement as _, Styled as _, div, relative};
 use time::Duration;
@@ -22,7 +22,7 @@ pub(super) fn service_state_color(theme: StatusTheme, state: ServiceState) -> Hs
     }
 }
 
-/// A compact strip of recent check results for one monitor, with `slots` bars.
+/// A compact strip of recent check results for one service, with `slots` bars.
 pub(super) fn service_history_strip(
     s: Scale,
     theme: StatusTheme,
@@ -36,7 +36,7 @@ pub(super) fn service_history_strip(
     heartbeat_strip(s, theme, &states, dim)
 }
 
-/// A compact strip that shows the worst known monitor result of each minute.
+/// A compact strip that shows the worst known service result of each minute.
 pub(super) fn service_summary_strip(
     s: Scale,
     theme: StatusTheme,
@@ -114,24 +114,15 @@ fn summary_history(services: &[ServiceHealth]) -> [ServiceState; HISTORY_SLOTS] 
             }
             if minutes_ago < HISTORY_SLOTS {
                 let slot = &mut minutes[HISTORY_SLOTS - 1 - minutes_ago];
-                *slot = Some(slot.map_or(beat.state, |state| worst_state(state, beat.state)));
+                *slot =
+                    Some(slot.map_or(beat.state, |state: ServiceState| state.worst(beat.state)));
             }
         }
         for ((state, minute), prior) in summary.iter_mut().zip(minutes).zip(carried) {
-            *state = worst_state(*state, minute.or(prior).unwrap_or(ServiceState::Unknown));
+            *state = state.worst(minute.or(prior).unwrap_or(ServiceState::Unknown));
         }
     }
     summary
-}
-
-fn worst_state(left: ServiceState, right: ServiceState) -> ServiceState {
-    std::cmp::max_by_key(left, right, |state| match state {
-        ServiceState::Down => 4,
-        ServiceState::Pending => 3,
-        ServiceState::Maintenance => 2,
-        ServiceState::Up => 1,
-        ServiceState::Unknown => 0,
-    })
 }
 
 #[cfg(test)]

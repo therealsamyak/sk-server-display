@@ -50,6 +50,19 @@ pub enum ServiceState {
     Unknown,
 }
 
+impl ServiceState {
+    /// The state that needs more attention. A known state always wins over an unknown one.
+    pub fn worst(self, other: Self) -> Self {
+        std::cmp::max_by_key(self, other, |state| match state {
+            Self::Down => 4,
+            Self::Pending => 3,
+            Self::Maintenance => 2,
+            Self::Up => 1,
+            Self::Unknown => 0,
+        })
+    }
+}
+
 /// One service check, with its timestamp when the source provides a valid time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceHeartbeat {
@@ -57,13 +70,13 @@ pub struct ServiceHeartbeat {
     pub time: Option<OffsetDateTime>,
 }
 
-/// Service health: one Uptime Kuma monitor on a status page.
+/// Service health: one application, which is a group on an Uptime Kuma status page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceHealth {
-    /// Monitor ID in Uptime Kuma. It stays the same when the name changes.
+    /// Group ID in Uptime Kuma. It stays the same when the name changes.
     pub id: u64,
     pub name: String,
-    /// Recent service checks in the status page's oldest-to-newest order.
+    /// Recent service checks, oldest first.
     pub heartbeats: Vec<ServiceHeartbeat>,
     /// Start of the current outage, if the service is down and a check has a time.
     pub outage_start: Option<OutageStart>,
