@@ -4,7 +4,7 @@
 //! Linux has no switch for it. Wayland gives a normal window no control over
 //! its taskbar entry, and the fullscreen layer surface has none.
 
-use gpui::{App, Window};
+use gpui::Window;
 
 /// Whether the platform can hide the app icon.
 pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
@@ -15,7 +15,12 @@ pub(crate) use super::macos_fullscreen::set_app_icon_hidden;
 
 /// Shows or hides the window's taskbar button.
 #[cfg(target_os = "windows")]
-pub(crate) fn set_app_icon_hidden(hidden: bool, _fullscreen: bool, window: &Window, _: &mut App) {
+pub(crate) fn set_app_icon_hidden(
+    hidden: bool,
+    _fullscreen: bool,
+    window: &Window,
+    _: &mut gpui::App,
+) {
     if let Err(error) = set_taskbar_button_hidden(hidden, window) {
         log::warn!("could not change the taskbar button: {error:#}");
     }
@@ -23,7 +28,7 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, _fullscreen: bool, window: &Wind
 
 /// Leaves the app icon under compositor control.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn set_app_icon_hidden(_: bool, _fullscreen: bool, _: &Window, _: &mut App) {}
+pub(crate) fn set_app_icon_hidden(_: bool, _fullscreen: bool, _: &Window, _: &mut gpui::App) {}
 
 /// Whether the window covers its display.
 pub(crate) fn window_is_fullscreen(window: &Window) -> bool {
