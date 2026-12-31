@@ -206,6 +206,11 @@ impl StatusDisplayApp {
                     if self.layer_fullscreen && size != window.viewport_size() {
                         window.resize(size);
                     }
+                    if window.is_simple_fullscreen() && size != window.viewport_size() {
+                        // A covering window keeps its size, so cover the display again.
+                        window.toggle_simple_fullscreen();
+                        window.toggle_simple_fullscreen();
+                    }
                     view.update_display_label(&choice.label, choice.display_count, cx);
                 })
                 .is_ok()
