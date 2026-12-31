@@ -4,6 +4,8 @@
 mod apply_config;
 mod display;
 mod setup;
+#[cfg(target_os = "linux")]
+mod touch_input;
 mod wallpaper_browse;
 
 use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHandle};
@@ -62,6 +64,8 @@ pub struct StatusDisplayApp {
     wayland_layout: Option<WaylandOutputLayout>,
     #[cfg(target_os = "linux")]
     _wayland_output_task: Option<Task<()>>,
+    #[cfg(target_os = "linux")]
+    touch_input: Option<touch_input::TouchInput>,
 }
 
 /// Idle inhibition and camera sleep. They outlive each window and, on Linux,
@@ -179,6 +183,8 @@ impl StatusDisplayApp {
                 wayland_layout: None,
                 #[cfg(target_os = "linux")]
                 _wayland_output_task: wayland_output_task,
+                #[cfg(target_os = "linux")]
+                touch_input: None,
             }
         });
         app.update(cx, |app, cx| {

@@ -7,7 +7,7 @@ use gpui::{
 
 use super::super::{
     ButtonTone, PICKER_BORDER, PICKER_SURFACE, button, controls::settings_help, picker_column,
-    selected_tone, wrapping_picker_row,
+    picker_scroll_bar, selected_tone, wrapping_picker_row,
 };
 use super::{
     PanelAppearance, PanelPlacement, StatusPicker, StatusPickerEvent, WallpaperImportForm,
@@ -38,6 +38,7 @@ impl StatusPicker {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.form_scroll)
                     .p_5()
                     .child(
                         picker_column()
@@ -98,6 +99,7 @@ impl StatusPicker {
                             ),
                     ),
             )
+            .child(picker_scroll_bar("import-scroll-bar", &self.form_scroll))
             // Keep the action visible when tabbing through a short window.
             .child(
                 div().flex_none().border_t_1().border_color(rgb(PICKER_BORDER)).px_5().py_3()

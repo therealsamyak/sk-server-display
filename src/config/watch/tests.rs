@@ -6,7 +6,7 @@ use std::{
 use super::*;
 use crate::{
     config::{ConfigNotice, StatusConfig, StatusConfigFile, tests::link_to_file},
-    wallpaper::StatusCarousel,
+    wallpaper::{StatusCarousel, WallpaperId, find_style_wallpapers},
 };
 
 const HOST: &str = "[[host]]\nname = 'Office'\nsource = 'local'\n";
@@ -32,10 +32,12 @@ impl Dashboard {
         set_modified(&path, SystemTime::now() - Duration::from_secs(60));
         let mut file = StatusConfigFile::at_default_path(path.clone());
         let config = file.load_status_config().unwrap();
+        let presets = config.wallpapers.presets.as_deref();
+        let presets = presets.map(find_style_wallpapers);
         let mut dashboard = Self {
             _folder: folder,
             path,
-            carousel: StatusCarousel::new(config, file, None),
+            carousel: StatusCarousel::new(config, file, presets),
             watch: ConfigWatch::default(),
             reads: 0,
             applied: 0,
@@ -47,9 +49,14 @@ impl Dashboard {
         dashboard
     }
 
+    fn look_at_files(&self) -> WatchedFiles {
+        let presets = self.carousel.config.wallpapers.presets.as_deref();
+        WatchedFiles::look_at_files(&self.path, presets)
+    }
+
     /// One look, as the app does it.
     fn look(&mut self) {
-        if self.watch.look_at(FileFacts::of(&self.path)) != ConfigStep::Read {
+        if self.watch.look_at(self.look_at_files()) != ConfigStep::Read {
             return;
         }
         self.reads += 1;
@@ -60,9 +67,13 @@ impl Dashboard {
         }
         let notice = match result {
             Ok(config) => {
+                let presets = config.wallpapers.presets.as_deref();
+                let presets = presets.map(find_style_wallpapers);
                 if config != self.carousel.config {
                     self.applied += 1;
-                    self.carousel.replace_config(config, file, None);
+                    self.carousel.replace_config(config, file, presets);
+                } else if self.carousel.replace_wallpaper_presets(presets) {
+                    self.applied += 1;
                 }
                 None
             }
@@ -114,7 +125,8 @@ fn a_quiet_file_is_never_read_again() {
 fn an_edit_applies_once_after_it_settled() {
     let mut dashboard = Dashboard::start(HOST);
     edit(&dashboard.path, "Office", "Studio");
-    let step = dashboard.watch.look_at(FileFacts::of(&dashboard.path));
+    let files = dashboard.look_at_files();
+    let step = dashboard.watch.look_at(files);
     assert_eq!(step, ConfigStep::LookAgain(SETTLE_TIME));
     dashboard.look();
     assert_eq!((dashboard.host(), dashboard.applied), ("Studio", 1));
@@ -327,4 +339,36 @@ fn a_file_is_read_again_after_its_access_is_repaired() {
     dashboard.reads = 0;
     dashboard.look_for(4);
     assert_eq!(dashboard.reads, 0);
+}
+
+#[test]
+fn images_in_the_presets_folder_apply_without_an_edit_of_the_file() {
+    let mut dashboard = Dashboard::start(&format!("{HOST}[wallpapers]\npresets = 'art'\n"));
+    let folder = dashboard.path.with_file_name("art");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("notes.txt"), "not a preset").unwrap();
+    dashboard.look_for(4);
+    assert_eq!(dashboard.reads, 0);
+
+    let image = folder.join("yolanda-kokomi.png");
+    let style = WallpaperId::Preset(
+        crate::wallpaper::StatusStyleName::status_style_from_text("yolanda-kokomi").unwrap(),
+    );
+    fs::write(&image, "first part").unwrap();
+    dashboard.look_for(4);
+    assert_eq!((dashboard.reads, dashboard.applied), (1, 1));
+    assert_eq!(dashboard.carousel.wallpaper_path(style), Some(&*image));
+
+    // The app could not decode the first part. The rest of the copy brings it back.
+    dashboard.carousel.skip_failed_wallpaper(style);
+    assert_eq!(dashboard.carousel.wallpaper_path(style), None);
+    fs::write(&image, "first part and the rest").unwrap();
+    dashboard.look_for(4);
+    assert_eq!((dashboard.reads, dashboard.applied), (2, 2));
+    assert_eq!(dashboard.carousel.wallpaper_path(style), Some(&*image));
+
+    fs::remove_file(&image).unwrap();
+    dashboard.look_for(10);
+    assert_eq!((dashboard.reads, dashboard.applied), (3, 3));
+    assert_eq!(dashboard.carousel.wallpaper_path(style), None);
 }

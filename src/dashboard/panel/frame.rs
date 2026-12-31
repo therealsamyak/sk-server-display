@@ -3,11 +3,13 @@ use super::layout::{
 };
 use super::{FeedBtopRequested, FeedDetailsClosed, FeedPanelView, FeedView};
 use crate::dashboard::elements::{
-    centered_row, outlined_panel_button, panel_button, status_column, status_text,
+    centered_row, dashboard_scroll_bar, outlined_panel_button, panel_button, status_column,
+    status_text,
 };
 use crate::dashboard::service_history::service_summary_strip;
 use crate::dashboard::theme::{Scale, StatusTheme};
 use crate::metrics::{FeedData, FeedFreshness, StatusCollector};
+use crate::scroll_bar::scroll_bar;
 use gpui::{
     AnyElement, App, ClickEvent, Div, EventEmitter, FontWeight, Hsla, WeakEntity, Window, div,
     prelude::*,
@@ -138,6 +140,11 @@ pub(super) fn summary_panel(
         .overflow_hidden()
         .child(header)
         .child(body)
+        .children(view.detail_scroll.map(|scroll| {
+            // In the padding of the card, so that it covers no text.
+            let shape = dashboard_scroll_bar(s, 5.);
+            scroll_bar("feed-detail-scroll-bar", scroll, shape, theme.muted())
+        }))
 }
 
 fn detail_click<E: Clone + 'static>(

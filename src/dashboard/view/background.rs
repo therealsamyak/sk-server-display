@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::{
-    RefreshStatus, StatusView, ToggleFullscreen,
+    QuitStatusDisplay, StatusView, ToggleFullscreen,
     layout::{SCREEN_PADDING, side_area_width},
     slideshow_swipe::mouse_click_exceeded_slop,
 };
@@ -479,12 +479,12 @@ impl StatusView {
                 self.toggle_fullscreen(&ToggleFullscreen, window, cx);
                 result
             }
-            StatusPickerEvent::Refresh => {
-                self.refresh(&RefreshStatus, window, cx);
-                return;
-            }
             StatusPickerEvent::Reload => {
                 self.reload_app(cx);
+                return;
+            }
+            StatusPickerEvent::Quit => {
+                self.quit(&QuitStatusDisplay, window, cx);
                 return;
             }
             StatusPickerEvent::Cancel => {

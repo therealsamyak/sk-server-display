@@ -5,11 +5,21 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, relative,
 };
 
-use super::theme::StatusTheme;
+use super::theme::{Scale, StatusTheme};
+use crate::scroll_bar::ScrollBarShape;
 
 /// Row with vertically centered children.
 pub(super) fn centered_row() -> Div {
     div().flex().items_center()
+}
+
+/// Scroll bar in the space at the right of an area, this far from it.
+pub(super) fn dashboard_scroll_bar(s: Scale, offset: f32) -> ScrollBarShape {
+    ScrollBarShape {
+        offset: s(offset),
+        width: s(3.),
+        min_height: s(24.),
+    }
 }
 
 pub(super) fn status_column() -> Div {

@@ -1,6 +1,6 @@
 # See system updates in the dashboard
 
-If your operating system has an update, the dashboard shows a **System update** button below **T3 Code**. It works on Windows, macOS and Linux. Without an update, there is no button.
+If your operating system has an update, the dashboard shows a **System update** button below **Settings**. It works on Windows, macOS and Linux. Without an update, there is no button.
 
 To turn it off, set `system = false` under `[updates]` in `config.toml`.
 

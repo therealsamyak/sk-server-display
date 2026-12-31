@@ -20,10 +20,27 @@ pub fn find_style_wallpapers(folder: &Path) -> HashMap<StatusStyleName, PathBuf>
 pub(crate) fn read_style_wallpapers(
     folder: &Path,
 ) -> std::io::Result<HashMap<StatusStyleName, PathBuf>> {
-    let entries = std::fs::read_dir(folder)?;
     let mut wallpapers = HashMap::new();
     let mut duplicates = HashSet::new();
-    for entry in entries {
+    for (style, path) in style_wallpaper_files(folder)? {
+        if duplicates.contains(&style) {
+            continue;
+        }
+        if wallpapers.insert(style, path).is_some() {
+            wallpapers.remove(&style);
+            duplicates.insert(style);
+            log::warn!("multiple wallpaper files for {}", style.style_name_text());
+        }
+    }
+    Ok(wallpapers)
+}
+
+/// Every image in `folder` that is named after a status style, in no fixed order.
+pub(crate) fn style_wallpaper_files(
+    folder: &Path,
+) -> std::io::Result<Vec<(StatusStyleName, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
         if !path.is_file() {
             continue;
@@ -42,14 +59,9 @@ pub(crate) fn read_style_wallpapers(
         else {
             continue;
         };
-        if style == StatusStyleName::Plain || duplicates.contains(&style) {
-            continue;
-        }
-        if wallpapers.insert(style, path).is_some() {
-            wallpapers.remove(&style);
-            duplicates.insert(style);
-            log::warn!("multiple wallpaper files for {}", style.style_name_text());
+        if style != StatusStyleName::Plain {
+            files.push((style, path));
         }
     }
-    Ok(wallpapers)
+    Ok(files)
 }

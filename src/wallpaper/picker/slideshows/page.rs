@@ -4,8 +4,8 @@ use gpui::{Context, Div, ElementId, Stateful, div, prelude::*, px, rgb};
 
 use super::super::{
     ButtonTone, PICKER_BORDER, PICKER_MUTED, StatusPicker, button, picker_column, picker_heading,
-    picker_heading_row, selected_tone, validation_notice, wallpaper_card, wallpaper_grid,
-    wrapping_picker_row,
+    picker_heading_row, picker_scroll_bar, selected_tone, validation_notice, wallpaper_card,
+    wallpaper_grid, wrapping_picker_row,
 };
 use super::{INTERVAL_FIELDS, NameForm};
 use crate::wallpaper::{
@@ -28,6 +28,7 @@ impl StatusPicker {
             .gap_2()
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.slideshow_names_scroll)
             .child(self.slideshow_choice("all-slideshow", PlaylistChoice::All, cx))
             .child(self.slideshow_choice("slideshow-Favorites", PlaylistChoice::Favorites, cx))
             .child(
@@ -79,9 +80,14 @@ impl StatusPicker {
                     .when(compact, |nav| nav.h(px(188.)).border_b_1())
                     .when(!compact, |nav| nav.w(px(224.)).border_r_1())
                     .border_color(rgb(PICKER_BORDER))
-                    .child(navigation),
+                    .child(navigation)
+                    .child(picker_scroll_bar(
+                        "slideshow-names-scroll-bar",
+                        &self.slideshow_names_scroll,
+                    )),
             )
             .child(editor)
+            .child(picker_scroll_bar("slideshow-scroll-bar", &self.list_scroll))
     }
 
     fn slideshow_choice(

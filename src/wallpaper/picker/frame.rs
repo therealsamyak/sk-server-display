@@ -45,16 +45,21 @@ impl StatusPicker {
                 )
             })
             .when(self.page != PickerPage::Import, |actions| {
-                let label = if self.status_fullscreen {
+                let action = |id, label, event: fn() -> StatusPickerEvent| {
+                    button(id, label, ButtonTone::Normal)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
+                };
+                let window_label = if self.status_fullscreen {
                     "Windowed"
                 } else {
                     "Fullscreen"
                 };
-                actions.child(
-                    button("toggle-fullscreen", label, ButtonTone::Normal).on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(StatusPickerEvent::ToggleFullscreen)),
-                    ),
-                )
+                actions
+                    .child(action("reload-app", "Reload", || StatusPickerEvent::Reload))
+                    .child(action("quit-app", "Quit", || StatusPickerEvent::Quit))
+                    .child(action("toggle-fullscreen", window_label, || {
+                        StatusPickerEvent::ToggleFullscreen
+                    }))
             })
             .child(
                 button(

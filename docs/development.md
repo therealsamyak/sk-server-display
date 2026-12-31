@@ -95,6 +95,7 @@ Each feature must work on Linux, Windows and macOS with the native interface of 
 | Fullscreen while `hide_app_icon` is on | On macOS, another app that you open shows in front of the dashboard | macOS gives native fullscreen only to an app with a Dock icon, so the dashboard uses a borderless window. |
 | `stay_signed_in` | No effect on macOS | Only the user can change when macOS locks. |
 | Restart for a system update | macOS opens its update screen instead | macOS lets no app start the restart for an update. |
+| Checks with touch input | Only on Linux | KWin takes test touches in the virtual display. The other systems use mouse drags. |
 | Virtual display for checks and the benchmark | Only on Linux | Windows and macOS have no nested desktop, so they use the real display. |
 
 If you add another difference, add it here with its reason.

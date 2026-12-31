@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, RenderImage, ScrollHandle,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
     Subscription, Task, Window,
 };
 
@@ -31,8 +31,9 @@ use crate::{
 use self::{
     controls::{
         ButtonTone, artwork_status, button, numeric_inputs, picker_column, picker_heading,
-        picker_heading_row, read_numeric_input, selected_tone, validation_notice, wallpaper_card,
-        wallpaper_grid, wallpaper_thumbnail, wrapping_picker_row, write_numeric_inputs,
+        picker_heading_row, picker_scroll_bar, read_numeric_input, selected_tone,
+        validation_notice, wallpaper_card, wallpaper_grid, wallpaper_thumbnail,
+        wrapping_picker_row, write_numeric_inputs,
     },
     input::PickerInput,
     slideshows::{INTERVAL_FIELDS, NameForm},
@@ -78,10 +79,10 @@ pub enum StatusPickerEvent {
     SaveReleaseCandidates { enabled: bool },
     /// Switch between fullscreen and a normal window.
     ToggleFullscreen,
-    /// Read the configuration file again and poll all cards.
-    Refresh,
     /// Start the dashboard again.
     Reload,
+    /// Close the app.
+    Quit,
     /// Close the picker.
     Cancel,
 }
@@ -126,12 +127,13 @@ pub struct StatusPicker {
     app_icon_hidden: bool,
     updates: UpdatesConfig,
     list_scroll: ScrollHandle,
+    slideshow_names_scroll: ScrollHandle,
+    /// Advanced and the import form, which never show together.
+    form_scroll: ScrollHandle,
     search: Entity<PickerInput>,
     search_query: String,
     _search_changes: Subscription,
     gallery_scroll: ScrollHandle,
-    gallery_press: Option<(Pixels, Pixels)>,
-    gallery_dragged: bool,
     validation: Option<&'static str>,
     save_error: Option<String>,
     _presence_changes: Subscription,
@@ -192,9 +194,9 @@ impl StatusPicker {
             app_icon_hidden: config.window.hide_app_icon,
             updates: config.updates.clone(),
             list_scroll: ScrollHandle::new(),
+            slideshow_names_scroll: ScrollHandle::new(),
+            form_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
-            gallery_press: None,
-            gallery_dragged: false,
             validation: None,
             save_error: None,
             _presence_changes: presence_changes,
@@ -334,10 +336,9 @@ impl StatusPicker {
                 input.set_picker_input(String::new(), window, cx)
             });
             self.gallery_scroll.set_offset(Default::default());
+            self.form_scroll.set_offset(Default::default());
         }
         self.page = page;
-        self.gallery_press = None;
-        self.gallery_dragged = false;
         self.import = None;
         self.clear_name_form();
         if page == PickerPage::Advanced {

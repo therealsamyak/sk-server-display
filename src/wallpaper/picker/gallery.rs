@@ -5,14 +5,13 @@ mod cards;
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext as _, ClickEvent, Context, Div, InteractiveElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Size, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px, rgb,
+    AppContext as _, Context, Div, InteractiveElement, ParentElement, Size,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb,
 };
 
 use super::{
     ButtonTone, PICKER_MUTED, PickerPage, StatusPicker, WallpaperThumbnail, button, picker_column,
-    wallpaper_grid, wrapping_picker_row,
+    picker_scroll_bar, wallpaper_grid, wrapping_picker_row,
 };
 use crate::wallpaper::{
     import::WallpaperId, load_status_wallpaper, playlist::preset_slideshow_styles,
@@ -84,27 +83,6 @@ impl StatusPicker {
                 }
             }
         });
-    }
-
-    fn scroll_gallery(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start_y, start_offset)) = self.gallery_press.filter(|_| event.dragging()) else {
-            return;
-        };
-        let delta = event.position.y - start_y;
-        if self.gallery_dragged || delta.abs() >= px(12.) {
-            self.gallery_dragged = true;
-            let y = (start_offset + delta).clamp(-self.gallery_scroll.max_offset().y, px(0.));
-            self.gallery_scroll.set_offset(point(px(0.), y));
-            cx.notify();
-        }
-    }
-
-    fn release_gallery(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.gallery_press = None;
-    }
-
-    fn gallery_click_allowed(&self, event: &ClickEvent) -> bool {
-        !self.gallery_dragged || matches!(event, ClickEvent::Keyboard(_))
     }
 
     fn gallery_entries(&self) -> impl Iterator<Item = WallpaperId> + '_ {
@@ -225,30 +203,29 @@ impl StatusPicker {
             .child(
                 div()
                     .id("styles-gallery")
+                    // Scrolled cards end here, and not at the search field.
+                    .mt_4()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.gallery_scroll)
-                    .capture_any_mouse_down(cx.listener(|picker, event: &MouseDownEvent, _, _| {
-                        if event.button == MouseButton::Left {
-                            picker.gallery_dragged = false;
-                            picker.gallery_press =
-                                Some((event.position.y, picker.gallery_scroll.offset().y));
-                        }
-                    }))
-                    .on_mouse_move(
-                        cx.listener(|picker, event, _, cx| picker.scroll_gallery(event, cx)),
-                    )
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::release_gallery))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_gallery))
-                    .child(wallpaper_grid(columns).flex_none().p_5().children(
-                        entries.into_iter().map(|style| {
-                            self.style_card(style, styles.contains(&style), adding, cx)
-                        }),
-                    )),
+                    .child(
+                        wallpaper_grid(columns)
+                            .flex_none()
+                            .px_5()
+                            .pt_1()
+                            .pb_5()
+                            .children(entries.into_iter().map(|style| {
+                                self.style_card(style, styles.contains(&style), adding, cx)
+                            })),
+                    ),
             )
+            .child(picker_scroll_bar(
+                "gallery-scroll-bar",
+                &self.gallery_scroll,
+            ))
     }
 }
 

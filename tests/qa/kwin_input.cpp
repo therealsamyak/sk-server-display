@@ -154,6 +154,24 @@ int main(int argc, char **argv) {
             QThread::msleep(20);
         }
         input->requestPointerButtonRelease(BTN_LEFT);
+    } else if (action == "touch" && argc == 6) {
+        // One finger. With the same start and end, this is a tap.
+        const QPointF start(std::strtol(argv[2], nullptr, 10), std::strtol(argv[3], nullptr, 10));
+        const QPointF end(std::strtol(argv[4], nullptr, 10), std::strtol(argv[5], nullptr, 10));
+        wl_display_roundtrip(display.get());
+        QThread::msleep(200);
+        input->requestTouchDown(0, start);
+        input->requestTouchFrame();
+        for (int step = 1; step <= 10 && start != end; ++step) {
+            input->requestTouchMotion(0, start + (end - start) * step / 10);
+            input->requestTouchFrame();
+            wl_display_roundtrip(display.get());
+            QThread::msleep(20);
+        }
+        // A finger that rests before it lifts leaves no momentum.
+        QThread::msleep(100);
+        input->requestTouchUp(0);
+        input->requestTouchFrame();
     } else {
         return 2;
     }

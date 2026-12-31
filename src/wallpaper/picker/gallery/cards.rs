@@ -57,13 +57,11 @@ impl StatusPicker {
                     .tab_stop(true)
                     .cursor_pointer()
                     .focus_visible(|style| style.border_2().border_color(rgb(PICKER_FOCUS)))
-                    .on_click(cx.listener(move |picker, event, _, cx| {
-                        if picker.gallery_click_allowed(event) {
-                            cx.emit(StatusPickerEvent::Preview {
-                                wallpaper: style,
-                                draft: None,
-                            });
-                        }
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(StatusPickerEvent::Preview {
+                            wallpaper: style,
+                            draft: None,
+                        });
                     }))
             });
         let (list_label, list_action) = match (adding, in_list) {
@@ -120,10 +118,8 @@ impl StatusPicker {
                             .aria_label(format!("{list_action} · {title}"))
                             .aria_selected(in_list)
                             .when(available || in_list, |button| {
-                                button.on_click(cx.listener(move |picker, event, _, cx| {
-                                    if picker.gallery_click_allowed(event) {
-                                        picker.toggle_style(style, cx);
-                                    }
+                                button.on_click(cx.listener(move |picker, _, _, cx| {
+                                    picker.toggle_style(style, cx);
                                 }))
                             }),
                     )
@@ -137,10 +133,8 @@ impl StatusPicker {
                                 button("edit-wallpaper", "Edit", ButtonTone::Normal)
                                     .h(px(36.))
                                     .aria_label(format!("Edit {title}"))
-                                    .on_click(cx.listener(move |picker, event, window, cx| {
-                                        if picker.gallery_click_allowed(event) {
-                                            picker.open_import_form(Some(style), window, cx);
-                                        }
+                                    .on_click(cx.listener(move |picker, _, window, cx| {
+                                        picker.open_import_form(Some(style), window, cx);
                                     })),
                             )
                         },

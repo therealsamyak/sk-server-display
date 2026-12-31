@@ -8,7 +8,8 @@ mod panels;
 
 use gpui::{
     Context, DragMoveEvent, EmptyView, Entity, EventEmitter, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Render, Role, Size, Subscription, Window, div, prelude::*, px, size,
+    MouseDownEvent, Pixels, Render, Role, ScrollHandle, Size, Subscription, Window, div,
+    prelude::*, px, size,
 };
 
 use self::{palette::BtopPalette, panels::host_panels};
@@ -37,6 +38,7 @@ pub struct BtopWindowView {
     palette: BtopPalette,
     frame: FloatingFrame,
     redraw: StatusRedrawTimer,
+    process_scroll: ScrollHandle,
     _subscription: Subscription,
     _local_processes: Option<std::sync::Weak<()>>,
 }
@@ -79,6 +81,7 @@ impl BtopWindowView {
                 window.viewport_size(),
             ),
             redraw: StatusRedrawTimer::default(),
+            process_scroll: ScrollHandle::new(),
             _subscription: subscription,
             _local_processes: local_processes,
         }
@@ -146,6 +149,7 @@ impl Render for BtopWindowView {
                 host,
                 feed.host_history(),
                 cx.global::<DisplayFormats>().temperature,
+                &self.process_scroll,
             )
         } else {
             let (message, error) = match (freshness, reading) {

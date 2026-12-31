@@ -1,6 +1,6 @@
 # Use T3 Code in the dashboard
 
-The **T3 Code** button below **Settings** shows when T3 Code is on this computer. It opens the full T3 Code interface in a window inside the dashboard, with your own projects and threads. It works on Windows, macOS and Linux.
+The **T3 Code** button to the left of **Settings** shows when T3 Code is on this computer. It opens the full T3 Code interface in a window inside the dashboard, with your own projects and threads. It works on Windows, macOS and Linux.
 
 You need [T3 Code](https://t3.codes/) on the same computer:
 
@@ -30,6 +30,7 @@ The first start signs in with `t3 auth pairing create`. T3 Code then lists the s
 
 ## Limits
 
+- A drag selects text in T3 Code, also with a finger, so touch does not scroll there. Use the wheel or a touchpad.
 - Web links open in your default browser.
 - Pages that T3 Code embeds, such as HTML previews, cannot open links or copy text to your clipboard.
 - On Linux, a fullscreen dashboard becomes a window while a file dialog is open, and then returns to fullscreen.

@@ -16,8 +16,8 @@ from driver import DashboardCheckFailed, recognize_text, wait_for_qa_frame
 from session import start_app, start_qa_session, stop_process
 
 WIDTH = 1600
-# Settings and T3 Code, with a gap below each. `--system-update` adds the third button.
-CONTROLS_HEIGHT = 2 * (44 + 8)
+# The row of T3 Code and Settings with a gap below it. `--system-update` adds a second row.
+CONTROLS_HEIGHT = 44 + 8
 # A real desktop can need a taller display mode.
 HEIGHT = 640 + CONTROLS_HEIGHT
 PADDING = 32
@@ -134,7 +134,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.system_update:
         global CONTROLS_HEIGHT, HEIGHT
-        CONTROLS_HEIGHT = 3 * (44 + 8)
+        CONTROLS_HEIGHT = 2 * (44 + 8)
         HEIGHT = 640 + CONTROLS_HEIGHT
     args.out.mkdir(parents=True)
     with TemporaryDirectory(prefix="usage-corners-") as scratch:

@@ -27,6 +27,7 @@ from driver import (
     DashboardCheckFailed,
     click_qa_word,
     click_settings_switch,
+    qa_word_left,
     wait_for_qa_frame,
 )
 
@@ -103,7 +104,7 @@ def check_controls_with_expanded_card(
         card = wait_for_qa_frame(session, frames / "card-expanded.png", "updated display", "done", "btop")
         session.send_input("move", str(WIDTH - 1), "0")
         wait_for_qa_frame(
-            session, frames / "card-expanded-controls.png", "stay awake", "quit",
+            session, frames / "card-expanded-controls.png", "stay awake", "t3 code",
             absent="usage", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         click_qa_word(session, card, "btop")
@@ -113,15 +114,15 @@ def check_controls_with_expanded_card(
 
 
 def toolbar_label_centers(words: list[dict[str, str]], stay_awake: str) -> list[int]:
-    """Centers of Stay awake, Quit and Settings. All buttons have the same width,
-    so the centers are one step apart, with the version before Quit."""
-    by_text = {"".join(filter(str.isalpha, word["text"].lower())): word for word in words}
+    """Centers of Stay awake, T3 Code and Settings. All buttons have the same width,
+    so the centers are one step apart, with the version before T3 Code."""
+    by_text = {"".join(filter(str.isalnum, word["text"].lower())): word for word in words}
     centers = []
-    for label in (stay_awake, "quit", "settings"):
+    for label in (stay_awake, "t3 code", "settings"):
         first, last = by_text[label.split()[0]], by_text[label.split()[-1]]
         centers.append((int(first["left"]) + int(last["left"]) + int(last["width"])) // 2)
-    awake, quit_button, settings = centers
-    steps = ((quit_button - awake) // 2, settings - quit_button)
+    awake, t3_code, settings = centers
+    steps = ((t3_code - awake) // 2, settings - t3_code)
     if max(steps) - min(steps) > 5:
         raise DashboardCheckFailed(f"The toolbar buttons are not evenly spaced: {steps}")
     return centers
@@ -139,18 +140,18 @@ def check_unavailable_idle_inhibition(
     try:
         wait_for_qa_frame(session, frames / "idle-startup.png", "updated display")
         session.send_input("move", str(WIDTH - 85), "57")
-        toolbar_labels = ("display", "stay awake", "quit", "settings")
+        toolbar_labels = ("display", "stay awake", "t3 code", "settings")
         words = wait_for_qa_frame(
             session, frames / "idle-control.png", *toolbar_labels,
             region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
-        control_words = {"stay" if label == "stay awake" else label for label in toolbar_labels}
+        control_words = {"display", "stay", "code", "settings"}
         tops = [int(word["top"]) for word in words if word["text"].lower() in control_words]
         if max(tops) - min(tops) > 4:
             raise DashboardCheckFailed("The display selector and toolbar controls span multiple rows")
         click_qa_word(session, words, "stay")
         failed = wait_for_qa_frame(
-            session, frames / "idle-request-failed.png", "retry awake", "quit", "settings",
+            session, frames / "idle-request-failed.png", "retry awake", "t3 code", "settings",
             absent="allow sleep", region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
         )
         before = toolbar_label_centers(words, "stay awake")
@@ -195,9 +196,9 @@ def check_stay_awake(binary: Path, session: DesktopSession, home: Path, frames: 
         wait_for_qa_frame(session, frames / "awake-startup.png", "updated display")
         wait_for_requests(running, set())
         session.send_input("move", str(WIDTH - 85), "57")
-        words = wait_for_qa_frame(session, frames / "awake-off.png", "stay awake", "quit", "settings", region=toolbar)
+        words = wait_for_qa_frame(session, frames / "awake-off.png", "stay awake", "t3 code", "settings", region=toolbar)
         click_qa_word(session, words, "stay")
-        active = wait_for_qa_frame(session, frames / "awake-on.png", "allow sleep", "quit", "settings", region=toolbar)
+        active = wait_for_qa_frame(session, frames / "awake-on.png", "allow sleep", "t3 code", "settings", region=toolbar)
         before = toolbar_label_centers(words, "stay awake")
         after = toolbar_label_centers(active, "allow sleep")
         if max(abs(old - new) for old, new in zip(before, after)) > 5:
@@ -308,8 +309,18 @@ def check_window_mode(
         words = wait_for_qa_frame(session, frames / f"{name}-restored.png", "windowed", "close", region=buttons)
         wait_for_qa_setting(config, "window", "fullscreen", True, "The fullscreen choice was not saved")
         wait_for_covered_display(session, frames / f"{name}-covered-again.png")
+        header = [qa_word_left(words, label) for label in ("reload", "quit", "windowed", "close")]
+        if header != sorted(header):
+            raise DashboardCheckFailed(f"The buttons of Settings have the wrong order: {header}")
         click_qa_word(session, words, "Close")
-        wait_for_qa_frame(session, frames / f"{name}-closed.png", "updated display", absent="solid background")
+        words = wait_for_qa_frame(
+            session, frames / f"{name}-closed.png", "updated display", "settings", absent="solid background",
+        )
+        click_qa_word(session, words, "Settings")
+        words = wait_for_qa_frame(session, frames / f"{name}-quit.png", "reload", "quit", region=buttons)
+        click_qa_word(session, words, "Quit")
+        if running.wait(timeout=10) != 0:
+            raise DashboardCheckFailed(f"Quit ended the app with {running.returncode}")
     finally:
         stop_process(running)
 
@@ -475,14 +486,14 @@ def check_release_candidate_updates(
             wait_for_qa_frame(session, frames / "updates-restart.png", "updated display")
             session.send_input("move", str(WIDTH - 85), "57")
             words = wait_for_qa_frame(
-                session, frames / "updates-toolbar.png", "stay awake", "quit",
+                session, frames / "updates-toolbar.png", "stay awake", "t3 code",
                 region=(WIDTH // 3, 20, WIDTH - WIDTH // 3, 105),
             )
-            # Text recognition misses the colored version button between Stay awake and Quit.
-            awake, quit_button = (
-                next(word for word in words if text in word["text"].lower()) for text in ("awake", "quit")
+            # Text recognition misses the colored version button between Stay awake and T3 Code.
+            awake, t3_code = (
+                next(word for word in words if text in word["text"].lower()) for text in ("awake", "t3")
             )
-            version = (int(awake["left"]) + int(awake["width"]) + int(quit_button["left"])) // 2
+            version = (int(awake["left"]) + int(awake["width"]) + int(t3_code["left"])) // 2
             session.send_input("click", str(version), awake["top"])
             wait_for_qa_frame(session, frames / "updates-offer.png", "99.0.0-rc1")
             if set(requests) != {"/releases?per_page=20"}:
@@ -572,7 +583,7 @@ def main() -> None:
             check_controls_with_expanded_card(binary, session, home, frames)
             print("PASS: Show the controls while a card is expanded.")
             check_window_mode(binary, session, home, frames)
-            print("PASS: Switch between fullscreen and a window in Settings.")
+            print("PASS: Switch between fullscreen and a window in Settings, and quit from it.")
             check_fullscreen_stays_in_front(binary, session, home, frames)
             print("PASS: Keep the fullscreen dashboard in front of other windows.")
             if sys.platform == "linux":

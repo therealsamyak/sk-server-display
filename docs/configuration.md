@@ -47,11 +47,11 @@ items = ["lake", "yolanda-kokomi"]
 
 ## Changes in the file
 
-The open app looks at the file about once per second and applies each save, without a restart. Every key applies this way. Only the cards that you change start again.
+The open app looks at the file and the `presets` folder about once per second. It applies each save and each new preset image without a restart. Every key applies this way. Only the cards that you change start again.
 
 - If the file has a mistake or is missing, the app keeps the last settings. A notice on the dashboard shows the line, the key and what is allowed, until the file is right. The log lists all mistakes.
 - `--display` and `--windowed` win over `[window]` until you close the app.
-- **Settings** > **Advanced** > **Refresh**, or **R**, reads the file and all cards again. Use it after you add an image to the `presets` folder. **Reload** starts the dashboard again. Close and start the app after you change an environment variable, such as the one that `token_env` names.
+- **Reload** in **Settings** starts the dashboard again. **R** only reads the file and all cards again. Close and start the app after you change an environment variable, such as the one that `token_env` names.
 
 ## Cards
 

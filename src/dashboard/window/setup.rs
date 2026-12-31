@@ -10,7 +10,9 @@ use gpui::{
 
 use super::StatusDisplayApp;
 use crate::dashboard::view::{StatusView, StatusViewSettings};
-use crate::platform::{CAN_HIDE_APP_ICON, DisplayChoice, set_app_icon_hidden};
+use crate::platform::{
+    CAN_HIDE_APP_ICON, DisplayChoice, send_touch_pans_as_drags, set_app_icon_hidden,
+};
 
 impl StatusDisplayApp {
     /// Opens a fullscreen or windowed status window on the current display
@@ -147,7 +149,8 @@ impl StatusDisplayApp {
         let system_update_check = self.system_update_check.clone();
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
-        cx.open_window(options, move |window, cx| {
+        let window = cx.open_window(options, move |window, cx| {
+            send_touch_pans_as_drags(window);
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.
                 window.on_next_frame(move |window, cx| {
@@ -180,6 +183,9 @@ impl StatusDisplayApp {
                     cx,
                 )
             })
-        })
+        })?;
+        #[cfg(target_os = "linux")]
+        self.start_touch_input(window.into(), cx);
+        Ok(window)
     }
 }
