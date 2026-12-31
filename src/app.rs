@@ -8,7 +8,7 @@ use std::{
 #[cfg(not(target_os = "linux"))]
 use crate::platform::reload::{await_reload_commit, reject_reload_profile, status_startup_args};
 use crate::{
-    config::{StatusConfigFile, T3UsageConfig, default_status_config_path},
+    config::{StatusConfigFile, T3UsageConfig, UsageSource, default_status_config_path},
     metrics::{StatusBoard, StatusFeedSpec, build_status_feeds},
     platform::DisplaySelector,
     profile::{export_profile, import_profile},
@@ -253,11 +253,13 @@ fn check_config(path: Option<PathBuf>) -> i32 {
 }
 
 fn t3_usage_config(config: Option<&std::path::Path>) -> anyhow::Result<T3UsageConfig> {
-    StatusConfigFile::new(config.map(Into::into))
-        .load_status_config()?
-        .ai_usage
-        .t3
-        .ok_or_else(|| anyhow::anyhow!("Configure [ai_usage.t3] first."))
+    let config = StatusConfigFile::new(config.map(Into::into)).load_status_config()?;
+    match config.ai_usage.source {
+        UsageSource::T3(usage) => Ok(usage),
+        UsageSource::Local | UsageSource::Proxy(_) => {
+            anyhow::bail!("Configure [ai_usage.t3] first.")
+        }
+    }
 }
 
 fn pair_t3_usage(config: Option<&std::path::Path>, server: usize) -> anyhow::Result<()> {

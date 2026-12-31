@@ -13,7 +13,7 @@ use super::{
     FeedData, FeedFreshness, ServiceState, StatusCollector, StatusFeed, StatusFeedSpec,
     build_status_feeds,
 };
-use crate::config::{HostConfig, HostSource, StatusConfig};
+use crate::config::{HostConfig, HostSource, MetricsUrl, StatusConfig};
 
 struct HttpFixture {
     url: String,
@@ -67,16 +67,28 @@ impl Drop for HttpFixture {
     }
 }
 
+fn metrics_url(fixture: &HttpFixture) -> MetricsUrl {
+    fixture.url.clone().try_into().unwrap()
+}
+
+fn show_btop_of_server(config: &mut StatusConfig) {
+    let host = &mut config.hosts.as_mut().unwrap()[1];
+    if let HostSource::Glances { show_btop, .. } = &mut host.source {
+        *show_btop = true;
+    }
+}
+
 fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConfig {
     let mut config: StatusConfig = toml::from_str(include_str!("../../config.lan.example.toml"))
         .expect("valid LAN example profile");
     let hosts = config.hosts.as_mut().expect("LAN example hosts");
-    assert_eq!(
-        hosts.iter().map(|host| host.source).collect::<Vec<_>>(),
-        [HostSource::Local, HostSource::Glances, HostSource::Glances]
-    );
-    hosts[1].url = Some(server.url.clone());
-    hosts[2].url = Some(workstation.url.clone());
+    assert!(matches!(hosts[0].source, HostSource::Local { .. }));
+    for (host, fixture) in hosts[1..].iter_mut().zip([server, workstation]) {
+        let HostSource::Glances { url, .. } = &mut host.source else {
+            panic!("{host:?}");
+        };
+        *url = metrics_url(fixture);
+    }
     let kuma = config
         .uptime_kuma
         .as_mut()
@@ -85,8 +97,8 @@ fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConf
         .scrutiny
         .as_mut()
         .expect("LAN example Scrutiny config");
-    kuma.url.clone_from(&server.url);
-    scrutiny.url.clone_from(&server.url);
+    kuma.url = metrics_url(server);
+    scrutiny.url = metrics_url(server);
     config
 }
 
@@ -140,11 +152,9 @@ fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
     config.tailscale.show_devices = true;
     config.hosts.as_mut().unwrap().push(HostConfig {
         name: "Remote card".into(),
-        source: HostSource::Tailscale,
-        url: None,
-        device: Some("example-peer".into()),
-        fallback_device: None,
-        show_btop: None,
+        source: HostSource::Tailscale {
+            device: "example-peer".into(),
+        },
     });
     let mut feeds = lan_feeds(&config).into_iter();
     let [local, server, workstation, remote, services, disks, tailnet] =
@@ -264,7 +274,7 @@ fn glances_requests_processes_only_while_btop_is_open() {
     assert!(matches!(first, FeedData::Host(host) if host.processes.is_empty()));
     assert_eq!(process_requests.load(Ordering::Relaxed), 0);
 
-    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
+    show_btop_of_server(&mut config);
     let feeds = build_status_feeds(&config).unwrap();
     let collector = &feeds[1].collector;
     let worker = collector.clone();
@@ -352,7 +362,7 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
         }
     });
     let mut config = fixture_config(&fixture, &fixture);
-    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
+    show_btop_of_server(&mut config);
     let feeds = build_status_feeds(&config).unwrap();
     let _processes = feeds[1].collector.watch_processes().unwrap();
     let _cores = feeds[1].collector.core_watch().unwrap().subscribe();
@@ -392,7 +402,7 @@ fn disks_show_used_space_and_stay_live_when_glances_fails() {
         }
     });
     let mut config = fixture_config(&scrutiny, &scrutiny);
-    config.scrutiny.as_mut().unwrap().glances_url = Some(glances.url.clone());
+    config.scrutiny.as_mut().unwrap().glances_url = Some(metrics_url(&glances));
     let feed = lan_feeds(&config)
         .into_iter()
         .find(|feed| feed.title == "Disks")

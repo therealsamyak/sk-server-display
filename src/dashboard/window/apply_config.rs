@@ -11,7 +11,9 @@ use gpui::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 
 use super::StatusDisplayApp;
 use crate::{
-    config::{ConfigNotice, ConfigStep, ConfigWatch, StatusConfig, StatusConfigFile, WatchedFiles},
+    config::{
+        ConfigNotice, ConfigWatch, LOOK_INTERVAL, StatusConfig, StatusConfigFile, WatchedFiles,
+    },
     dashboard::{format::DisplayFormats, view::ToggleFullscreen},
     metrics::{StatusFeedSpec, build_status_feeds},
     platform::set_app_icon_hidden,
@@ -47,18 +49,15 @@ impl StatusDisplayApp {
     /// second, and applies the edits of other programs.
     pub(super) fn watch_config_file(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            while let Ok(ConfigStep::LookAgain(delay)) = Self::follow_config_file(&this, cx).await {
-                cx.background_executor().timer(delay).await;
+            while Self::follow_config_file(&this, cx).await.is_ok() {
+                cx.background_executor().timer(LOOK_INTERVAL).await;
             }
         })
     }
 
     /// One look at the files, and a read if one changed. An error means that the
     /// app closed.
-    async fn follow_config_file(
-        this: &WeakEntity<Self>,
-        cx: &mut AsyncApp,
-    ) -> anyhow::Result<ConfigStep> {
+    async fn follow_config_file(this: &WeakEntity<Self>, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let (path, presets) = this.read_with(cx, |app, cx| {
             let carousel = app.carousel.read(cx);
             (
@@ -70,9 +69,8 @@ impl StatusDisplayApp {
         let files = cx
             .background_spawn(async move { WatchedFiles::look_at_files(&path, presets.as_deref()) })
             .await;
-        let step = this.update(cx, |app, _| app.config_watch.look_at(files))?;
-        if step != ConfigStep::Read {
-            return Ok(step);
+        if !this.update(cx, |app, _| app.config_watch.must_read(files))? {
+            return Ok(());
         }
         let (config_file, old) = this.read_with(cx, |app, cx| {
             let carousel = app.carousel.read(cx);
@@ -82,21 +80,22 @@ impl StatusDisplayApp {
             .background_spawn(async move { LoadedConfig::load(config_file) })
             .await;
         this.update(cx, |app, cx| {
-            // The user changed a setting after this read of the file.
+            // The user changed a setting after this read, so the next look reads again.
             if app.carousel.read(cx).config != old {
-                return ConfigStep::LookAgain(Duration::ZERO);
+                return;
             }
-            if app.config_watch.accepts(result.as_ref().err()) {
-                match result {
-                    Ok(loaded) if loaded.config == old => {
+            match result {
+                Ok(loaded) => {
+                    app.config_watch.mark_used();
+                    if loaded.config == old {
                         app.show_config_notice(None, cx);
                         app.apply_wallpaper_presets(loaded.presets, &old, cx);
+                    } else {
+                        app.apply_loaded_config(loaded, &old, cx);
                     }
-                    Ok(loaded) => app.apply_loaded_config(loaded, &old, cx),
-                    Err(error) => app.show_config_notice(Some(&error), cx),
                 }
+                Err(error) => app.show_config_notice(Some(&error), cx),
             }
-            ConfigWatch::LOOK_AGAIN
         })
     }
 

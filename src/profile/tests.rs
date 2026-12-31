@@ -97,7 +97,7 @@ path = "../photo.png"
     assert_eq!(restored.camera_sleep.camera, None);
     // Camera IDs belong to one device. Other camera sleep settings stay.
     original.camera_sleep.camera = None;
-    original.ai_usage.t3 = None;
+    original.ai_usage.source = UsageSource::Local;
     original.wallpapers.images[0].path = restored_art.clone();
     assert_eq!(restored, original);
 }
@@ -137,7 +137,7 @@ fn import_rejects_a_profile_with_invalid_feed_configuration() {
 
     let destination = temporary.path().join("restored");
     let error = import_profile(&portable, &destination.join(PROFILE_CONFIG_NAME)).unwrap_err();
-    assert!(error.to_string().contains("config.toml:4:1: host[0].url: "));
+    assert!(error.to_string().contains("config.toml:4:7: host[0].url: "));
     assert!(!destination.exists());
 }
 
@@ -170,7 +170,9 @@ fn imported_profiles_cannot_select_local_commands_or_credentials() {
         restored.tailscale.command,
         StatusConfig::default().tailscale.command
     );
-    let proxy = restored.ai_usage.proxy.unwrap();
+    let UsageSource::Proxy(proxy) = restored.ai_usage.source else {
+        panic!("the proxy is missing");
+    };
     assert_eq!(proxy.url, "https://usage.example.org/summary");
     assert_eq!(proxy.token_env, None);
 

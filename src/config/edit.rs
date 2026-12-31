@@ -1,11 +1,12 @@
-//! Writes changed settings into the text of a configuration. Comments, order
-//! and all other keys stay as the user wrote them.
+//! Writes changed settings into the text of a configuration. It replaces only
+//! the text of those settings, so comments, order and line endings stay.
+
+use std::ops::Range;
 
 use anyhow::{Context as _, ensure};
-use toml::Value as Setting;
-use toml_edit::{
-    Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, RawString, Table, TableLike, Value,
-};
+use serde::Serialize as _;
+use toml::{Table as Settings, Value as Setting};
+use toml_edit::{Array, ArrayOfTables, Document, Item, Table, Value, ser::ValueSerializer};
 
 use super::{StatusConfig, check::parse_status_config};
 
@@ -27,34 +28,26 @@ pub(super) fn edit_status_config(
         return Ok(text.to_owned());
     }
     let settings =
-        |config| toml::Table::try_from(config).context("cannot write these settings as TOML");
-    let mut document: DocumentMut = text.parse().context("cannot edit the configuration")?;
-    let last_table = last_table_position(document.as_table());
-    let comments = edit_table(
-        document.as_table_mut(),
-        &settings(old)?,
-        &settings(new)?,
-        false,
-    );
-    // A new table goes below the comments at the end of the file. Above them,
-    // a commented key of the table before it would change its table.
-    let end = document.trailing().as_str().unwrap_or("").to_owned();
-    let mut end = Some(add_comment_lines(&end, &comments)).filter(|end| has_comment(end));
-    if end.is_some() {
-        let mut position = 0;
-        for (_, item) in document.as_table_mut().iter_mut() {
-            move_end_above_new_table(item, last_table, &mut position, &mut end);
-        }
-        document.set_trailing(end.unwrap_or_default());
+        |config| Settings::try_from(config).context("cannot write these settings as TOML");
+    // The places in the text count from the first letter, and a line ends with \n.
+    let without_mark = text.trim_start_matches('\u{feff}');
+    let mark = &text[..text.len() - without_mark.len()];
+    let mut lines = without_mark.replace("\r\n", "\n");
+    if !lines.is_empty() && !lines.ends_with('\n') {
+        lines.push('\n');
     }
-    let mut edited = document.to_string();
-    // `toml_edit` ends its own lines with \n.
-    if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
-        edited = edited.replace("\r\n", "\n").replace('\n', "\r\n");
+    let document = Document::parse(lines.as_str()).context("cannot edit the configuration")?;
+    let mut edit = TextEdit {
+        text: &lines,
+        replaced: Vec::new(),
+        new_tables: String::new(),
+    };
+    edit.change_table("", document.as_table(), &settings(old)?, &settings(new)?)?;
+    let mut edited = edit.finish();
+    if text.contains("\r\n") {
+        edited = edited.replace('\n', "\r\n");
     }
-    if text.starts_with('\u{feff}') && !edited.starts_with('\u{feff}') {
-        edited.insert(0, '\u{feff}');
-    }
+    edited.insert_str(0, mark);
     let written = parse_status_config(&edited).map_err(|problems| {
         let problems: Vec<_> = problems.iter().map(ToString::to_string).collect();
         anyhow::anyhow!("{}", problems.join("\n"))
@@ -63,346 +56,309 @@ pub(super) fn edit_status_config(
     Ok(edited)
 }
 
-/// `toml_edit` writes a new table after the one that it visits before it, so
-/// this is the highest position of the tables in the file.
-fn last_table_position(table: &Table) -> isize {
-    let below = |item: &Item| match item {
-        Item::Table(table) => last_table_position(table),
-        Item::ArrayOfTables(tables) => tables.iter().map(last_table_position).max().unwrap_or(0),
-        _ => 0,
+struct TextEdit<'a> {
+    /// Empty, or complete lines.
+    text: &'a str,
+    replaced: Vec<(Range<usize>, String)>,
+    /// They go to the end of the file. Above a comment at the end, a commented
+    /// key of the table before them would change its table.
+    new_tables: String,
+}
+
+impl TextEdit<'_> {
+    fn finish(mut self) -> String {
+        self.replaced
+            .sort_by_key(|(place, _)| (place.start, place.end));
+        let mut edited = self.text.to_owned();
+        for (place, new) in self.replaced.into_iter().rev() {
+            edited.replace_range(place, &new);
+        }
+        if edited.is_empty() {
+            return self.new_tables.trim_start().to_owned();
+        }
+        edited + &self.new_tables
+    }
+
+    fn change_table(
+        &mut self,
+        path: &str,
+        table: &Table,
+        old: &Settings,
+        new: &Settings,
+    ) -> anyhow::Result<()> {
+        let mut new_keys = Vec::new();
+        for (key, value) in changed_settings(old, new) {
+            let path = join_path(path, key);
+            match (table.get(key), old.get(key), value) {
+                (Some(Item::Value(item)), old, new) => {
+                    let place = item.span().context("the setting has no place")?;
+                    let mut item: Value = self.text[place.clone()].parse()?;
+                    change_value(&mut item, old, new);
+                    self.replaced.push((place, item.to_string()));
+                }
+                (Some(Item::Table(table)), Some(Setting::Table(old)), Setting::Table(new)) => {
+                    self.change_table(&path, table, old, new)?;
+                }
+                (
+                    Some(Item::ArrayOfTables(tables)),
+                    Some(Setting::Array(old)),
+                    Setting::Array(new),
+                ) => self.change_array_of_tables(&path, tables, old, new)?,
+                (_, old, new) if has_header(key, new) => {
+                    self.new_tables += &new_tables(&path, old, new);
+                }
+                (_, _, new) => new_keys.push(format!("{key} = {}\n", plain_value(new))),
+            }
+        }
+        for key in old.keys().filter(|key| !new.contains_key(*key)) {
+            self.remove_key(table, key);
+        }
+        self.insert_keys(path, table, &new_keys);
+        Ok(())
+    }
+
+    /// Adds lines below the last key of the table.
+    fn insert_keys(&mut self, path: &str, table: &Table, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        let (place, line_start) = if let Some(key) = last_key(table) {
+            // The indentation, or the first part of a dotted key.
+            let line_start = &self.text[self.line_start(key.start)..key.start];
+            (self.line_end(key.end), line_start)
+        } else if path.is_empty() {
+            (0, "")
+        } else if table.is_implicit() {
+            self.new_tables += &format!("\n[{path}]\n{}", lines.concat());
+            return;
+        } else {
+            let header = table.span().unwrap_or_default();
+            (self.line_end(header.end), "")
+        };
+        let lines = lines.iter().map(|line| format!("{line_start}{line}"));
+        self.replaced.push((place..place, lines.collect()));
+    }
+
+    fn change_array_of_tables(
+        &mut self,
+        path: &str,
+        tables: &ArrayOfTables,
+        old: &[Setting],
+        new: &[Setting],
+    ) -> anyhow::Result<()> {
+        let removed = removed_range(old, new);
+        for table in tables.iter().skip(removed.start).take(removed.len()) {
+            self.remove_table(table);
+        }
+        let kept = |index: &usize| !removed.contains(index);
+        let mut old = (0..old.len())
+            .filter(kept)
+            .map(|index| (tables.get(index), &old[index]));
+        for new in new {
+            match (old.next(), new) {
+                (Some((Some(table), Setting::Table(old))), Setting::Table(new)) => {
+                    self.change_table(path, table, old, new)?;
+                }
+                (_, new) => {
+                    let new = Setting::Array(vec![new.clone()]);
+                    self.new_tables += &new_tables(path, None, &new);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_key(&mut self, table: &Table, key: &str) {
+        let Some((key, item)) = table.get_key_value(key) else {
+            return;
+        };
+        match item {
+            Item::None => {}
+            Item::Value(value) => {
+                let end = value.span().unwrap_or_default().end;
+                self.remove_line(key.span().unwrap_or_default().start..end);
+            }
+            Item::Table(table) => self.remove_table(table),
+            Item::ArrayOfTables(tables) => {
+                tables.iter().for_each(|table| self.remove_table(table));
+            }
+        }
+    }
+
+    fn remove_table(&mut self, table: &Table) {
+        if !table.is_implicit() && !table.is_dotted() {
+            self.remove_line(table.span().unwrap_or_default());
+        }
+        for (key, _) in table {
+            self.remove_key(table, key);
+        }
+    }
+
+    /// Removes the line of a key or header, but not the comment at its end.
+    fn remove_line(&mut self, place: Range<usize>) {
+        let line_end = self.line_end(place.end);
+        let comment = self.text[place.end..line_end].find('#');
+        let end = comment.map_or(line_end, |comment| place.end + comment);
+        self.replaced
+            .push((self.line_start(place.start)..end, String::new()));
+    }
+
+    fn line_start(&self, place: usize) -> usize {
+        self.text[..place].rfind('\n').map_or(0, |end| end + 1)
+    }
+
+    fn line_end(&self, place: usize) -> usize {
+        let line = self.text[place..].find('\n');
+        line.map_or(self.text.len(), |end| place + end + 1)
+    }
+}
+
+fn changed_settings<'a>(
+    old: &'a Settings,
+    new: &'a Settings,
+) -> impl Iterator<Item = (&'a String, &'a Setting)> {
+    new.iter()
+        .filter(|(key, value)| old.get(*key) != Some(*value))
+}
+
+pub(super) fn join_path(table: &str, key: &str) -> String {
+    if table.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{table}.{key}")
+    }
+}
+
+/// From the start of the last key of a table to the end of its value. Tables
+/// with their own header do not count.
+fn last_key(table: &Table) -> Option<Range<usize>> {
+    let places = table.iter().filter_map(|(key, item)| {
+        let start = table.key(key)?.span()?.start;
+        let end = match item {
+            Item::Value(value) => value.span()?.end,
+            Item::Table(table) if table.is_dotted() => last_key(table)?.end,
+            Item::None | Item::Table(_) | Item::ArrayOfTables(_) => return None,
+        };
+        Some(start..end)
+    });
+    places.max_by_key(|place| place.end)
+}
+
+/// The old elements to take out where the lists begin to differ. The others
+/// change in place, and new ones go to the end.
+fn removed_range(old: &[Setting], new: &[Setting]) -> Range<usize> {
+    let pairs = old.iter().zip(new);
+    let start = pairs.take_while(|(old, new)| old == new).count();
+    start..start + old.len().saturating_sub(new.len())
+}
+
+fn has_header(key: &str, value: &Setting) -> bool {
+    match value.as_array() {
+        Some(values) => values.iter().any(Setting::is_table),
+        None => value.is_table() && key != INLINE_TABLE,
+    }
+}
+
+/// The text of a table, or of each table in an array, with what differs from `old`.
+fn new_tables(path: &str, old: Option<&Setting>, new: &Setting) -> String {
+    let (header, tables) = match new.as_array() {
+        Some(tables) => (format!("[[{path}]]"), tables.as_slice()),
+        None => (format!("[{path}]"), std::slice::from_ref(new)),
     };
-    let last = table.iter().map(|(_, item)| below(item)).max();
-    table.position().unwrap_or(0).max(last.unwrap_or(0))
+    let empty = Settings::new();
+    let old = old.and_then(Setting::as_table).unwrap_or(&empty);
+    let mut text = String::new();
+    for table in tables.iter().filter_map(Setting::as_table) {
+        text += &format!("\n{header}\n");
+        let (below, keys): (Vec<_>, Vec<_>) =
+            changed_settings(old, table).partition(|(key, value)| has_header(key, value));
+        for (key, value) in keys {
+            text += &format!("{key} = {}\n", plain_value(value));
+        }
+        for (key, value) in below {
+            text += &new_tables(&join_path(path, key), old.get(key), value);
+        }
+    }
+    text
 }
 
-/// Moves `end`, the comments at the end of the file, above the first new table
-/// after the `last` one of the file.
-fn move_end_above_new_table(
-    item: &mut Item,
-    last: isize,
-    position: &mut isize,
-    end: &mut Option<String>,
-) {
-    let mut visit = |table: &mut Table| {
-        match table.position() {
-            Some(own) => *position = own,
-            None if table.is_implicit() || table.is_dotted() => {}
-            None if *position == last => {
-                if let Some(end) = end.take() {
-                    let line = if end.ends_with('\n') { "" } else { "\n" };
-                    table.decor_mut().set_prefix(format!("{end}{line}\n"));
+fn plain_value(setting: &Setting) -> Value {
+    setting
+        .serialize(ValueSerializer::new())
+        .expect("each setting is a TOML value")
+}
+
+fn change_value(value: &mut Value, old: Option<&Setting>, new: &Setting) {
+    match (&mut *value, old, new) {
+        (Value::InlineTable(table), Some(Setting::Table(old)), Setting::Table(new)) => {
+            for (key, new) in changed_settings(old, new) {
+                match table.get_mut(key) {
+                    Some(value) => change_value(value, old.get(key), new),
+                    None => drop(table.insert(key, plain_value(new))),
                 }
             }
-            None => {}
+            for key in old.keys().filter(|key| !new.contains_key(*key)) {
+                table.remove(key);
+            }
         }
-        for (_, item) in table.iter_mut() {
-            move_end_above_new_table(item, last, position, end);
+        (Value::Array(array), Some(Setting::Array(old)), Setting::Array(new)) => {
+            change_array(array, old, new);
         }
-    };
-    match item {
-        Item::Table(table) => visit(table),
-        Item::ArrayOfTables(tables) => tables.iter_mut().for_each(visit),
-        _ => {}
+        _ => {
+            let decor = value.decor().clone();
+            *value = plain_value(new);
+            *value.decor_mut() = decor;
+        }
     }
 }
 
-/// Changes the keys of `target`. Returns the comments of removed keys that
-/// have no other key in the table to stay with.
-fn edit_table(
-    target: &mut dyn TableLike,
-    old: &toml::Table,
-    new: &toml::Table,
-    inline: bool,
-) -> Vec<String> {
-    let mut comments = Vec::new();
-    for (key, value) in new {
-        if old.get(key) == Some(value) {
-            continue;
-        }
-        let empty = toml::Table::new();
-        let old = old.get(key);
-        match (target.get_mut(key), value) {
-            (Some(item), Setting::Table(new)) if item.is_table_like() => {
-                let inline = inline || item.is_inline_table();
-                let old = old.and_then(Setting::as_table).unwrap_or(&empty);
-                let below = item
-                    .as_table_like_mut()
-                    .map(|table| edit_table(table, old, new, inline))
-                    .unwrap_or_default();
-                match item.as_table_mut() {
-                    Some(table) if !table.is_implicit() && !table.is_dotted() => {
-                        add_comments_above(table, &below);
-                    }
-                    _ => comments.extend(below),
-                }
-            }
-            (Some(item), Setting::Array(new)) if item.is_array_of_tables() || item.is_array() => {
-                let old = old
-                    .and_then(Setting::as_array)
-                    .map_or(&[][..], Vec::as_slice);
-                edit_array(item, old, new);
-            }
-            (Some(item), value) => {
-                let mut value = plain_value(value);
-                if let Some(old) = item.as_value() {
-                    *value.decor_mut() = old.decor().clone();
-                }
-                *item = Item::Value(value);
-            }
-            (None, Setting::Table(new)) if !inline && key != INLINE_TABLE => {
-                let old = old.and_then(Setting::as_table).unwrap_or(&empty);
-                target.insert(key, Item::Table(new_table(old, new)));
-            }
-            (None, Setting::Array(new)) if !inline && new.iter().any(Setting::is_table) => {
-                let mut tables = ArrayOfTables::new();
-                for table in new.iter().filter_map(Setting::as_table) {
-                    tables.push(new_table(&empty, table));
-                }
-                target.insert(key, Item::ArrayOfTables(tables));
-            }
-            (None, value) => {
-                target.insert(key, Item::Value(plain_value(value)));
-            }
+fn change_array(array: &mut Array, old: &[Setting], new: &[Setting]) {
+    // The line break and indentation of an array with one value per line.
+    let last = array.iter().last().and_then(|value| prefix_of(value));
+    let line_start = last.and_then(|text| Some(text[text.rfind('\n')?..].to_owned()));
+    let line_start = line_start.unwrap_or_default();
+
+    let removed = removed_range(old, new);
+    for _ in removed.clone() {
+        remove_element(array, removed.start);
+    }
+    let kept = |index: &usize| !removed.contains(index);
+    let mut old = (0..old.len()).filter(kept).map(|index| &old[index]);
+    for (index, new) in new.iter().enumerate() {
+        let old = old.next();
+        match array.get_mut(index) {
+            Some(_) if old == Some(new) => {}
+            Some(value) => change_value(value, old, new),
+            None => array.push_formatted(plain_value(new).decorated(line_start.as_str(), "")),
         }
     }
-    // The new keys are there now, so the comments can stay with one of them.
-    for key in old.keys().filter(|key| !new.contains_key(*key)) {
-        if !inline {
-            comments.extend(keep_comments(target, key));
-        }
-        target.remove(key);
-    }
-    comments
-}
-
-/// A table with only the keys that differ from `old`.
-fn new_table(old: &toml::Table, new: &toml::Table) -> Table {
-    let mut table = Table::new();
-    edit_table(&mut table, old, new, false);
-    table
-}
-
-fn plain_value(value: &Setting) -> Value {
-    match value {
-        Setting::String(text) => text.as_str().into(),
-        Setting::Integer(number) => (*number).into(),
-        Setting::Float(number) => (*number).into(),
-        Setting::Boolean(on) => (*on).into(),
-        Setting::Datetime(time) => time.to_string().into(),
-        Setting::Array(values) => Value::Array(values.iter().map(plain_value).collect()),
-        Setting::Table(table) => Value::InlineTable(
-            table
-                .iter()
-                .map(|(key, value)| (key.as_str(), plain_value(value)))
-                .collect::<InlineTable>(),
-        ),
+    if !array.to_string().contains(['\n', '#']) {
+        array.fmt();
     }
 }
 
-fn edit_array(item: &mut Item, old: &[Setting], new: &[Setting]) {
-    if let Some(tables) = item.as_array_of_tables_mut() {
-        while tables.len() > new.len() {
-            tables.remove(tables.len() - 1);
-        }
-        let empty = toml::Table::new();
-        for (index, new) in new.iter().enumerate() {
-            let Some(new) = new.as_table() else { continue };
-            let old = old.get(index).and_then(Setting::as_table).unwrap_or(&empty);
-            match tables.get_mut(index) {
-                Some(table) => {
-                    let comments = edit_table(table, old, new, false);
-                    add_comments_above(table, &comments);
-                }
-                None => tables.push(new_table(&empty, new)),
-            }
-        }
-    } else if let Some(array) = item.as_array_mut() {
-        edit_plain_array(array, old, new);
-    }
-}
-
-/// Replaces the part of an array that changed. The values before and after it
-/// keep their text.
-fn edit_plain_array(array: &mut Array, old: &[Setting], new: &[Setting]) {
-    let same = |(old, new): &(&Setting, &Setting)| old == new;
-    let start = old.iter().zip(new).take_while(same).count();
-    let end = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(same)
-        .count();
-    let (removed, added) = (&old[start..old.len() - end], &new[start..new.len() - end]);
-    let changed_in_place = removed.len() == added.len();
-    if changed_in_place {
-        for (index, (old, new)) in removed.iter().zip(added).enumerate() {
-            let Some(value) = array.get_mut(start + index) else {
-                continue;
-            };
-            if let (Some(table), Some(old), Some(new)) =
-                (value.as_inline_table_mut(), old.as_table(), new.as_table())
-            {
-                edit_table(table, old, new, true);
-            } else {
-                let decor = value.decor().clone();
-                *value = plain_value(new);
-                *value.decor_mut() = decor;
-            }
-        }
+/// Removes an element. Its comments go to the next one, or to the end.
+fn remove_element(array: &mut Array, index: usize) {
+    let removed = array.remove(index);
+    let suffix = removed.decor().suffix().and_then(|text| text.as_str());
+    let comments = [prefix_of(&removed), suffix].map(Option::unwrap_or_default);
+    let comments = comments.concat();
+    if !comments.contains('#') {
         return;
     }
-    let line_start = array_line_start(array);
-    for _ in removed {
-        let decor = array.remove(start).decor().clone();
-        let comments = [decor.prefix(), decor.suffix()]
-            .into_iter()
-            .flatten()
-            .filter_map(|text| text.as_str())
-            .filter(|text| text.contains('#'))
-            .map(str::trim_end)
-            .collect::<String>();
-        if comments.is_empty() {
-            continue;
-        }
-        // A comment ends at the line end, so the next text starts a new line.
-        let join = |next: &str| {
-            let new_line = if next.contains('\n') { "" } else { "\n" };
-            format!("{comments}{new_line}{next}")
-        };
-        if let Some(next) = array.get_mut(start) {
-            let prefix = join(
-                next.decor()
-                    .prefix()
-                    .and_then(|text| text.as_str())
-                    .unwrap_or(""),
-            );
-            next.decor_mut().set_prefix(prefix);
-        } else {
-            let trailing = join(array.trailing().as_str().unwrap_or(""));
-            array.set_trailing(trailing);
-        }
-    }
-    for (offset, value) in added.iter().enumerate() {
-        let index = start + offset;
-        let prefix = match &line_start {
-            Some(line_start) => line_start.clone(),
-            None if index == 0 => String::new(),
-            None => " ".into(),
-        };
-        array.insert_formatted(index, plain_value(value).decorated(prefix, ""));
-    }
-    if line_start.is_none() {
-        for (index, spaces) in [(0, ""), (1, " ")] {
-            if let Some(value) = array.get_mut(index)
-                && !value
-                    .decor()
-                    .prefix()
-                    .and_then(|text| text.as_str())
-                    .is_some_and(has_comment)
-            {
-                value.decor_mut().set_prefix(spaces);
-            }
-        }
-    }
-}
-
-fn has_comment(text: &str) -> bool {
-    text.contains('#')
-}
-
-/// The line break and indentation before the values of an array with one value per line.
-fn array_line_start(array: &Array) -> Option<String> {
-    let prefix = array.iter().last()?.decor().prefix()?.as_str()?;
-    let line_start = prefix.rfind('\n')?;
-    Some(prefix[line_start..].to_owned())
-}
-
-/// `text` with each comment on its own line below it.
-fn add_comment_lines(text: &str, comments: &[String]) -> String {
-    if comments.is_empty() {
-        return text.to_owned();
-    }
-    let line = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
+    let next = match array.get(index) {
+        Some(next) => prefix_of(next),
+        None => array.trailing().as_str(),
     };
-    format!("{text}{line}{}\n", comments.join("\n"))
-}
-
-fn add_comments_above(table: &mut Table, comments: &[String]) {
-    if !comments.is_empty() {
-        let above = raw_text(table.decor().prefix());
-        table
-            .decor_mut()
-            .set_prefix(add_comment_lines(&above, comments));
+    let next = next.unwrap_or_default();
+    let line_end = if next.contains('\n') { "" } else { "\n" };
+    let text = format!("{}{line_end}{next}", comments.trim_end());
+    match array.get_mut(index) {
+        Some(next) => next.decor_mut().set_prefix(text),
+        None => array.set_trailing(text),
     }
 }
 
-fn raw_text(raw: Option<&RawString>) -> String {
-    raw.and_then(|raw| raw.as_str()).unwrap_or("").to_owned()
-}
-
-/// The comment lines above a key or table and the comment after its value.
-fn comments_of(name: &Key, item: &Item) -> Vec<String> {
-    let mut text = raw_text(name.leaf_decor().prefix());
-    if let Some(value) = item.as_value() {
-        text += "\n";
-        text += &raw_text(value.decor().suffix());
-    }
-    if let Some(table) = item.as_table() {
-        text += &raw_text(table.decor().prefix());
-    }
-    let mut comments: Vec<_> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| has_comment(line))
-        .map(str::to_owned)
-        .collect();
-    if let Some(table) = item.as_table() {
-        for (name, item) in table.iter() {
-            comments.extend(
-                table
-                    .key(name)
-                    .map(|key| comments_of(key, item))
-                    .unwrap_or_default(),
-            );
-        }
-    }
-    comments
-}
-
-/// Moves the comments of a key that goes away to the key before or after it.
-/// Returns them if there is none.
-fn keep_comments(table: &mut dyn TableLike, key: &str) -> Vec<String> {
-    let Some((name, item)) = table.get_key_value(key) else {
-        return Vec::new();
-    };
-    let comments = comments_of(name, item);
-    if comments.is_empty() {
-        return comments;
-    }
-    let keys: Vec<_> = table
-        .iter()
-        .filter(|(_, item)| item.is_value())
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    let Some(index) = keys.iter().position(|name| name == key) else {
-        return comments;
-    };
-    if let Some(previous) = index
-        .checked_sub(1)
-        .and_then(|index| table.get_mut(&keys[index])?.as_value_mut())
-    {
-        let suffix = raw_text(previous.decor().suffix());
-        let suffix = format!("{}\n{}", suffix.trim_end(), comments.join("\n"));
-        previous.decor_mut().set_suffix(suffix);
-    } else if let Some(mut next) = keys.get(index + 1).and_then(|key| table.key_mut(key)) {
-        let prefix = raw_text(next.leaf_decor().prefix());
-        let prefix = format!("{}\n{prefix}", comments.join("\n"));
-        next.leaf_decor_mut().set_prefix(prefix);
-    } else {
-        return comments;
-    }
-    Vec::new()
+fn prefix_of(value: &Value) -> Option<&str> {
+    value.decor().prefix()?.as_str()
 }

@@ -2,10 +2,8 @@
 
 use std::time::Duration;
 
-use anyhow::Context as _;
-
 use crate::{
-    config::{HostConfig, HostSource, StatusConfig, metrics_url},
+    config::{HostConfig, HostSource, StatusConfig},
     metrics::agent_usage::UsageCollector,
     metrics::collector::StatusCollector,
     metrics::collectors::glances::GlancesCollector,
@@ -80,7 +78,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         for host in hosts {
             feeds.push(host_feed_spec(host, &tailscale, || {
                 agent(HOST_POLL_INTERVAL)
-            })?);
+            }));
         }
     } else {
         feeds.push(StatusFeedSpec::new(
@@ -92,7 +90,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         feeds.push(StatusFeedSpec::new(
             "Services".into(),
             StatusCollector::Kuma(KumaCollector {
-                base_url: metrics_url(&kuma.url).context("invalid Uptime Kuma URL")?,
+                base_url: kuma.url.to_string(),
                 status_page: kuma.status_page.clone(),
                 agent: agent(SERVICE_POLL_INTERVAL),
             }),
@@ -105,26 +103,20 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         ));
     }
     if let Some(scrutiny) = &config.scrutiny {
-        let glances = scrutiny
-            .glances_url
-            .as_deref()
-            .map(|url| {
-                anyhow::Ok(GlancesCollector {
-                    base_url: metrics_url(url).context("invalid Glances URL for Scrutiny")?,
-                    agent: agent(DISK_POLL_INTERVAL),
-                    show_btop: false,
-                    processes: Default::default(),
-                    cores: Default::default(),
-                    slow_readings: Default::default(),
-                    use_v5: Default::default(),
-                    presence: None,
-                })
-            })
-            .transpose()?;
+        let glances = scrutiny.glances_url.as_ref().map(|url| GlancesCollector {
+            base_url: url.to_string(),
+            agent: agent(DISK_POLL_INTERVAL),
+            show_btop: false,
+            processes: Default::default(),
+            cores: Default::default(),
+            slow_readings: Default::default(),
+            use_v5: Default::default(),
+            presence: None,
+        });
         feeds.push(StatusFeedSpec::new(
             "Disks".into(),
             StatusCollector::Scrutiny(ScrutinyCollector {
-                base_url: metrics_url(&scrutiny.url).context("invalid Scrutiny URL")?,
+                base_url: scrutiny.url.to_string(),
                 agent: agent(DISK_POLL_INTERVAL),
                 glances,
                 raid: scrutiny.raid.clone(),
@@ -145,33 +137,28 @@ fn host_feed_spec(
     host: &HostConfig,
     tailscale: &TailscaleStatusReader,
     make_agent: impl FnOnce() -> ureq::Agent,
-) -> anyhow::Result<StatusFeedSpec> {
-    let title = host.name.trim();
+) -> StatusFeedSpec {
     let tailnet_host = |name: &String| TailnetHostCollector {
         reader: tailscale.clone(),
         name: name.clone(),
     };
-    let collector = match host.source {
-        HostSource::Local => {
-            StatusCollector::Local(LocalCollector::new(host.show_btop.unwrap_or(true)))
-        }
-        HostSource::Glances => {
-            let url = host.url.as_deref().context("the host needs a URL")?;
-            StatusCollector::Glances(GlancesCollector {
-                base_url: metrics_url(url)
-                    .with_context(|| format!("invalid Glances URL for {title}"))?,
-                agent: make_agent(),
-                show_btop: host.show_btop.unwrap_or(false),
-                processes: Default::default(),
-                cores: Default::default(),
-                slow_readings: Default::default(),
-                use_v5: Default::default(),
-                presence: host.fallback_device.as_ref().map(tailnet_host),
-            })
-        }
-        HostSource::Tailscale => StatusCollector::TailnetHost(tailnet_host(
-            host.device.as_ref().context("the host needs a device")?,
-        )),
+    let collector = match &host.source {
+        HostSource::Local { show_btop } => StatusCollector::Local(LocalCollector::new(*show_btop)),
+        HostSource::Glances {
+            url,
+            fallback_device,
+            show_btop,
+        } => StatusCollector::Glances(GlancesCollector {
+            base_url: url.to_string(),
+            agent: make_agent(),
+            show_btop: *show_btop,
+            processes: Default::default(),
+            cores: Default::default(),
+            slow_readings: Default::default(),
+            use_v5: Default::default(),
+            presence: fallback_device.as_ref().map(tailnet_host),
+        }),
+        HostSource::Tailscale { device } => StatusCollector::TailnetHost(tailnet_host(device)),
     };
-    Ok(StatusFeedSpec::new(title.into(), collector))
+    StatusFeedSpec::new(host.name.trim().into(), collector)
 }
