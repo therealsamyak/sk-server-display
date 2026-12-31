@@ -5,7 +5,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     io::{self, BufRead as _, BufReader, Read as _, Write as _},
-    process::{ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -37,18 +37,20 @@ pub(crate) fn startup_args() -> (bool, impl Iterator<Item = OsString>) {
 /// Starts the installed app again, which also takes a new build and environment.
 pub(crate) fn start_reload() -> Result<ChildStdin> {
     let executable = env::current_exe().context("Could not locate the status display.")?;
-    start_successor(
+    let (signal, process) = start_successor(
         Command::new(executable)
             .arg(RELOAD_ARG)
             .args(startup_args().1.skip(1))
             .env_remove(UPDATE_ERROR)
             .env_remove(CLEANUP_DIR),
-    )
+    )?;
+    reap_successor(process);
+    Ok(signal)
 }
 
 /// Starts a process, and waits until it can take over. It ends if the returned
 /// signal closes without [`commit_successor`].
-pub(super) fn start_successor(command: &mut Command) -> Result<ChildStdin> {
+pub(super) fn start_successor(command: &mut Command) -> Result<(ChildStdin, Child)> {
     let mut process = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -68,22 +70,31 @@ pub(super) fn start_successor(command: &mut Command) -> Result<ChildStdin> {
             Reply::Invalid(error) => bail!("{error}"),
         }
     })();
-    if prepared.is_ok() {
-        // A canceled handoff can end while the current dashboard is still running.
-        thread::spawn(move || {
-            if let Err(error) = process.wait() {
-                log::debug!("Could not collect the replacement process: {error}");
-            }
-        });
-    } else {
-        if let Err(error) = process.kill() {
-            log::debug!("Could not stop the replacement process: {error}");
-        }
-        if let Err(error) = process.wait() {
-            log::debug!("Could not collect the replacement process: {error}");
+    match prepared {
+        Ok(signal) => Ok((signal, process)),
+        Err(error) => {
+            stop_successor(&mut process);
+            Err(error)
         }
     }
-    prepared
+}
+
+pub(super) fn stop_successor(process: &mut Child) {
+    if let Err(error) = process.kill() {
+        log::debug!("Could not stop the replacement process: {error}");
+    }
+    collect_successor(process);
+}
+
+pub(super) fn reap_successor(mut process: Child) {
+    // A canceled handoff can end while the current dashboard is still running.
+    thread::spawn(move || collect_successor(&mut process));
+}
+
+fn collect_successor(process: &mut Child) {
+    if let Err(error) = process.wait() {
+        log::debug!("Could not collect the replacement process: {error}");
+    }
 }
 
 fn read_reply(output: ChildStdout) -> Result<Reply> {
@@ -150,7 +161,10 @@ mod tests {
             let mut command = Command::new("sh");
             let script = format!("{script}; test -n \"$(cat)\" && touch {name}; touch {name}-end");
             command.args(["-c", &script]).current_dir(folder.path());
-            start_successor(&mut command)
+            start_successor(&mut command).map(|(signal, process)| {
+                reap_successor(process);
+                signal
+            })
         };
         let exists = |name: &str| folder.path().join(name).exists();
         let wait_for = |name: &str| {

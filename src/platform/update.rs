@@ -21,7 +21,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     relaunch::{
-        commit_successor, report_start_error, start_successor, startup_args, wait_for_predecessor,
+        commit_successor, reap_successor, report_start_error, start_successor, startup_args,
+        stop_successor, wait_for_predecessor,
     },
     release::ReleaseUpdate,
 };
@@ -42,8 +43,11 @@ pub(super) const UPDATE_ERROR: &str = "STATUS_DISPLAY_UPDATE_ERROR";
 pub(super) const CLEANUP_DIR: &str = "STATUS_DISPLAY_UPDATE_CLEANUP";
 
 /// A verified build beside the installed one and its waiting update worker.
-pub(crate) struct PreparedAppUpdate {
+pub(crate) struct PreparedAppUpdate(Option<PendingUpdate>);
+
+struct PendingUpdate {
     signal: ChildStdin,
+    worker: Child,
     folder: tempfile::TempDir,
 }
 
@@ -82,17 +86,43 @@ pub(crate) fn prepare_app_update(update: &ReleaseUpdate) -> anyhow::Result<Prepa
         .arg(WORKER_ARG)
         .arg(&executable)
         .args(startup_args().1.skip(1));
-    let signal = start_successor(&mut command)?;
-    Ok(PreparedAppUpdate { signal, folder })
+    let (signal, worker) = start_successor(&mut command)?;
+    Ok(PreparedAppUpdate(Some(PendingUpdate {
+        signal,
+        worker,
+        folder,
+    })))
 }
 
 impl PreparedAppUpdate {
     /// Commit the update worker and hand its exit signal to the dashboard.
-    pub(crate) fn commit(self) -> anyhow::Result<ChildStdin> {
-        let signal = commit_successor(self.signal)?;
-        // The worker uses the folder now, and the new build removes it.
-        let _folder = self.folder.keep();
-        Ok(signal)
+    pub(crate) fn commit(mut self) -> anyhow::Result<ChildStdin> {
+        let PendingUpdate {
+            signal,
+            mut worker,
+            folder,
+        } = self.0.take().context("The update was already committed.")?;
+        match commit_successor(signal) {
+            Ok(signal) => {
+                // The worker uses the folder now, and the new build removes it.
+                let _folder = folder.keep();
+                reap_successor(worker);
+                Ok(signal)
+            }
+            Err(error) => {
+                stop_successor(&mut worker);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for PreparedAppUpdate {
+    fn drop(&mut self) {
+        if let Some(PendingUpdate { worker, .. }) = &mut self.0 {
+            // Windows keeps the staged executable in use until its worker exits.
+            stop_successor(worker);
+        }
     }
 }
 
