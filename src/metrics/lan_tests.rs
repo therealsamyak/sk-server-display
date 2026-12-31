@@ -2,7 +2,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
@@ -88,6 +88,12 @@ fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConf
     kuma.url.clone_from(&server.url);
     scrutiny.url.clone_from(&server.url);
     config
+}
+
+macro_rules! json_reply {
+    ($body:literal) => {
+        concat!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", $body)
+    };
 }
 
 fn metrics_reply(path: &str) -> &'static str {
@@ -273,16 +279,58 @@ fn glances_requests_processes_only_while_btop_is_open() {
 }
 
 #[test]
+fn glances_reads_cores_on_demand_and_slow_readings_once() {
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let online = Arc::new(AtomicBool::new(true));
+    let fixture = HttpFixture::start({
+        let (paths, online) = (paths.clone(), online.clone());
+        move |path| {
+            if !online.load(Ordering::Relaxed) {
+                return None;
+            }
+            paths.lock().unwrap().push(path.to_owned());
+            Some(match path {
+                "/api/4/uptime" => json_reply!(r#""1 day, 0:00:00""#),
+                "/api/4/fs" => json_reply!(r#"[{"size":8192,"used":2048}]"#),
+                "/api/4/percpu" => json_reply!(r#"[{"cpu_number":0,"total":42}]"#),
+                _ => metrics_reply(path),
+            })
+        }
+    });
+    let feeds = build_status_feeds(&fixture_config(&fixture, &fixture)).unwrap();
+    let collector = &feeds[1].collector;
+    let poll = || {
+        paths.lock().unwrap().clear();
+        let FeedData::Host(host) = collector.clone().collect_status_reading().unwrap() else {
+            panic!("expected host metrics");
+        };
+        assert_eq!(host.disk_used_bytes, Some(2048));
+        assert!((86_400..86_460).contains(&host.uptime_seconds.unwrap()));
+        let mut plugins = std::mem::take(&mut *paths.lock().unwrap());
+        plugins.sort();
+        (plugins.join(" ").replace("/api/4/", ""), host.core_percents)
+    };
+    const STEADY: &str = "cpu load mem network sensors";
+    assert_eq!(poll().0, "cpu fs load mem network sensors uptime");
+    assert_eq!(poll(), (STEADY.into(), Vec::new()));
+    let cores = collector.core_watch().unwrap().subscribe();
+    let with_cores = "cpu load mem network percpu sensors";
+    assert_eq!(poll(), (with_cores.into(), vec![42.0]));
+    drop(cores);
+    assert_eq!(poll(), (STEADY.into(), Vec::new()));
+    // The host can restart while it does not answer.
+    online.store(false, Ordering::Relaxed);
+    assert!(collector.collect_status_reading().is_err());
+    online.store(true, Ordering::Relaxed);
+    assert_eq!(poll().0, "cpu fs load mem network sensors uptime");
+}
+
+#[test]
 fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
     let probes = Arc::new(AtomicUsize::new(0));
     let fixture = HttpFixture::start({
         let probes = probes.clone();
         move |path| {
-            macro_rules! json {
-                ($body:literal) => {
-                    concat!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", $body)
-                };
-            }
             Some(match path {
                 "/api/4/cpu" => {
                     probes.fetch_add(1, Ordering::Relaxed);
@@ -290,13 +338,13 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
                 }
                 "/api/5/cpu" => metrics_reply("/api/4/cpu"),
                 "/api/5/mem" => metrics_reply("/api/4/mem"),
-                "/api/5/uptime" => json!(r#"{"seconds":87342}"#),
-                "/api/5/percpu" => json!(r#"{"data":[{"cpu_number":0,"total":42}]}"#),
-                "/api/5/fs" => json!(r#"{"data":[{"size":8192,"used":2048}]}"#),
-                "/api/5/network" => json!(
+                "/api/5/uptime" => json_reply!(r#"{"seconds":87342}"#),
+                "/api/5/percpu" => json_reply!(r#"{"data":[{"cpu_number":0,"total":42}]}"#),
+                "/api/5/fs" => json_reply!(r#"{"data":[{"size":8192,"used":2048}]}"#),
+                "/api/5/network" => json_reply!(
                     r#"{"data":[{"interface_name":"eth0","bytes_recv_cumul":42,"bytes_sent_cumul":10,"bytes_recv":12.5,"bytes_sent":2}]}"#
                 ),
-                "/api/5/processlist/top/16" => json!(
+                "/api/5/processlist/top/16" => json_reply!(
                     r#"[{"pid":42,"name":"example","cpu_percent":4,"memory_info":{"rss":1024}}]"#
                 ),
                 _ => metrics_reply("/missing"),
@@ -306,7 +354,8 @@ fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
     let mut config = fixture_config(&fixture, &fixture);
     config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
     let feeds = build_status_feeds(&config).unwrap();
-    let _watch = feeds[1].collector.watch_processes().unwrap();
+    let _processes = feeds[1].collector.watch_processes().unwrap();
+    let _cores = feeds[1].collector.core_watch().unwrap().subscribe();
     for _ in 0..2 {
         let FeedData::Host(host) = feeds[1].collector.clone().collect_status_reading().unwrap()
         else {

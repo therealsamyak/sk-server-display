@@ -12,7 +12,7 @@ mod service_history;
 pub(crate) use service_history::HISTORY_SLOTS;
 
 pub(crate) use board::{StatusBoard, StatusFeedUpdated};
-pub(crate) use collector::{FeedExpansionGroup, StatusCollector};
+pub(crate) use collector::{DetailWatchGuard, FeedExpansionGroup, StatusCollector};
 pub(crate) use feed::{FeedId, HOST_HISTORY_SAMPLES, HostHistory, StatusFeed};
 pub(crate) use feed_spec::{StatusFeedSpec, build_status_feeds};
 pub(crate) use freshness::FeedFreshness;

@@ -1,15 +1,18 @@
 //! Glances collector: host metrics from the Glances REST APIs v4 and v5.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
 use serde::Deserialize;
 
 use crate::{
-    metrics::collector::{ProcessWatch, has_same_http_settings, is_virtual_network_interface},
+    metrics::collector::{DetailWatch, has_same_http_settings, is_virtual_network_interface},
     metrics::collectors::tailscale::TailnetHostCollector,
     metrics::model::{FeedData, HOST_PROCESS_LIMIT, HostMetrics, HostPresence, HostProcess},
 };
@@ -17,16 +20,66 @@ use crate::{
 use super::glances_uptime::parse_glances_uptime;
 use super::request_metrics;
 
+/// Time between two reads of the disk space and the uptime. The app counts the
+/// uptime on by itself between them.
+const SLOW_READING_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 pub struct GlancesCollector {
     pub base_url: String,
     pub agent: ureq::Agent,
     pub use_v5: Arc<AtomicBool>,
-    pub processes: ProcessWatch,
+    /// Processes, for an open btop window.
+    pub processes: DetailWatch,
+    /// Core usage, for an expanded card or an open btop window.
+    pub cores: DetailWatch,
+    /// Readings that change slowly, shared by the poll workers of the host.
+    pub slow_readings: Arc<Mutex<SlowGlancesReadings>>,
     /// Whether the host offers the btop view.
     pub show_btop: bool,
     /// Tailscale presence for the card when Glances does not answer.
     pub presence: Option<TailnetHostCollector>,
+}
+
+/// Answers from Glances that several polls use. A failed request leaves none, so
+/// the next poll asks again.
+#[derive(Debug, Default)]
+pub struct SlowGlancesReadings {
+    disk: Option<SlowReading<Option<DiskSpace>>>,
+    uptime_seconds: Option<SlowReading<u64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskSpace {
+    used: u64,
+    size: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SlowReading<T> {
+    value: T,
+    read_at: Instant,
+}
+
+impl<T: Copy> SlowReading<T> {
+    /// The reading in `slot` and its age, after a new read if it is too old.
+    fn read_or_reuse(
+        slot: &mut Option<Self>,
+        now: Instant,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<(T, Duration)> {
+        let age = |reading: &Self| now.saturating_duration_since(reading.read_at);
+        if slot
+            .as_ref()
+            .is_none_or(|reading| age(reading) >= SLOW_READING_INTERVAL)
+        {
+            *slot = read().map(|value| Self {
+                value,
+                read_at: now,
+            });
+        }
+        slot.as_ref().map(|reading| (reading.value, age(reading)))
+    }
 }
 
 #[derive(Deserialize)]
@@ -117,13 +170,33 @@ struct Api<'a> {
 
 impl Api<'_> {
     fn rows<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> Vec<T> {
+        self.try_rows(plugin).unwrap_or_default()
+    }
+
+    fn try_rows<T: serde::de::DeserializeOwned>(&self, plugin: &str) -> anyhow::Result<Vec<T>> {
         if self.v5 {
-            self.get::<Rows<T>>(plugin)
-                .map(|rows| rows.data)
-                .unwrap_or_default()
+            self.get::<Rows<T>>(plugin).map(|rows| rows.data)
         } else {
-            self.get(plugin).unwrap_or_default()
+            self.get(plugin)
         }
+    }
+
+    fn uptime_seconds(&self) -> Option<u64> {
+        if self.v5 {
+            self.get::<Uptime>("uptime").ok().map(|u| u.seconds)
+        } else {
+            self.get::<String>("uptime")
+                .ok()
+                .and_then(|text| parse_glances_uptime(&text))
+        }
+    }
+
+    fn disk_space(&self) -> Option<Option<DiskSpace>> {
+        let filesystems = self.try_rows("fs").ok()?;
+        Some(main_filesystem(&filesystems).map(|fs| DiskSpace {
+            used: fs.used,
+            size: fs.size,
+        }))
     }
 
     fn interfaces(&self) -> Vec<GlancesInterface> {
@@ -172,6 +245,8 @@ impl GlancesCollector {
             Ok(metrics) => return Ok(FeedData::Host(metrics)),
             Err(error) => error,
         };
+        // The host can restart before it answers again.
+        *self.slow_readings() = SlowGlancesReadings::default();
         match self
             .presence
             .as_ref()
@@ -216,20 +291,36 @@ impl GlancesCollector {
         Ok((api, cpu))
     }
 
+    fn slow_readings(&self) -> MutexGuard<'_, SlowGlancesReadings> {
+        self.slow_readings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the main disk and the uptime, or reuses recent answers.
+    fn slow_metrics(&self, api: &Api) -> (Option<DiskSpace>, Option<u64>) {
+        let now = Instant::now();
+        let mut slow = self.slow_readings();
+        let disk = SlowReading::read_or_reuse(&mut slow.disk, now, || api.disk_space());
+        let uptime =
+            SlowReading::read_or_reuse(&mut slow.uptime_seconds, now, || api.uptime_seconds());
+        (
+            disk.and_then(|(disk, _)| disk),
+            uptime.map(|(seconds, age)| seconds.saturating_add(age.as_secs())),
+        )
+    }
+
     fn fetch_glances_metrics(&self) -> anyhow::Result<HostMetrics> {
         let (api, cpu) = self.detect_api_version()?;
         let memory: GlancesMemory = api.get("mem")?;
         let load: Option<GlancesLoad> = api.get("load").ok();
         let sensors = api.rows("sensors");
-        let filesystems = api.rows("fs");
-        let uptime_seconds = if api.v5 {
-            api.get::<Uptime>("uptime").ok().map(|u| u.seconds)
+        let (disk, uptime_seconds) = self.slow_metrics(&api);
+        let mut cores = if self.cores.active() {
+            api.rows::<GlancesCoreCpu>("percpu")
         } else {
-            api.get::<String>("uptime")
-                .ok()
-                .and_then(|text| parse_glances_uptime(&text))
+            Vec::new()
         };
-        let mut cores = api.rows::<GlancesCoreCpu>("percpu");
         cores.sort_by_key(|core| core.cpu_number);
         let interfaces = api.interfaces();
         let interface = main_network_interface(&interfaces);
@@ -256,7 +347,6 @@ impl GlancesCollector {
         });
         processes.truncate(HOST_PROCESS_LIMIT);
 
-        let disk = main_filesystem(&filesystems);
         Ok(HostMetrics {
             cpu_percent: Some(cpu.total),
             core_percents: cores.into_iter().map(|core| core.total).collect(),
@@ -336,6 +426,8 @@ mod tests {
         let collector = |presence| GlancesCollector {
             show_btop: false,
             processes: Default::default(),
+            cores: Default::default(),
+            slow_readings: Default::default(),
             use_v5: Default::default(),
             // Port 9 on the loopback address refuses the connection.
             base_url: "http://127.0.0.1:9".into(),
@@ -371,6 +463,25 @@ mod tests {
             bytes_recv_rate_per_sec: Some(1.0),
             bytes_sent_rate_per_sec: Some(2.0),
         }
+    }
+
+    #[test]
+    fn slow_reading_is_reused_until_the_interval_ends() {
+        let start = Instant::now();
+        let mut slot = None;
+        let mut read = |after: Duration, answer| {
+            SlowReading::read_or_reuse(&mut slot, start + after, || answer)
+        };
+        // A failed request does not count as a reading.
+        assert_eq!(read(Duration::ZERO, None), None);
+        assert_eq!(read(Duration::ZERO, Some(1)), Some((1, Duration::ZERO)));
+        let almost = SLOW_READING_INTERVAL - Duration::from_secs(1);
+        assert_eq!(read(almost, Some(2)), Some((1, almost)));
+        assert_eq!(
+            read(SLOW_READING_INTERVAL, Some(3)),
+            Some((3, Duration::ZERO))
+        );
+        assert_eq!(read(SLOW_READING_INTERVAL * 2, None), None);
     }
 
     #[test]

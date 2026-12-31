@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    metrics::collector::{DetailWatch, DetailWatchGuard},
     metrics::feed::{FeedId, StatusFeed},
     metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::FeedFreshness,
@@ -127,14 +128,33 @@ impl StatusBoard {
         true
     }
 
-    /// Fetch the first process sample on opening btop, without polling other hosts.
-    pub fn watch_processes(
+    /// Reads the processes and the core usage of a host while btop is open. The
+    /// first sample comes from a poll now, without polling other hosts.
+    pub fn watch_btop_samples(
         &mut self,
         id: FeedId,
         cx: &mut Context<Self>,
-    ) -> Option<std::sync::Weak<()>> {
-        let watch = self.status_feed(id)?.spec.collector.watch_processes()?;
+    ) -> Vec<DetailWatchGuard> {
+        let Some(feed) = self.status_feed(id) else {
+            return Vec::new();
+        };
+        let collector = &feed.spec.collector;
+        let cores = collector.core_watch().map(DetailWatch::subscribe);
+        let watches = collector.watch_processes().into_iter().chain(cores);
+        let watches = watches.collect();
         self.refresh_feed(id, cx);
+        watches
+    }
+
+    /// Reads the core usage of a host while a view shows it. The first view gets
+    /// a poll now.
+    pub fn watch_cores(&mut self, id: FeedId, cx: &mut Context<Self>) -> Option<DetailWatchGuard> {
+        let cores = self.status_feed(id)?.spec.collector.core_watch()?;
+        let first = !cores.active();
+        let watch = cores.subscribe();
+        if first {
+            self.refresh_feed(id, cx);
+        }
         Some(watch)
     }
 

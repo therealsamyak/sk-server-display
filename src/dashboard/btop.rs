@@ -21,7 +21,7 @@ use crate::{
         redraw::StatusRedrawTimer,
         theme::{Scale, StatusLayout},
     },
-    metrics::{FeedData, FeedFreshness, FeedId, StatusBoard, StatusFeedUpdated},
+    metrics::{DetailWatchGuard, FeedData, FeedFreshness, FeedId, StatusBoard, StatusFeedUpdated},
     wallpaper::StatusStyle,
 };
 
@@ -40,7 +40,7 @@ pub struct BtopWindowView {
     redraw: StatusRedrawTimer,
     process_scroll: ScrollHandle,
     _subscription: Subscription,
-    _processes: Option<std::sync::Weak<()>>,
+    _samples: Vec<DetailWatchGuard>,
 }
 
 /// The user closed the btop window.
@@ -61,7 +61,7 @@ impl BtopWindowView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let processes = board.update(cx, |board, cx| board.watch_processes(feed, cx));
+        let samples = board.update(cx, |board, cx| board.watch_btop_samples(feed, cx));
         let subscription = cx.subscribe(&board, |this, _, event: &StatusFeedUpdated, cx| {
             if event.feed == this.feed {
                 cx.notify();
@@ -79,7 +79,7 @@ impl BtopWindowView {
             redraw: StatusRedrawTimer::default(),
             process_scroll: ScrollHandle::new(),
             _subscription: subscription,
-            _processes: processes,
+            _samples: samples,
         }
     }
 

@@ -114,6 +114,8 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
                     agent: agent(DISK_POLL_INTERVAL),
                     show_btop: false,
                     processes: Default::default(),
+                    cores: Default::default(),
+                    slow_readings: Default::default(),
                     use_v5: Default::default(),
                     presence: None,
                 })
@@ -161,6 +163,8 @@ fn host_feed_spec(
                 agent: make_agent(),
                 show_btop: host.show_btop.unwrap_or(false),
                 processes: Default::default(),
+                cores: Default::default(),
+                slow_readings: Default::default(),
                 use_v5: Default::default(),
                 presence: host.fallback_device.as_ref().map(tailnet_host),
             })
