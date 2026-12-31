@@ -11,13 +11,20 @@ jobs:
     steps:
       - run: |
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -y -q --no-install-recommends kwin-wayland qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 libgles2 libgbm1 | tail -1
-          sudo modprobe vgem || { sudo apt-get install -y -q linux-modules-extra-$(uname -r) | tail -1; sudo modprobe vgem; }; sleep 1; ls -la /dev/dri; sudo chmod a+rw /dev/dri/card* /dev/dri/render* || true
-          export XDG_RUNTIME_DIR=/run/user/$(id -u); ls -ld $XDG_RUNTIME_DIR
+          sudo apt-get install -y -q --no-install-recommends kwin-wayland kwin-common kwin-addons qt6-wayland kde-spectacle dbus-daemon mesa-vulkan-drivers >/dev/null 2>&1
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          cat > try.sh <<'S'
+          export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 QT_LOGGING_RULES="kwin_core*=true;kwin_xkb*=false"
+          kwin_wayland --virtual --no-lockscreen --socket $1 --width 1280 --height 720 > kwin.log 2>&1 &
+          p=$!
+          sleep 4
+          grep -i "screenshot\|compositing\|drm" kwin.log
+          WAYLAND_DISPLAY=$1 timeout 12 spectacle -b -n -f -o $PWD/shot.png 2>&1 | head -4; ls -la shot.png; rm -f shot.png
+          kill $p; wait $p
+          S
           set +e
-          apt-cache policy kwin-wayland libkwin6 kwin-common kwin-addons kwin-x11 plasma-workspace | grep -v "^ .*http" | head -40
-          apt-cache depends kwin-wayland libkwin6 kde-spectacle; apt-cache search kwin | head -40
-          for p in kwin-wayland libkwin6; do echo "== $p"; dpkg -L $p | grep "\.so" ; done
-          grep -rl "ScreenShot2" /usr/lib/x86_64-linux-gnu/qt6/plugins /usr/lib/x86_64-linux-gnu/libkwin* /usr/bin/kwin_wayland /usr/share/dbus-1 /usr/share/kwin* 2>/dev/null
-          echo "== strings"; strings /usr/lib/x86_64-linux-gnu/libkwin.so.6 | grep -i screenshot | head -20
+          for p in kwin-common kwin-addons; do echo "== $p"; dpkg -L $p | grep "\.so" | head -40; done
+          echo "=== no module"; timeout 30 dbus-run-session bash try.sh a
+          sudo modprobe vgem; sleep 1; ls -la /dev/dri; sudo chmod a+rw /dev/dri/card* /dev/dri/render*
+          echo "=== vgem"; timeout 30 dbus-run-session bash try.sh b
           true
