@@ -9,7 +9,7 @@ use toml::{
     de::{DeArray, DeTable, DeValue, Deserializer},
 };
 
-use super::{RaidConfig, StatusConfig, UsageSource, WallpapersConfig, edit::join_path};
+use super::{RaidConfig, StatusConfig, UsageSource, WallpapersConfig};
 use crate::{
     metrics::agent_usage::{check_t3_servers, check_t3_time_zone},
     wallpaper::{PlaylistChoice, WallpaperId},
@@ -83,6 +83,14 @@ pub(crate) fn parse_status_config(text: &str) -> Result<StatusConfig, Vec<Config
     let mut problems = checked.problems;
     problems.sort_by_key(|problem| (problem.line, problem.column));
     config.filter(|_| problems.is_empty()).ok_or(problems)
+}
+
+fn join_path(table: &str, key: &str) -> String {
+    if table.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{table}.{key}")
+    }
 }
 
 /// Path and place of each key, and of each table and value.
