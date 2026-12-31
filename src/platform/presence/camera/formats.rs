@@ -67,7 +67,7 @@ pub(super) fn rank_presence_camera_formats(formats: &mut Vec<CameraFormat>) {
 pub(super) fn decode_presence_frame(buffer: &Buffer) -> Result<RgbImage, String> {
     if buffer.source_frame_format() == FrameFormat::MJPEG {
         image::load_from_memory_with_format(buffer.buffer(), ImageFormat::Jpeg)
-            .map(|image| image.to_rgb8())
+            .map(|image| image.into_rgb8())
             .map_err(|error| format!("could not decode a camera frame: {error}"))
     } else {
         buffer

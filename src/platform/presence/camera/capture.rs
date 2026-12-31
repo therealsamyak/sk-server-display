@@ -136,7 +136,7 @@ pub(super) struct FixtureFrame(pub(super) std::path::PathBuf);
 impl PresenceFrameSource for FixtureFrame {
     fn read_presence_frame(&mut self) -> Result<RgbImage, PresenceFailure> {
         image::open(&self.0)
-            .map(|image| image.to_rgb8())
+            .map(|image| image.into_rgb8())
             .map_err(|error| PresenceFailure::CameraError(error.to_string()))
     }
 }
