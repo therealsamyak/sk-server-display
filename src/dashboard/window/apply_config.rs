@@ -90,7 +90,7 @@ impl StatusDisplayApp {
                 match result {
                     Ok(loaded) if loaded.config == old => {
                         app.show_config_notice(None, cx);
-                        app.apply_wallpaper_presets(loaded.presets, &old, cx);
+                        app.apply_wallpaper_presets(loaded.presets, cx);
                     }
                     Ok(loaded) => app.apply_loaded_config(loaded, &old, cx),
                     Err(error) => app.show_config_notice(Some(&error), cx),
@@ -158,7 +158,6 @@ impl StatusDisplayApp {
     fn apply_wallpaper_presets(
         &mut self,
         presets: Option<HashMap<StatusStyleName, PathBuf>>,
-        config: &StatusConfig,
         cx: &mut Context<Self>,
     ) {
         let changed = self.carousel.update(cx, |carousel, _| {
@@ -166,7 +165,7 @@ impl StatusDisplayApp {
         });
         if changed {
             self.update_status_view(cx, |view, window, cx| {
-                view.apply_status_profile(config, true, window, cx);
+                view.apply_status_profile(true, window, cx);
             });
         }
     }
@@ -224,7 +223,7 @@ impl StatusDisplayApp {
         let app_icon = (new.window.hide_app_icon != old.window.hide_app_icon)
             .then_some(new.window.hide_app_icon);
         self.update_status_view(cx, |view, window, cx| {
-            view.apply_status_profile(old, wallpapers_changed, window, cx);
+            view.apply_status_profile(wallpapers_changed, window, cx);
             if let Some(hidden) = app_icon {
                 set_app_icon_hidden(hidden, view.status_is_fullscreen(window), window, cx);
             }

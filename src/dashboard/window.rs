@@ -93,7 +93,7 @@ impl StatusDisplayApp {
     /// Whether the user turned camera sleep off and the save failed.
     #[cfg(target_os = "linux")]
     pub(crate) fn camera_off_unsaved(&self, cx: &App) -> bool {
-        self.carousel.read(cx).camera_off_unsaved()
+        self.carousel.read(cx).camera_off_unsaved
     }
 
     /// Power requests and camera sleep, for a replacement dashboard.

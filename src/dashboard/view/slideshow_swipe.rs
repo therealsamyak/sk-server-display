@@ -179,7 +179,7 @@ impl StatusView {
         let Some(list) = carousel.playing_playlist() else {
             return;
         };
-        let interval = list.slide_duration;
+        let interval = list.slide_duration();
         let wait = interval.saturating_sub(carousel.last_switch.elapsed());
         if !wait.is_zero() {
             self.redraw.redraw_after(wait);

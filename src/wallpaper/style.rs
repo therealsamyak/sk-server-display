@@ -1,104 +1,54 @@
-//! Built-in display layouts and palettes.
+//! Built-in display layouts and palettes. The values of each preset are in `presets.toml`.
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::sync::LazyLock;
 
 use gpui::{Hsla, rgb};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::fonts::{STATUS_MONO_FONT_FAMILY, STATUS_SANS_FONT_FAMILY, STATUS_SERIF_FONT_FAMILY};
-mod contest;
-mod winners;
-mod yolanda;
 
-macro_rules! register_status_styles {
-    ($($(#[$attribute:meta])* $name:ident => $style:path),+ $(,)?) => {
-        /// Name of a built-in status style, such as `cyrene-bow`.
-        #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
-        #[serde(rename_all = "kebab-case")]
-        pub enum StatusStyleName {
-            $($(#[$attribute])* $name),+
-        }
+/// All presets in gallery order, with the solid background first.
+static PRESETS: LazyLock<Vec<(String, StatusStyle)>> = LazyLock::new(|| {
+    let file: PresetFile =
+        toml::from_str(include_str!("presets.toml")).expect("a test reads the embedded presets");
+    let presets = file.preset.into_iter();
+    presets.map(|row| (row.id.clone(), row.into())).collect()
+});
 
-        /// Every built-in status style in the order used by the picker.
-        pub const ALL_STATUS_STYLES: [StatusStyleName; 60] = [
-            $(StatusStyleName::$name),+
-        ];
+/// Neutral style for a fresh profile and imported images.
+pub static PLAIN_STATUS_STYLE: LazyLock<StatusStyle> =
+    LazyLock::new(|| *StatusStyleName::PLAIN.style());
 
-        /// Built-in status style with this name.
-        pub fn status_style_by_name(name: StatusStyleName) -> &'static StatusStyle {
-            match name {
-                $(StatusStyleName::$name => &$style),+
-            }
-        }
-    };
-}
+/// A built-in status style, as its position in `presets.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StatusStyleName(usize);
 
-register_status_styles! {
+impl StatusStyleName {
     /// Neutral display without an image.
-    Plain => PLAIN_STATUS_STYLE,
-    Hills => HILLS,
-    YolandaKokomi => yolanda::YOLANDA_KOKOMI,
-    YolandaNilou => yolanda::YOLANDA_NILOU,
-    YolandaRaiden => yolanda::YOLANDA_RAIDEN,
-    YolandaAcheron => yolanda::YOLANDA_ACHERON,
-    YolandaNahida => yolanda::YOLANDA_NAHIDA,
-    YolandaFugue => yolanda::YOLANDA_FUGUE,
-    YolandaAglaea => yolanda::YOLANDA_AGLAEA,
-    YolandaEvernight => yolanda::YOLANDA_EVERNIGHT,
-    YolandaYaoguang => yolanda::YOLANDA_YAOGUANG,
-    FurinaBalloon => contest::FURINA_BALLOON,
-    RosariaRuins => contest::ROSARIA_RUINS,
-    LumineCathedral => contest::LUMINE_CATHEDRAL,
-    AyakaMoonlit => contest::AYAKA_MOONLIT,
-    KeqingWedding => contest::KEQING_WEDDING,
-    BronyaSnow => contest::BRONYA_SNOW,
-    FuXuanStars => contest::FU_XUAN_STARS,
-    NahidaForest => contest::NAHIDA_FOREST,
-    FocalorsBlossom => contest::FOCALORS_BLOSSOM,
-    KiraraDelivery => contest::KIRARA_DELIVERY,
-    FurinaSky => contest::FURINA_SKY,
-    RuanMeiBlossom => contest::RUAN_MEI_BLOSSOM,
-    MavuikaRide => contest::MAVUIKA_RIDE,
-    CastoriceGarden => contest::CASTORICE_GARDEN,
-    YaeMist => contest::YAE_MIST,
-    ShenheLanterns => contest::SHENHE_LANTERNS,
-    FurinaDeep => contest::FURINA_DEEP,
-    KafkaRuins => contest::KAFKA_RUINS,
-    MarchShrine => contest::MARCH_SHRINE,
-    AcheronRain => contest::ACHERON_RAIN,
-    OdetteStars => contest::ODETTE_STARS,
-    YaoguangMasks => contest::YAOGUANG_MASKS,
-    JingliuMoon => contest::JINGLIU_MOON,
-    LumineStars => contest::LUMINE_STARS,
-    MarchMeteor => contest::MARCH_METEOR,
-    FuXuanOrbit => contest::FU_XUAN_ORBIT,
-    FireflyMeadow => contest::FIREFLY_MEADOW,
-    MualaniSky => contest::MUALANI_SKY,
-    AyakaFrost => contest::AYAKA_FROST,
-    RobinSnow => contest::ROBIN_SNOW,
-    MarchFireworks => contest::MARCH_FIREWORKS,
-    FireflySunrise => contest::FIREFLY_SUNRISE,
-    FireflyDusk => contest::FIREFLY_DUSK,
-    CastoriceButterflies => contest::CASTORICE_BUTTERFLIES,
-    CastoriceRuins => contest::CASTORICE_RUINS,
-    TrailblazersOrbit => winners::TRAILBLAZERS_ORBIT,
-    CyreneBow => winners::CYRENE_BOW,
-    PearlWater => winners::PEARL_WATER,
-    StelleShards => winners::STELLE_SHARDS,
-    SparxieStage => winners::SPARXIE_STAGE,
-    KafkaCity => winners::KAFKA_CITY,
-    AglaeaMeadow => winners::AGLAEA_MEADOW,
-    CastoriceViolet => winners::CASTORICE_VIOLET,
-    CyreneFlowers => winners::CYRENE_FLOWERS,
-    RobinConcert => winners::ROBIN_CONCERT,
-    SparkleMaple => winners::SPARKLE_MAPLE,
-    AcheronEclipse => winners::ACHERON_ECLIPSE,
-    HuntersDaylight => winners::HUNTERS_DAYLIGHT,
-    LumineLinen => winners::LUMINE_LINEN,
+    pub const PLAIN: Self = Self(0);
+
+    /// Every preset with artwork, in gallery order.
+    pub fn artworks() -> impl Iterator<Item = Self> {
+        (1..PRESETS.len()).map(Self)
+    }
+
+    /// Kebab-case style name, such as `cyrene-bow`.
+    pub fn style_name_text(self) -> &'static str {
+        &PRESETS[self.0].0
+    }
+
+    /// Style with this kebab-case name, such as `cyrene-bow`.
+    pub fn status_style_from_text(text: &str) -> Option<Self> {
+        PRESETS.iter().position(|(id, _)| id == text).map(Self)
+    }
+
+    pub fn style(self) -> &'static StatusStyle {
+        &PRESETS[self.0].1
+    }
 }
 
 /// One color with its opacity.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct StyleTone(pub u32, pub f32);
 
 impl StyleTone {
@@ -110,24 +60,11 @@ impl StyleTone {
     /// Mix each red, green, blue and opacity value, from `self` at 0 to `to` at 1.
     fn blend(self, to: Self, progress: f32) -> Self {
         let mix = |from: f32, to: f32| from + (to - from) * progress;
-        let [_, red, green, blue] = self.0.to_be_bytes();
-        let [_, to_red, to_green, to_blue] = to.0.to_be_bytes();
-        let channel = |from: u8, to: u8| mix(from.into(), to.into()).round() as u8;
-        Self(
-            u32::from_be_bytes([
-                0,
-                channel(red, to_red),
-                channel(green, to_green),
-                channel(blue, to_blue),
-            ]),
-            mix(self.1, to.1),
-        )
+        let (from_bytes, to_bytes) = (self.0.to_be_bytes(), to.0.to_be_bytes());
+        let channels =
+            std::array::from_fn(|i| mix(from_bytes[i].into(), to_bytes[i].into()).round() as u8);
+        Self(u32::from_be_bytes(channels), mix(self.1, to.1))
     }
-}
-
-/// Opaque tone from a hex color.
-const fn solid(hex: u32) -> StyleTone {
-    StyleTone(hex, 1.0)
 }
 
 /// Colors of one status style.
@@ -153,103 +90,28 @@ pub struct StylePalette {
     pub date: StyleTone,
 }
 
-/// Colors shared by the light and dark preset palettes.
-struct PaletteColors {
-    background: u32,
-    panel: StyleTone,
-    // Main, muted, and faint text.
-    text: [u32; 3],
-    // OK, warning, and error indicators.
-    status: [u32; 3],
-    info: u32,
-    send: u32,
-}
-
-impl PaletteColors {
-    const fn dark(self) -> StylePalette {
-        let [text, muted, _] = self.text;
-        self.with_overlays([
-            StyleTone(self.background, 0.08),
-            StyleTone(muted, 0.24),
-            StyleTone(text, 0.14),
-        ])
-    }
-
-    const fn light(self) -> StylePalette {
-        let [text, _, _] = self.text;
-        self.with_overlays([
-            StyleTone(0xffffff, 0.0),
-            StyleTone(text, 0.16),
-            StyleTone(text, 0.12),
-        ])
-    }
-
-    const fn with_overlays(&self, [scrim, panel_border, track]: [StyleTone; 3]) -> StylePalette {
-        let [text, muted, faint] = self.text;
-        let [ok, warn, bad] = self.status;
-        StylePalette {
-            background: solid(self.background),
-            scrim,
-            panel: self.panel,
-            panel_border,
-            track,
-            text: solid(text),
-            muted: solid(muted),
-            faint: solid(faint),
-            ok: solid(ok),
-            warn: solid(warn),
-            bad: solid(bad),
-            info: solid(self.info),
-            receive: solid(self.info),
-            send: solid(self.send),
-            clock: solid(text),
-            date: solid(muted),
-        }
-    }
-}
-
 impl StylePalette {
     /// Colors between two palettes, for controls that stay in place while the wallpaper slides.
     pub fn blend(self, to: Self, progress: f32) -> Self {
-        let progress = progress.clamp(0., 1.);
-        macro_rules! blend_tones {
-            ($($tone:ident),+ $(,)?) => {
-                Self { $($tone: self.$tone.blend(to.$tone, progress)),+ }
-            };
+        let mix = |from: StyleTone, to| from.blend(to, progress.clamp(0., 1.));
+        Self {
+            background: mix(self.background, to.background),
+            scrim: mix(self.scrim, to.scrim),
+            panel: mix(self.panel, to.panel),
+            panel_border: mix(self.panel_border, to.panel_border),
+            track: mix(self.track, to.track),
+            text: mix(self.text, to.text),
+            muted: mix(self.muted, to.muted),
+            faint: mix(self.faint, to.faint),
+            ok: mix(self.ok, to.ok),
+            warn: mix(self.warn, to.warn),
+            bad: mix(self.bad, to.bad),
+            info: mix(self.info, to.info),
+            receive: mix(self.receive, to.receive),
+            send: mix(self.send, to.send),
+            clock: mix(self.clock, to.clock),
+            date: mix(self.date, to.date),
         }
-        blend_tones!(
-            background,
-            scrim,
-            panel,
-            panel_border,
-            track,
-            text,
-            muted,
-            faint,
-            ok,
-            warn,
-            bad,
-            info,
-            receive,
-            send,
-            clock,
-            date,
-        )
-    }
-
-    const fn with_clock(mut self, clock: u32) -> Self {
-        self.clock = solid(clock);
-        self
-    }
-
-    const fn with_date(mut self, date: u32) -> Self {
-        self.date = solid(date);
-        self
-    }
-
-    const fn with_receive(mut self, receive: u32) -> Self {
-        self.receive = solid(receive);
-        self
     }
 }
 
@@ -267,21 +129,25 @@ pub struct StyleType {
 }
 
 /// Vertical place of a block in a panel area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub enum StyleAnchor {
+    #[default]
     Top,
     Bottom,
 }
 
 /// Panel group: the host cards, or the services, disks, and tailnet panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
 pub enum PanelGroup {
+    #[default]
     Hosts,
     Others,
 }
 
 /// One side area of the screen: a column at the left or the right edge.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct StyleArea {
     /// Part of the window width, from 0 to 1. Zero: no area.
     pub width: f32,
@@ -293,14 +159,6 @@ pub struct StyleArea {
     pub panels: StyleAnchor,
 }
 
-/// An empty side area.
-pub(super) const NO_AREA: StyleArea = StyleArea {
-    width: 0.0,
-    clock: None,
-    groups: &[],
-    panels: StyleAnchor::Top,
-};
-
 /// Where the clock and the panels go.
 #[derive(Clone, Copy, Debug)]
 pub enum StyleArrangement {
@@ -311,36 +169,6 @@ pub enum StyleArrangement {
     Sides { left: StyleArea, right: StyleArea },
 }
 
-/// Assign the clock and two widget groups to the three corners below or beside the toolbar.
-const fn corner_arrangement(
-    clock: StyleAnchor,
-    left_group: PanelGroup,
-    [left_width, right_width]: [f32; 2],
-) -> StyleArrangement {
-    let (left_groups, right_groups): (&[_], &[_]) = match left_group {
-        PanelGroup::Hosts => (&[PanelGroup::Hosts], &[PanelGroup::Others]),
-        PanelGroup::Others => (&[PanelGroup::Others], &[PanelGroup::Hosts]),
-    };
-    let left_panels = match clock {
-        StyleAnchor::Top => StyleAnchor::Bottom,
-        StyleAnchor::Bottom => StyleAnchor::Top,
-    };
-    StyleArrangement::Sides {
-        left: StyleArea {
-            width: left_width,
-            clock: Some(clock),
-            groups: left_groups,
-            panels: left_panels,
-        },
-        right: StyleArea {
-            width: right_width,
-            clock: None,
-            groups: right_groups,
-            panels: StyleAnchor::Bottom,
-        },
-    }
-}
-
 /// One status style: palette, type, and arrangement.
 #[derive(Clone, Copy, Debug)]
 pub struct StatusStyle {
@@ -349,112 +177,210 @@ pub struct StatusStyle {
     pub arrangement: StyleArrangement,
 }
 
-impl StatusStyleName {
-    /// Kebab-case style name, such as `cyrene-bow`.
-    pub fn style_name_text(self) -> &'static str {
-        static NAMES: OnceLock<Vec<String>> = OnceLock::new();
-        let names = NAMES.get_or_init(|| {
-            ALL_STATUS_STYLES
-                .iter()
-                .map(|name| match serde_json::to_value(name) {
-                    Ok(serde_json::Value::String(text)) => text,
-                    other => unreachable!("{name:?} must serialize as a string, not {other:?}"),
-                })
-                .collect()
-        });
-        &names[self as usize]
-    }
+#[derive(Deserialize)]
+struct PresetFile {
+    preset: Vec<PresetRow>,
+}
 
-    /// Style with this kebab-case name, such as `cyrene-bow`.
-    pub fn status_style_from_text(text: &str) -> Option<Self> {
-        static STYLES: OnceLock<HashMap<&'static str, StatusStyleName>> = OnceLock::new();
-        STYLES
-            .get_or_init(|| {
-                ALL_STATUS_STYLES
-                    .into_iter()
-                    .map(|name| (name.style_name_text(), name))
-                    .collect()
-            })
-            .get(text)
-            .copied()
+/// One preset as `presets.toml` writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetRow {
+    id: String,
+    #[serde(default)]
+    shade: Shade,
+    background: u32,
+    panel: StyleTone,
+    /// Main, muted and faint text.
+    text: [u32; 3],
+    /// OK, warning and error.
+    status: [u32; 3],
+    traffic: TrafficRow,
+    #[serde(default)]
+    overlays: OverlayRow,
+    #[serde(default)]
+    heading: HeadingRow,
+    font: FontRow,
+    layout: LayoutRow,
+}
+
+/// Selects the overlays of a preset that sets none.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Shade {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrafficRow {
+    info: u32,
+    send: u32,
+    /// Default: `info`.
+    receive: Option<u32>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlayRow {
+    scrim: Option<StyleTone>,
+    panel_border: Option<StyleTone>,
+    track: Option<StyleTone>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeadingRow {
+    /// Default: the main text color.
+    clock: Option<u32>,
+    /// Default: the muted text color.
+    date: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontRow {
+    face: Face,
+    #[serde(default)]
+    radius: f32,
+    clock_size: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Face {
+    Serif,
+    Sans,
+    /// Large sans clock and mono panel titles.
+    SansMono,
+    Mono,
+}
+
+/// The clock and one group are at the left edge, the other group is at the right.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayoutRow {
+    /// Width of the left and the right area.
+    widths: [f32; 2],
+    #[serde(default)]
+    clock: StyleAnchor,
+    #[serde(default)]
+    left: PanelGroup,
+}
+
+impl From<PresetRow> for StatusStyle {
+    fn from(row: PresetRow) -> Self {
+        let solid = |hex| StyleTone(hex, 1.0);
+        let [text, muted, faint] = row.text;
+        let [ok, warn, bad] = row.status.map(solid);
+        let [scrim, panel_border, track] = match row.shade {
+            Shade::Dark => [(row.background, 0.08), (muted, 0.24), (text, 0.14)],
+            Shade::Light => [(0xffffff, 0.0), (text, 0.16), (text, 0.12)],
+        }
+        .map(|(color, opacity)| StyleTone(color, opacity));
+        Self {
+            palette: StylePalette {
+                background: solid(row.background),
+                scrim: row.overlays.scrim.unwrap_or(scrim),
+                panel: row.panel,
+                panel_border: row.overlays.panel_border.unwrap_or(panel_border),
+                track: row.overlays.track.unwrap_or(track),
+                text: solid(text),
+                muted: solid(muted),
+                faint: solid(faint),
+                ok,
+                warn,
+                bad,
+                info: solid(row.traffic.info),
+                receive: solid(row.traffic.receive.unwrap_or(row.traffic.info)),
+                send: solid(row.traffic.send),
+                clock: solid(row.heading.clock.unwrap_or(text)),
+                date: solid(row.heading.date.unwrap_or(muted)),
+            },
+            kind: row.font.into(),
+            arrangement: row.layout.into(),
+        }
     }
 }
 
-impl StyleType {
-    const fn serif(clock_size: f32, radius: f32) -> Self {
+impl From<FontRow> for StyleType {
+    fn from(row: FontRow) -> Self {
+        let (clock_family, title_family, clock_size) = match row.face {
+            Face::Serif => (STATUS_SERIF_FONT_FAMILY, STATUS_SERIF_FONT_FAMILY, 112.),
+            Face::Sans => (STATUS_SANS_FONT_FAMILY, STATUS_SANS_FONT_FAMILY, 112.),
+            Face::SansMono => (STATUS_SANS_FONT_FAMILY, STATUS_MONO_FONT_FAMILY, 128.),
+            Face::Mono => (STATUS_MONO_FONT_FAMILY, STATUS_MONO_FONT_FAMILY, 112.),
+        };
         Self {
-            clock_family: STATUS_SERIF_FONT_FAMILY,
-            clock_size,
-            title_family: STATUS_SERIF_FONT_FAMILY,
-            title_semibold: false,
-            radius,
-        }
-    }
-
-    const fn sans(radius: f32) -> Self {
-        Self {
-            clock_size: 112.0,
-            title_family: STATUS_SANS_FONT_FAMILY,
-            radius,
-            ..SANS_TYPE
+            clock_family,
+            clock_size: row.clock_size.unwrap_or(clock_size),
+            title_family,
+            title_semibold: !matches!(row.face, Face::Serif),
+            radius: row.radius,
         }
     }
 }
 
-const MONO_TYPE: StyleType = StyleType {
-    clock_family: STATUS_MONO_FONT_FAMILY,
-    clock_size: 112.0,
-    title_family: STATUS_MONO_FONT_FAMILY,
-    title_semibold: true,
-    radius: 0.0,
-};
-
-const SANS_TYPE: StyleType = StyleType {
-    clock_family: STATUS_SANS_FONT_FAMILY,
-    clock_size: 128.0,
-    title_family: STATUS_MONO_FONT_FAMILY,
-    title_semibold: true,
-    radius: 8.0,
-};
-
-/// Matching left and right column widths for the personal favorite presets.
-const FAVORITE_CORNER_WIDTHS: [f32; 2] = [0.27; 2];
-
-/// Neutral palette for a fresh profile and imported images.
-pub const PLAIN_STATUS_STYLE: StatusStyle = StatusStyle {
-    palette: StylePalette {
-        background: solid(0x111b27),
-        panel: solid(0x172535),
-        scrim: StyleTone(0, 0.),
-        ..HILLS.palette
-    },
-    arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.30, 0.30]),
-    ..HILLS
-};
-
-/// Landscape palette with muted panels.
-const HILLS: StatusStyle = StatusStyle {
-    palette: StylePalette {
-        background: solid(0x10151c),
-        scrim: StyleTone(0x000000, 0.28),
-        panel: StyleTone(0x0c1016, 0.78),
-        panel_border: StyleTone(0xffffff, 0.10),
-        track: StyleTone(0xffffff, 0.10),
-        text: solid(0xeef1f4),
-        muted: solid(0x9aa4af),
-        faint: solid(0x5f6873),
-        ok: solid(0x3fb950),
-        warn: solid(0xd29922),
-        bad: solid(0xf85149),
-        info: solid(0x58a6ff),
-        receive: solid(0x58a6ff),
-        send: solid(0xbc8cff),
-        clock: solid(0xffffff),
-        date: solid(0xffffff),
-    },
-    kind: SANS_TYPE,
-    arrangement: corner_arrangement(StyleAnchor::Top, PanelGroup::Hosts, [0.25, 0.27]),
-};
+impl From<LayoutRow> for StyleArrangement {
+    fn from(row: LayoutRow) -> Self {
+        const HOSTS: &[PanelGroup] = &[PanelGroup::Hosts];
+        const OTHERS: &[PanelGroup] = &[PanelGroup::Others];
+        let (left_groups, right_groups) = match row.left {
+            PanelGroup::Hosts => (HOSTS, OTHERS),
+            PanelGroup::Others => (OTHERS, HOSTS),
+        };
+        Self::Sides {
+            left: StyleArea {
+                width: row.widths[0],
+                clock: Some(row.clock),
+                groups: left_groups,
+                panels: match row.clock {
+                    StyleAnchor::Top => StyleAnchor::Bottom,
+                    StyleAnchor::Bottom => StyleAnchor::Top,
+                },
+            },
+            right: StyleArea {
+                width: row.widths[1],
+                clock: None,
+                groups: right_groups,
+                panels: StyleAnchor::Bottom,
+            },
+        }
+    }
+}
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_the_ones_in_the_public_list_and_keep_the_middle_free() {
+        let list = include_str!("../../WALLPAPERS.md").lines();
+        let ids = list.filter_map(|line| line.strip_prefix("| `")?.split('`').next());
+        let presets: Vec<_> = StatusStyleName::artworks().collect();
+        let names: Vec<_> = presets.iter().map(|name| name.style_name_text()).collect();
+        assert_eq!(names, ids.collect::<Vec<_>>());
+        assert_eq!(StatusStyleName::PLAIN.style_name_text(), "plain");
+        assert_eq!(StatusStyleName::status_style_from_text("unknown"), None);
+        for name in presets {
+            let id = name.style_name_text();
+            assert_eq!(StatusStyleName::status_style_from_text(id), Some(name));
+            let StyleArrangement::Sides { left, right } = name.style().arrangement else {
+                panic!("{id} needs a corner layout");
+            };
+            assert!(left.width > 0. && right.width > 0., "{id}");
+            assert!(left.width + right.width <= 0.6, "{id} covers the middle");
+        }
+    }
+
+    #[test]
+    fn blended_palettes_start_and_end_at_their_wallpapers() {
+        let middle = StyleTone(0x000000, 0.0).blend(StyleTone(0xff8040, 1.0), 0.5);
+        assert_eq!(middle, StyleTone(0x804020, 0.5));
+        let [from, to] = [PRESETS[0].1.palette, PRESETS[1].1.palette];
+        assert_eq!(from.blend(to, 0.).text, from.text);
+        assert_eq!(from.blend(to, 7.).panel, to.panel);
+    }
+}

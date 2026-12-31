@@ -1,34 +1,31 @@
-//! Import editor for a local image and its panel layout.
-
-mod editor;
+//! Form to import a local image, or to edit its name and panel layout.
 
 use std::{future::Future, path::PathBuf};
 
 use anyhow::Context as _;
-use gpui::{App, AppContext as _, Context, Entity, EntityId, PathPromptOptions, Window};
+use gpui::{
+    App, AppContext as _, Context, Div, Entity, EntityId, PathPromptOptions, Window, div,
+    prelude::*, px, rgb,
+};
 
-use super::{PickerInput, PickerPage, StatusPicker, StatusPickerEvent};
+use super::{InputKind, PickerInput, PickerPage, StatusPicker, StatusPickerEvent, controls::*};
 use crate::{
     config::{ImportedWallpaper, check_image_name},
     wallpaper::import::{ImageId, PanelAppearance, PanelPlacement, WallpaperId},
 };
 
-/// Unsaved inputs kept when you return from the wallpaper preview.
-pub(super) struct WallpaperImportForm {
-    existing: Option<ImageId>,
+/// Unsaved inputs. They stay while the preview is open.
+pub(super) struct ImportForm {
+    /// The saved image that the form edits.
+    pub(super) existing: Option<ImageId>,
     path: Entity<PickerInput>,
     name: Entity<PickerInput>,
     placement: PanelPlacement,
     appearance: PanelAppearance,
 }
 
-impl WallpaperImportForm {
-    /// True when the form edits a saved wallpaper.
-    pub(super) fn is_edit(&self) -> bool {
-        self.existing.is_some()
-    }
-
-    fn draft(&self, imports: &[ImportedWallpaper], cx: &App) -> anyhow::Result<ImportedWallpaper> {
+impl ImportForm {
+    fn draft(&self, images: &[ImportedWallpaper], cx: &App) -> anyhow::Result<ImportedWallpaper> {
         let path = self.path.read(cx).picker_input_text();
         anyhow::ensure!(
             !path.is_empty(),
@@ -38,7 +35,7 @@ impl WallpaperImportForm {
         check_image_name(name).context("wallpaper name")?;
         let id = self
             .existing
-            .unwrap_or_else(|| ImageId::from_image_name(name, imports));
+            .unwrap_or_else(|| ImageId::from_image_name(name, images));
         Ok(ImportedWallpaper {
             id,
             // The ID is the default name.
@@ -51,48 +48,42 @@ impl WallpaperImportForm {
 }
 
 impl StatusPicker {
-    /// Open the editor with a blank import or the selected wallpaper's settings.
+    /// Opens a blank form, or one with the settings of a saved image.
     pub(super) fn open_import_form(
         &mut self,
-        wallpaper: Option<WallpaperId>,
+        image: Option<&ImportedWallpaper>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let existing = wallpaper
-            .and_then(|id| id.find_imported_wallpaper(&self.wallpapers.images))
-            .cloned();
-        self.set_page(PickerPage::Import, window, cx);
-        let [path, name] = [
-            ("Image file", "/path/to/image.jpg"),
-            ("Wallpaper name", "Display name"),
-        ]
-        .map(|(label, placeholder)| cx.new(|cx| PickerInput::new(label, placeholder, false, cx)));
-        if let Some(entry) = &existing {
-            for (field, text) in [
-                (&path, entry.path.to_string_lossy().into_owned()),
-                (&name, entry.wallpaper_name().to_owned()),
-            ] {
-                field.update(cx, |field, cx| field.set_picker_input(text, window, cx));
-            }
-        }
-        self.import = Some(WallpaperImportForm {
-            existing: existing.as_ref().map(|entry| entry.id),
-            path,
-            name,
-            placement: existing
-                .as_ref()
-                .map(|entry| entry.placement)
-                .unwrap_or_default(),
-            appearance: existing
-                .as_ref()
-                .map(|entry| entry.appearance)
-                .unwrap_or_default(),
+        let mut input = |label, hint, text| {
+            cx.new(|cx| PickerInput::new(label, hint, InputKind::Text, text, cx))
+        };
+        let path = image.map(|image| image.path.to_string_lossy().into_owned());
+        let name = image.map(|image| image.wallpaper_name().to_owned());
+        let (placement, appearance) = image.map_or_else(Default::default, |image| {
+            (image.placement, image.appearance)
         });
+        let form = ImportForm {
+            existing: image.map(|image| image.id),
+            path: input("Image file", "/path/to/image.jpg", path.unwrap_or_default()),
+            name: input("Wallpaper name", "Display name", name.unwrap_or_default()),
+            placement,
+            appearance,
+        };
+        self.set_page(PickerPage::Import(form), window, cx);
+    }
+
+    fn import_form(&self) -> Option<&ImportForm> {
+        if let PickerPage::Import(form) = &self.page {
+            Some(form)
+        } else {
+            None
+        }
     }
 
     /// Identify the current wallpaper import form by its path input.
     pub(crate) fn wallpaper_import_form_id(&self) -> Option<EntityId> {
-        self.import.as_ref().map(|form| form.path.entity_id())
+        self.import_form().map(|form| form.path.entity_id())
     }
 
     /// Capture the platform's active window before waiting for the image path.
@@ -106,10 +97,8 @@ impl StatusPicker {
             prompt: Some("Choose wallpaper".into()),
         });
         async move {
-            result
-                .await
-                .context("file picker closed")?
-                .map(|paths| paths.and_then(|paths| paths.into_iter().next()))
+            let paths = result.await.context("file picker closed")??;
+            Ok(paths.and_then(|paths| paths.into_iter().next()))
         }
     }
 
@@ -138,58 +127,164 @@ impl StatusPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = &self.import else { return };
-        if form.path.entity_id() != form_id {
+        let form = self.import_form();
+        let Some(form) = form.filter(|form| form.path.entity_id() == form_id) else {
             return;
-        }
-        match chosen {
-            Ok(Some(path)) => {
-                let Some(text) = path.to_str() else {
-                    self.set_save_error(
-                        Some("image path contains unsupported characters".into()),
-                        cx,
-                    );
-                    return;
-                };
-                form.path.update(cx, |path, cx| {
-                    path.set_picker_input(text.to_owned(), window, cx)
-                });
-                if form.name.read(cx).picker_input_text().is_empty() {
-                    let name = path
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("Wallpaper");
-                    form.name.update(cx, |input, cx| {
-                        input.set_picker_input(name.to_owned(), window, cx)
-                    });
-                }
-                form.name
-                    .update(cx, |name, cx| name.focus_picker_input(window, cx));
-                self.set_save_error(None, cx);
+        };
+        let path = match chosen {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                let path = form.path.clone();
+                path.update(cx, |path, cx| path.focus_picker_input(window, cx));
+                return;
             }
-            Ok(None) => form
-                .path
-                .update(cx, |path, cx| path.focus_picker_input(window, cx)),
-            Err(error) => self.set_save_error(
-                Some(format!(
-                    "Could not open the file picker. Enter the image path. {error:#}"
-                )),
-                cx,
-            ),
-        }
+            Err(error) => {
+                let problem = "Could not open the file picker. Enter the image path.";
+                self.set_save_error(Some(format!("{problem} {error:#}")), cx);
+                return;
+            }
+        };
+        let Some(text) = path.to_str() else {
+            let problem = "image path contains unsupported characters";
+            self.set_save_error(Some(problem.into()), cx);
+            return;
+        };
+        form.path.update(cx, |input, cx| {
+            input.set_picker_input(text.to_owned(), cx);
+        });
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        form.name.update(cx, |input, cx| {
+            if input.picker_input_text().is_empty() {
+                input.set_picker_input(stem.unwrap_or("Wallpaper").to_owned(), cx);
+            }
+            input.focus_picker_input(window, cx);
+        });
+        self.set_save_error(None, cx);
     }
 
     fn preview_import(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.import else { return };
-        match form.draft(&self.wallpapers.images, cx) {
-            Ok(draft) => {
-                self.set_save_error(None, cx);
-                cx.emit(StatusPickerEvent::Preview {
-                    wallpaper: WallpaperId::Imported(draft.id),
-                    draft: Some(draft),
-                });
-            }
-            Err(error) => self.set_save_error(Some(format!("{error:#}")), cx),
+        let Some(form) = self.import_form() else {
+            return;
+        };
+        let draft = form.draft(&self.config.wallpapers.images, cx);
+        self.save_error = draft.as_ref().err().map(|error| format!("{error:#}"));
+        if let Ok(draft) = draft {
+            cx.emit(StatusPickerEvent::Preview {
+                wallpaper: WallpaperId::Imported(draft.id),
+                draft: Some(draft),
+            });
         }
+        cx.notify();
     }
+
+    pub(super) fn import_editor(&self, form: &ImportForm, cx: &mut Context<Self>) -> Div {
+        let placements = [
+            (PanelPlacement::Bottom, "Bottom"),
+            (PanelPlacement::Left, "Left"),
+            (PanelPlacement::Right, "Right"),
+            (PanelPlacement::Split, "Split"),
+        ];
+        let placements = import_options(placements, form.placement, |form| &mut form.placement, cx);
+        let appearances = [
+            (PanelAppearance::Glass, "Glass"),
+            (PanelAppearance::Opaque, "Opaque"),
+        ];
+        let appearances = import_options(
+            appearances,
+            form.appearance,
+            |form| &mut form.appearance,
+            cx,
+        );
+        let browse = button(
+            "browse-wallpaper",
+            "Browse local files…",
+            ButtonTone::Normal,
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusPickerEvent::Browse)));
+        let preview = button("preview-import", "Preview wallpaper", ButtonTone::Primary)
+            .on_click(cx.listener(|picker, _, _, cx| picker.preview_import(cx)));
+        let image = picker_column()
+            .gap_4()
+            .child(semibold("Local image").text_lg())
+            .child(
+                field_label("Image file")
+                    .child(form.path.clone())
+                    .child(browse)
+                    .child(settings_help(
+                        "Choose a PNG or JPEG, or enter its path. Keep the file at this location.",
+                    )),
+            )
+            .child(field_label("Wallpaper name").child(form.name.clone()));
+        let panel = picker_column()
+            .gap_4()
+            .border_t_1()
+            .border_color(rgb(PICKER_BORDER))
+            .pt_5()
+            .child(semibold("Status panel").text_lg())
+            .child(settings_help(
+                "Choose where the status panel appears and how it looks.",
+            ))
+            .child(field_label("Placement").child(placements))
+            .child(field_label("Appearance").child(appearances));
+        let fields = picker_column()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
+            .gap_5()
+            .p_5()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(PICKER_BORDER))
+            .bg(rgb(PICKER_SURFACE))
+            .child(image)
+            .child(panel);
+        let actions = div()
+            .flex()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
+            .justify_end()
+            .child(preview);
+        picker_column()
+            .min_h_0()
+            .flex_1()
+            .child(
+                scroll_area("wallpaper-editor-fields", &self.scroll)
+                    .p_5()
+                    .child(fields),
+            )
+            .child(picker_scroll_bar("import-scroll-bar", &self.scroll))
+            // Keep the action visible when tabbing through a short window.
+            .child(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(PICKER_BORDER))
+                    .px_5()
+                    .py_3()
+                    .child(actions),
+            )
+    }
+}
+
+fn import_options<T: Copy + PartialEq + 'static>(
+    options: impl IntoIterator<Item = (T, &'static str)>,
+    selected: T,
+    field: fn(&mut ImportForm) -> &mut T,
+    cx: &mut Context<StatusPicker>,
+) -> Div {
+    wrapping_picker_row().children(options.into_iter().map(|(value, label)| {
+        choice_button(label, label, value == selected).on_click(cx.listener(
+            move |picker, _, _, cx| {
+                if let PickerPage::Import(form) = &mut picker.page {
+                    *field(form) = value;
+                    cx.notify();
+                }
+            },
+        ))
+    }))
+}
+
+fn field_label(label: &'static str) -> Div {
+    picker_column().gap_2().child(div().child(label))
 }

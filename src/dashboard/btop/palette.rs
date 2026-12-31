@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn btop_dark_palette_preserves_the_existing_glass_and_ink() {
-        let style = PLAIN_STATUS_STYLE;
+        let style = *PLAIN_STATUS_STYLE;
         let palette = BtopPalette::from_wallpaper(style);
         let original = StatusTheme(style.palette);
         assert_eq!(palette.surface, original.background().alpha(0.96));
