@@ -158,7 +158,7 @@ pub(super) fn run() {
 
     if args.check_t3_usage {
         if let Err(error) = t3_usage_config(args.config.as_deref())
-            .and_then(crate::metrics::agent_usage::check_t3_usage)
+            .and_then(|config| crate::metrics::agent_usage::check_t3_usage(&config))
         {
             log::error!("{error:#}");
             std::process::exit(2);
@@ -268,7 +268,7 @@ fn pair_t3_usage(config: Option<&std::path::Path>, server: usize) -> anyhow::Res
         code.len() <= 8192 && !code.trim().is_empty(),
         "Supply one pairing code on stdin."
     );
-    crate::metrics::agent_usage::pair_t3_usage(usage, server, code.trim())?;
+    crate::metrics::agent_usage::pair_t3_usage(&usage, server, code.trim())?;
     println!("T3 usage paired with automatic renewal.");
     Ok(())
 }

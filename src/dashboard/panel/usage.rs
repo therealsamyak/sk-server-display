@@ -8,7 +8,9 @@ use crate::dashboard::elements::{
     centered_row, colored, panel_button, rest_of_row, scroll_area, status_column, status_text,
 };
 use crate::dashboard::theme::{Scale, StatusTheme};
-use crate::metrics::agent_usage::{Tokens, UsageRange, UsageReading, UsageSummary, range_total};
+use crate::metrics::agent_usage::{
+    LocalRecords, Tokens, UsageHistory, UsageRange, UsageSummary, range_total,
+};
 use chart::{CHART_HEIGHT, MIN_CHART_HEIGHT, Series, daily_chart, usage_sparkline};
 
 mod chart;
@@ -112,8 +114,8 @@ fn provider_series(text: Hsla, data: &UsageSummary) -> Vec<Series> {
 /// Name of the only series when no token has a known provider.
 const ALL_MODELS: &str = "All models";
 
-fn usage_note(reading: &UsageReading, data: &UsageSummary) -> Option<&'static str> {
-    if matches!(reading, UsageReading::Local(_)) && data.incomplete {
+fn usage_note(data: &UsageSummary) -> Option<&'static str> {
+    if data.history == UsageHistory::Local(LocalRecords::Incomplete) {
         Some("Some local session records could not be verified.")
     } else if range_total(&data.days) == 0 {
         Some("No usage in this range")
@@ -124,13 +126,12 @@ fn usage_note(reading: &UsageReading, data: &UsageSummary) -> Option<&'static st
 
 pub(super) fn usage_panel(
     view: &FeedView,
-    range: UsageRange,
-    reading: Option<&UsageReading>,
+    reading: Option<&Result<Box<UsageSummary>, &'static str>>,
 ) -> Div {
+    let range = view.usage_range;
     match view.mode {
         PanelMode::Card { .. } => {
-            let data = reading.and_then(|reading| reading.summary().ok());
-            let Some(data) = data else {
+            let Some(Ok(data)) = reading else {
                 let fact = format!("Unavailable · {}", range.label());
                 return view.panel_frame(None, Some(fact), None);
             };
@@ -147,11 +148,9 @@ pub(super) fn usage_panel(
                 status_column()
                     .child(status_text((view.s)(LABEL_SIZE), view.theme.muted()).child(text))
             };
-            let content = match reading.map(|reading| (reading, reading.summary())) {
-                Some((reading, Ok(data))) => {
-                    usage_details(view, data, usage_note(reading, data), expanded)
-                }
-                Some((_, Err(error))) => message(error),
+            let content = match reading {
+                Some(Ok(data)) => usage_details(view, data, usage_note(data), expanded),
+                Some(Err(error)) => message(error),
                 None => message("Loading usage…"),
             };
             let column = status_column()
@@ -301,29 +300,26 @@ fn token_type_bar(s: Scale, theme: StatusTheme, types: Tokens) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::agent_usage::UsageHistory;
 
-    fn summary([codex, claude, antigravity]: [u64; 3], incomplete: bool) -> UsageSummary {
+    fn summary([codex, claude, antigravity]: [u64; 3]) -> UsageSummary {
         UsageSummary {
             hourly_start: None,
-            history: UsageHistory::Local,
+            history: UsageHistory::Proxy,
             start: time::macros::date!(2026 - 12 - 19),
             days: vec![10; 7],
             codex: vec![codex; 7],
             claude: vec![claude; 7],
             antigravity: vec![antigravity; 7],
             tokens: None,
-            incomplete,
         }
     }
 
     #[test]
     fn only_local_read_errors_warn_about_unreadable_sessions() {
-        let data = summary([1, 0, 0], true);
-        let local = UsageReading::Local(data.clone());
-        assert!(usage_note(&local, &data).is_some());
-        let proxy = UsageReading::Proxy(Ok(data.clone()));
-        assert_eq!(usage_note(&proxy, &data), None);
+        let mut data = summary([1, 0, 0]);
+        assert_eq!(usage_note(&data), None);
+        data.history = UsageHistory::Local(LocalRecords::Incomplete);
+        assert!(usage_note(&data).is_some());
     }
 
     #[test]
@@ -354,7 +350,7 @@ mod tests {
             ([0, 0, 4], &[("Gemini", 4), ("Other", 6)]),
             ([0, 0, 0], &[(ALL_MODELS, 10)]),
         ] {
-            let series = provider_series(gpui::white(), &summary(named, false));
+            let series = provider_series(gpui::white(), &summary(named));
             let series: Vec<_> = series.iter().map(|one| (one.name, one.days[0])).collect();
             assert_eq!(series, expected);
         }

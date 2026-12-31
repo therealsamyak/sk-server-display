@@ -8,9 +8,10 @@
 use crate::dashboard::format::DisplayFormats;
 use crate::dashboard::redraw::StatusRedrawTimer;
 use crate::dashboard::theme::{Scale, StatusLayout, StatusTheme};
+use crate::metrics::agent_usage::UsageRange;
 use crate::metrics::{
-    DetailWatchGuard, FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed,
-    StatusFeedUpdated,
+    DetailWatchGuard, FeedData, FeedFreshness, FeedId, HostDetail, StatusBoard, StatusCollector,
+    StatusFeed, StatusFeedUpdated,
 };
 use crate::platform::LocalBatteryStatus;
 use crate::wallpaper::StatusStyle;
@@ -105,7 +106,9 @@ impl FeedPanelView {
         let mode = PanelMode::Expanded(ExpandedPanel {
             scroll: ScrollHandle::new(),
             usage_day: None,
-            _cores: board.update(cx, |board, cx| board.watch_cores(feed, cx)),
+            _cores: board.update(cx, |board, cx| {
+                board.watch_host_detail(feed, HostDetail::Cores, cx)
+            }),
         });
         Self {
             mode,
@@ -187,7 +190,7 @@ impl Render for FeedPanelView {
         let Some(feed) = board.status_feed(self.feed) else {
             return div();
         };
-        let (freshness, next_change) = board.feed_freshness(feed);
+        let (freshness, next_change) = feed.feed_freshness();
         if let Some(change) = next_change {
             self.redraw.redraw_after(change);
         }
@@ -199,6 +202,7 @@ impl Render for FeedPanelView {
             theme,
             values: if stale { theme.dimmed() } else { theme },
             feeds: board.status_feeds(),
+            usage_range: board.usage_range(cx),
             feed,
             freshness,
             mode: &self.mode,
@@ -222,6 +226,7 @@ struct FeedView<'a> {
     /// Colors of the readings. They are gray while the feed is stale.
     values: StatusTheme,
     feeds: &'a [StatusFeed],
+    usage_range: UsageRange,
     feed: &'a StatusFeed,
     freshness: FeedFreshness,
     mode: &'a PanelMode,
@@ -237,13 +242,10 @@ struct FeedView<'a> {
 impl FeedView<'_> {
     fn feed_card(&self) -> Div {
         match (&self.feed.spec.collector, self.reading()) {
-            (StatusCollector::Usage(usage), reading) => {
-                let reading = match reading {
-                    Some(FeedData::Usage(reading)) => Some(&**reading),
-                    _ => None,
-                };
-                usage::usage_panel(self, usage.range, reading)
+            (StatusCollector::Usage(_), Some(FeedData::Usage(reading))) => {
+                usage::usage_panel(self, Some(reading))
             }
+            (StatusCollector::Usage(_), _) => usage::usage_panel(self, None),
             (_, Some(FeedData::Host(host))) => host::host_panel(self, host),
             (_, Some(FeedData::HostPresence(host))) => host::presence_panel(self, host),
             (_, Some(FeedData::Services(services))) => services::services_panel(self, services),

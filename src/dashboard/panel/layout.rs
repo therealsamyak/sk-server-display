@@ -64,7 +64,7 @@ pub fn expanded_panel_height(feed: &StatusFeed, layout: StatusLayout) -> f32 {
         (StatusCollector::Kuma(_), _) => 144.,
         (StatusCollector::Usage(_), _) => framed_height(USAGE_FRAME, USAGE_DETAIL_HEIGHT),
         (collector, Some(FeedData::Host(host))) => {
-            let has_battery = matches!(collector, StatusCollector::Local(_));
+            let has_battery = matches!(collector, StatusCollector::Local);
             framed_height(LIST_FRAME, host_detail_height(host, has_battery))
         }
         _ => 368.,
@@ -82,9 +82,7 @@ pub fn side_panel_height(
 ) -> f32 {
     match (&feed.spec.collector, feed.latest_reading()) {
         (
-            StatusCollector::Glances(_)
-            | StatusCollector::Local(_)
-            | StatusCollector::TailnetHost(_),
+            StatusCollector::Glances(_) | StatusCollector::Local | StatusCollector::TailnetHost(_),
             _,
         ) => HOST_CARD_HEIGHT,
         (StatusCollector::Kuma(_), _) if lists_failures => {

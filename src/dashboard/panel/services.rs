@@ -36,7 +36,7 @@ pub(super) fn services_panel(view: &FeedView, services: &[ServiceHealth]) -> Div
     match view.mode {
         PanelMode::Card { lists_failures } => {
             let strip = view.feed.service_summary();
-            let strip = strip.map(|states| heartbeat_strip(view, states));
+            let strip = strip.map(|states| heartbeat_strip(view, &states));
             let failing = failing_services(services);
             if failing.is_empty() || !lists_failures {
                 return view.panel_frame(strip, fact, None);

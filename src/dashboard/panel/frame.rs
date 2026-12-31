@@ -109,8 +109,8 @@ impl FeedView<'_> {
     }
 
     fn btop_button(&self) -> Option<impl IntoElement> {
-        let shows_btop = self.feed.spec.collector.shows_host_btop()
-            && matches!(self.reading(), Some(FeedData::Host(_)));
+        let shows_btop =
+            self.feed.spec.show_btop && matches!(self.reading(), Some(FeedData::Host(_)));
         shows_btop.then(|| {
             let button = panel_button(self.s, "open-btop", TITLE_ROW_HEIGHT);
             outlined_panel_button(button, self.theme, (self.s)(self.style.kind.radius))
@@ -149,7 +149,7 @@ impl FeedView<'_> {
         let note = missing_data_note(self.s, self.theme, text, error);
         let body = match (&self.feed.spec.collector, self.mode) {
             (StatusCollector::Kuma(_), PanelMode::Card { .. }) => None,
-            (StatusCollector::Glances(_) | StatusCollector::Local(_), PanelMode::Card { .. }) => {
+            (StatusCollector::Glances(_) | StatusCollector::Local, PanelMode::Card { .. }) => {
                 self.battery_label().or(error_line)
             }
             (StatusCollector::TailnetHost(_), _) => error_line.or(Some(note)),

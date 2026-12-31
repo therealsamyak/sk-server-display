@@ -202,7 +202,11 @@ impl StatusView {
     fn hides_empty_usage(&self, feed: &StatusFeed) -> bool {
         matches!(feed.spec.collector, StatusCollector::Usage(_))
             && self.details.expanded_session(feed.id).is_none()
-            && !matches!(feed.latest_reading(), Some(FeedData::Usage(usage)) if !usage.is_empty())
+            && match feed.latest_reading() {
+                Some(FeedData::Usage(Ok(usage))) => usage.is_empty(),
+                Some(FeedData::Usage(Err(_))) => false,
+                _ => true,
+            }
     }
 
     /// Whether the collapsed card of a feed shows its failing services.
@@ -243,7 +247,7 @@ impl StatusView {
         let id = feed.id;
         let collapsed_height = || {
             let board = self.board.read(cx);
-            let (freshness, _) = board.feed_freshness(feed);
+            let (freshness, _) = feed.feed_freshness();
             let lists_failures = self.lists_failures(feed);
             side_panel_height(board.status_feeds(), feed, freshness, lists_failures)
         };
@@ -395,7 +399,7 @@ impl StatusView {
         .collect();
         let board = self.board.read(cx);
         for feed in board.status_feeds() {
-            let (freshness, next_change) = board.feed_freshness(feed);
+            let (freshness, next_change) = feed.feed_freshness();
             if let Some(change) = next_change {
                 self.redraw.redraw_after(change);
             }
@@ -466,7 +470,7 @@ impl StatusView {
             );
             match &feed.spec.collector {
                 StatusCollector::Glances(_)
-                | StatusCollector::Local(_)
+                | StatusCollector::Local
                 | StatusCollector::TailnetHost(_) => host_panels.push(panel),
                 StatusCollector::Kuma(_) | StatusCollector::Usage(_) => service_panels.push(panel),
                 StatusCollector::Scrutiny(_) | StatusCollector::Tailscale(_) => {

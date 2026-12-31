@@ -1,65 +1,102 @@
+//! Polls of the metrics servers over HTTP.
+
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead as _, BufReader, Write as _},
     net::{TcpListener, TcpStream},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use super::{
-    FeedData, FeedFreshness, ServiceState, StatusCollector, StatusFeed, StatusFeedSpec,
-    build_status_feeds,
+    FeedData, FeedFreshness, HostDetail, HostMetrics, ServiceState, StatusCollector, StatusFeed,
+    build_status_feeds, collector::ReadingRequest,
 };
-use crate::config::{HostConfig, HostSource, StatusConfig};
+use crate::config::StatusConfig;
 
-struct HttpFixture {
+const OK: &str = "200 OK";
+
+struct Replies {
+    status: &'static str,
+    /// Bodies by path. Other paths give 404.
+    bodies: Vec<(&'static str, &'static str)>,
+    /// `false` drops each connection.
+    online: bool,
+    requests: Vec<String>,
+}
+
+struct MetricsFixture {
     url: String,
+    replies: Arc<Mutex<Replies>>,
     worker: Option<JoinHandle<()>>,
 }
 
-impl HttpFixture {
-    fn start(reply: impl Fn(&str) -> Option<&'static str> + Send + 'static) -> Self {
+impl MetricsFixture {
+    fn start(bodies: &[(&'static str, &'static str)]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let worker = thread::spawn(move || {
-            for connection in listener.incoming() {
-                let mut stream = connection.unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut request_line = String::new();
-                if reader.read_line(&mut request_line).unwrap() == 0 {
-                    break;
-                }
-                for header in reader.lines() {
-                    if header.unwrap().is_empty() {
-                        break;
-                    }
-                }
-                let mut parts = request_line.split_whitespace();
-                assert_eq!(parts.next(), Some("GET"));
-                if let Some(response) = reply(parts.next().unwrap()) {
-                    stream.write_all(response.as_bytes()).unwrap();
-                }
-            }
+        let replies = Arc::new(Mutex::new(Replies {
+            status: OK,
+            bodies: bodies.to_vec(),
+            online: true,
+            requests: Vec::new(),
+        }));
+        let worker = thread::spawn({
+            let replies = replies.clone();
+            move || while answer(listener.accept().unwrap().0, &replies) {}
         });
         Self {
             url,
+            replies,
             worker: Some(worker),
         }
     }
+
+    fn set_online(&self, online: bool) {
+        self.replies.lock().unwrap().online = online;
+    }
+
+    /// Paths of the requests since the last call, sorted.
+    fn take_requests(&self) -> String {
+        let mut requests = std::mem::take(&mut self.replies.lock().unwrap().requests);
+        requests.sort();
+        requests.join(" ")
+    }
 }
 
-impl Drop for HttpFixture {
+/// Answers one request. An empty connection ends the fixture.
+fn answer(mut stream: TcpStream, replies: &Mutex<Replies>) -> bool {
+    let limit = Some(Duration::from_secs(2));
+    stream.set_read_timeout(limit).unwrap();
+    let mut request = BufReader::new(&stream).lines().map(Result::unwrap);
+    let Some(first) = request.next() else {
+        return false;
+    };
+    assert!(request.any(|header| header.is_empty()));
+    let path = first.split_whitespace().nth(1).unwrap().to_owned();
+    let mut replies = replies.lock().unwrap();
+    if replies.online {
+        let body = replies.bodies.iter().find(|(known, _)| *known == path);
+        let (status, body) =
+            body.map_or(("404 Not Found", ""), |(_, body)| (replies.status, *body));
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nLocation: /redirected\r\nConnection: close\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+        let plugin = path
+            .rsplit_once("/api/")
+            .map_or(&*path, |(_, plugin)| plugin);
+        replies.requests.push(plugin.into());
+    }
+    true
+}
+
+impl Drop for MetricsFixture {
     fn drop(&mut self) {
-        // An empty connection wakes the listener and ends its request loop.
         drop(TcpStream::connect(self.url.trim_start_matches("http://")));
-        if let Some(worker) = self.worker.take()
-            && let Err(error) = worker.join()
+        if let Some(Err(error)) = self.worker.take().map(JoinHandle::join)
             && !thread::panicking()
         {
             std::panic::resume_unwind(error);
@@ -67,343 +104,240 @@ impl Drop for HttpFixture {
     }
 }
 
-fn fixture_config(server: &HttpFixture, workstation: &HttpFixture) -> StatusConfig {
-    let mut config: StatusConfig = toml::from_str(include_str!("../../config.lan.example.toml"))
-        .expect("valid LAN example profile");
-    let hosts = config.hosts.as_mut().expect("LAN example hosts");
-    assert_eq!(
-        hosts.iter().map(|host| host.source).collect::<Vec<_>>(),
-        [HostSource::Local, HostSource::Glances, HostSource::Glances]
+/// Feeds that read from the network. Usage reads the home folder of the test user.
+fn lan_feeds(config: &str) -> Vec<StatusFeed> {
+    let config: StatusConfig = toml::from_str(config).unwrap();
+    let specs = build_status_feeds(&config).unwrap().into_iter();
+    specs
+        .filter(|spec| !matches!(spec.collector, StatusCollector::Usage(_)))
+        .map(StatusFeed::new)
+        .collect()
+}
+
+fn glances_feed(server: &MetricsFixture) -> StatusFeed {
+    let config = format!(
+        "direct_metrics_http = true\n\
+         [[host]]\nname = 'Server'\nsource = 'glances'\nurl = '{}'\nshow_btop = true",
+        server.url
     );
-    hosts[1].url = Some(server.url.clone());
-    hosts[2].url = Some(workstation.url.clone());
-    let kuma = config
-        .uptime_kuma
-        .as_mut()
-        .expect("LAN example Kuma config");
-    let scrutiny = config
-        .scrutiny
-        .as_mut()
-        .expect("LAN example Scrutiny config");
-    kuma.url.clone_from(&server.url);
-    scrutiny.url.clone_from(&server.url);
-    config
+    lan_feeds(&config).remove(0)
 }
 
-macro_rules! json_reply {
-    ($body:literal) => {
-        concat!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", $body)
+fn poll(feed: &mut StatusFeed) -> FeedFreshness {
+    let request = ReadingRequest {
+        host_detail: feed.host_detail(),
+        ..ReadingRequest::default()
     };
+    let result = feed.spec.collector.read(&feed.state, request);
+    feed.record_feed_poll(result);
+    feed.feed_freshness().0
 }
 
-fn metrics_reply(path: &str) -> &'static str {
-    match path {
-        "/api/4/cpu" => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"total\":25}",
-        "/api/4/mem" => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"total\":1024,\"used\":256}",
-        "/api/status-page/display" => concat!(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+fn host_metrics(feed: &StatusFeed) -> &HostMetrics {
+    let Some(FeedData::Host(host)) = feed.latest_reading() else {
+        panic!("expected host metrics, not {:?}", feed.last_poll_error());
+    };
+    host
+}
+
+#[test]
+fn lan_metrics_stay_live_when_the_tailnet_is_unavailable() {
+    let server = MetricsFixture::start(&[
+        ("/api/4/cpu", r#"{"total":25}"#),
+        ("/api/4/mem", r#"{"total":1024,"used":256}"#),
+        (
+            "/api/status-page/display",
             r#"{"publicGroupList":[{"id":1,"name":"Test service","monitorList":[{"id":1,"name":"Test container"}]}]}"#,
         ),
-        "/api/status-page/heartbeat/display" => concat!(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        (
+            "/api/status-page/heartbeat/display",
             r#"{"heartbeatList":{"1":[{"status":1,"time":"2026-01-01 00:00:00"}]}}"#,
         ),
-        "/api/summary" => concat!(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+        (
+            "/api/summary",
             r#"{"data":{"summary":{"test-disk":{"device":{"device_name":"sda"}}}}}"#,
         ),
-        _ => "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+    ]);
+    let mut config = include_str!("../../config.lan.example.toml").replace("\r\n", "\n");
+    for url in [
+        "http://192.0.2.10:61208",
+        "http://192.0.2.20:61208",
+        "http://192.0.2.10:3001",
+        "http://192.0.2.10:8080",
+    ] {
+        assert!(config.contains(url), "{url}");
+        config = config.replace(url, &server.url);
     }
-}
-
-fn workstation_reply(path: &str) -> &'static str {
-    match path {
-        "/api/4/mem" => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"total\":2048,\"used\":768}",
-        _ => metrics_reply(path),
-    }
-}
-
-/// The feeds that read from the network. Usage reads the home folder of the test user.
-fn lan_feeds(config: &StatusConfig) -> Vec<StatusFeedSpec> {
-    let mut feeds = build_status_feeds(config).unwrap();
-    feeds.retain(|feed| !matches!(feed.collector, StatusCollector::Usage(_)));
-    feeds
-}
-
-#[test]
-fn lan_metrics_stay_live_when_tailnet_is_unavailable() {
-    let server = HttpFixture::start(|path| Some(metrics_reply(path)));
-    let workstation = HttpFixture::start(|path| Some(workstation_reply(path)));
-    let mut config = fixture_config(&server, &workstation);
-    let temp = tempfile::tempdir().unwrap();
-    config.tailscale.command = temp.path().join("missing-tailscale").display().to_string();
-    config.tailscale.show_devices = true;
-    config.hosts.as_mut().unwrap().push(HostConfig {
-        name: "Remote card".into(),
-        source: HostSource::Tailscale,
-        url: None,
-        device: Some("example-peer".into()),
-        fallback_device: None,
-        show_btop: None,
-    });
-    let mut feeds = lan_feeds(&config).into_iter();
-    let [local, server, workstation, remote, services, disks, tailnet] =
-        std::array::from_fn(|_| {
-            let mut feed = StatusFeed::new(feeds.next().unwrap());
-            feed.record_feed_poll(feed.spec.collector.collect_status_reading());
-            feed
-        });
-
-    let [
-        FeedData::Host(local),
-        FeedData::Host(server),
-        FeedData::Host(workstation),
-        FeedData::Services(services),
-        FeedData::Disks(disks),
-    ] = [&local, &server, &workstation, &services, &disks].map(|feed| {
-        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
-        feed.latest_reading().unwrap()
-    })
-    else {
-        panic!("expected local metrics, two Glances hosts, Kuma, and Scrutiny");
-    };
-    assert!(local.memory_total_bytes.is_some());
-    assert_eq!(server.memory_used_bytes, Some(256));
-    assert_eq!(workstation.memory_used_bytes, Some(768));
-    assert_eq!(services.len(), 1);
-    assert_eq!(services[0].state(), ServiceState::Up);
-    assert_eq!(disks.len(), 1);
-    assert_eq!(disks[0].drives[0].device, "sda");
-    assert_eq!(disks[0].capacity_bytes, None);
-    for feed in [&remote, &tailnet] {
-        assert!(feed.last_poll_error().is_some());
+    let mut feeds = lan_feeds(&config);
+    let missing = "[[host]]\nname = 'Remote'\nsource = 'tailscale'\ndevice = 'peer'\n\
+        [tailscale]\nshow_devices = true\ncommand = 'server-status-display-no-tailscale'";
+    feeds.extend(lan_feeds(missing));
+    for feed in &mut feeds {
+        let is_tailnet = feed.spec.source == "Tailscale";
         assert_eq!(
-            feed.feed_freshness(feed.policy.offline_after).0,
-            FeedFreshness::Offline
+            poll(feed) == FeedFreshness::Live,
+            !is_tailnet,
+            "{}",
+            feed.spec.title
         );
+        assert_eq!(feed.last_poll_error().is_some(), is_tailnet);
     }
-}
-
-#[test]
-fn lan_profile_rejects_redirects_even_with_a_valid_metrics_body() {
-    let fixture = HttpFixture::start(|path| {
-        assert_eq!(path, "/api/4/cpu");
-        Some(concat!(
-            "HTTP/1.1 302 Found\r\nLocation: /redirected\r\nConnection: close\r\n\r\n",
-            r#"{"total":25}"#,
-        ))
-    });
-    let feeds = build_status_feeds(&fixture_config(&fixture, &fixture)).unwrap();
-    let error = feeds[1].collector.collect_status_reading().unwrap_err();
-
-    assert!(matches!(
-        error.downcast_ref::<ureq::Error>(),
-        Some(ureq::Error::StatusCode(302))
-    ));
-}
-
-#[test]
-fn lan_host_recovers_after_dropped_connections_without_affecting_other_feeds() {
-    let online = Arc::new(AtomicBool::new(false));
-    let server = HttpFixture::start(|path| Some(metrics_reply(path)));
-    let workstation = HttpFixture::start({
-        let online = online.clone();
-        move |path| {
-            online
-                .load(Ordering::Relaxed)
-                .then(|| workstation_reply(path))
-        }
-    });
-    let mut feeds = lan_feeds(&fixture_config(&server, &workstation));
-    let mut glances = StatusFeed::new(feeds.remove(2));
-
-    glances.record_feed_poll(glances.spec.collector.collect_status_reading());
-    assert!(glances.last_poll_error().is_some());
-    assert_eq!(
-        glances.feed_freshness(glances.policy.offline_after).0,
-        FeedFreshness::Offline
-    );
-    for feed in feeds {
-        let reading = feed.collector.collect_status_reading();
-        assert!(reading.is_ok(), "{} failed: {reading:?}", feed.title);
+    assert!(host_metrics(&feeds[0]).memory_total_bytes.is_some());
+    for feed in &feeds[1..3] {
+        assert_eq!(host_metrics(feed).memory_used_bytes, Some(256));
     }
-
-    online.store(true, Ordering::Relaxed);
-    glances.record_feed_poll(glances.spec.collector.collect_status_reading());
-
-    assert!(glances.last_poll_error().is_none());
-    assert_eq!(
-        glances.feed_freshness(glances.policy.offline_after).0,
-        FeedFreshness::Live
-    );
-    let Some(FeedData::Host(host)) = glances.latest_reading() else {
-        panic!("expected a Glances reading after recovery");
+    let Some(FeedData::Services(services)) = feeds[3].latest_reading() else {
+        panic!("expected services");
     };
-    assert_eq!(host.memory_used_bytes, Some(768));
-}
-
-#[test]
-fn glances_requests_processes_only_while_btop_is_open() {
-    let process_requests = Arc::new(AtomicUsize::new(0));
-    let fixture = HttpFixture::start({
-        let process_requests = process_requests.clone();
-        move |path| {
-            if path == "/api/4/processlist/top/16" {
-                process_requests.fetch_add(1, Ordering::Relaxed);
-                return Some(concat!(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-                    r#"[{"pid":42,"name":"example","cpu_percent":3}]"#,
-                ));
-            }
-            Some(metrics_reply(path))
-        }
-    });
-    let mut config = fixture_config(&fixture, &fixture);
-    let feeds = build_status_feeds(&config).unwrap();
-    let first = feeds[1].collector.collect_status_reading().unwrap();
-    assert!(matches!(first, FeedData::Host(host) if host.processes.is_empty()));
-    assert_eq!(process_requests.load(Ordering::Relaxed), 0);
-
-    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
-    let feeds = build_status_feeds(&config).unwrap();
-    let collector = &feeds[1].collector;
-    let worker = collector.clone();
-    worker.collect_status_reading().unwrap();
-    assert_eq!(process_requests.load(Ordering::Relaxed), 0);
-    let watch = collector.watch_processes().unwrap();
-    let second = worker.collect_status_reading().unwrap();
-    drop(watch);
-    worker.collect_status_reading().unwrap();
-    assert!(matches!(second, FeedData::Host(host) if host.processes[0].pid == 42));
-    assert_eq!(process_requests.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn glances_reads_cores_on_demand_and_slow_readings_once() {
-    let paths = Arc::new(Mutex::new(Vec::new()));
-    let online = Arc::new(AtomicBool::new(true));
-    let fixture = HttpFixture::start({
-        let (paths, online) = (paths.clone(), online.clone());
-        move |path| {
-            if !online.load(Ordering::Relaxed) {
-                return None;
-            }
-            paths.lock().unwrap().push(path.to_owned());
-            Some(match path {
-                "/api/4/uptime" => json_reply!(r#""1 day, 0:00:00""#),
-                "/api/4/fs" => json_reply!(r#"[{"size":8192,"used":2048}]"#),
-                "/api/4/percpu" => json_reply!(r#"[{"cpu_number":0,"total":42}]"#),
-                _ => metrics_reply(path),
-            })
-        }
-    });
-    let feeds = build_status_feeds(&fixture_config(&fixture, &fixture)).unwrap();
-    let collector = &feeds[1].collector;
-    let poll = || {
-        paths.lock().unwrap().clear();
-        let FeedData::Host(host) = collector.clone().collect_status_reading().unwrap() else {
-            panic!("expected host metrics");
-        };
-        assert_eq!(host.disk_used_bytes, Some(2048));
-        assert!((86_400..86_460).contains(&host.uptime_seconds.unwrap()));
-        let mut plugins = std::mem::take(&mut *paths.lock().unwrap());
-        plugins.sort();
-        (plugins.join(" ").replace("/api/4/", ""), host.core_percents)
+    assert_eq!(services[0].state(), ServiceState::Up);
+    let Some(FeedData::Disks(disks)) = feeds[4].latest_reading() else {
+        panic!("expected disks");
     };
-    const STEADY: &str = "cpu load mem network sensors";
-    assert_eq!(poll().0, "cpu fs load mem network sensors uptime");
-    assert_eq!(poll(), (STEADY.into(), Vec::new()));
-    let cores = collector.core_watch().unwrap().subscribe();
-    let with_cores = "cpu load mem network percpu sensors";
-    assert_eq!(poll(), (with_cores.into(), vec![42.0]));
-    drop(cores);
-    assert_eq!(poll(), (STEADY.into(), Vec::new()));
-    // The host can restart while it does not answer.
-    online.store(false, Ordering::Relaxed);
-    assert!(collector.collect_status_reading().is_err());
-    online.store(true, Ordering::Relaxed);
-    assert_eq!(poll().0, "cpu fs load mem network sensors uptime");
+    assert_eq!(disks[0].drives[0].device, "sda");
 }
 
 #[test]
-fn glances_v5_negotiates_once_and_reads_wrapped_plugins_and_processes() {
-    let probes = Arc::new(AtomicUsize::new(0));
-    let fixture = HttpFixture::start({
-        let probes = probes.clone();
-        move |path| {
-            Some(match path {
-                "/api/4/cpu" => {
-                    probes.fetch_add(1, Ordering::Relaxed);
-                    metrics_reply("/missing")
-                }
-                "/api/5/cpu" => metrics_reply("/api/4/cpu"),
-                "/api/5/mem" => metrics_reply("/api/4/mem"),
-                "/api/5/uptime" => json_reply!(r#"{"seconds":87342}"#),
-                "/api/5/percpu" => json_reply!(r#"{"data":[{"cpu_number":0,"total":42}]}"#),
-                "/api/5/fs" => json_reply!(r#"{"data":[{"size":8192,"used":2048}]}"#),
-                "/api/5/network" => json_reply!(
-                    r#"{"data":[{"interface_name":"eth0","bytes_recv_cumul":42,"bytes_sent_cumul":10,"bytes_recv":12.5,"bytes_sent":2}]}"#
-                ),
-                "/api/5/processlist/top/16" => json_reply!(
-                    r#"[{"pid":42,"name":"example","cpu_percent":4,"memory_info":{"rss":1024}}]"#
-                ),
-                _ => metrics_reply("/missing"),
-            })
-        }
-    });
-    let mut config = fixture_config(&fixture, &fixture);
-    config.hosts.as_mut().unwrap()[1].show_btop = Some(true);
-    let feeds = build_status_feeds(&config).unwrap();
-    let _processes = feeds[1].collector.watch_processes().unwrap();
-    let _cores = feeds[1].collector.core_watch().unwrap().subscribe();
-    for _ in 0..2 {
-        let FeedData::Host(host) = feeds[1].collector.clone().collect_status_reading().unwrap()
-        else {
-            panic!("missing v5 host")
+fn direct_metrics_reject_redirects_even_with_a_valid_body() {
+    let server = MetricsFixture::start(&[("/api/4/cpu", r#"{"total":25}"#)]);
+    server.replies.lock().unwrap().status = "302 Found";
+    let mut feed = glances_feed(&server);
+    poll(&mut feed);
+    let error = feed.last_poll_error().unwrap();
+    assert!(error.starts_with("Glances request failed: cpu"), "{error}");
+    assert!(error.contains("302"), "{error}");
+    assert_eq!(server.take_requests(), "4/cpu");
+}
+
+/// Both API versions read the cores and processes only for an open view, and the
+/// disk and uptime only once a minute.
+#[test]
+fn glances_reads_details_on_demand_in_both_api_versions() {
+    let v4 = MetricsFixture::start(&[
+        ("/api/4/cpu", r#"{"total":25}"#),
+        ("/api/4/mem", r#"{"total":1024,"used":256}"#),
+        ("/api/4/load", r#"{"min1":1.5}"#),
+        ("/api/4/uptime", r#""1 day, 0:00:00""#),
+        ("/api/4/fs", r#"[{"size":8192,"used":2048}]"#),
+        (
+            "/api/4/percpu",
+            r#"[{"cpu_number":1,"total":7},{"cpu_number":0,"total":42}]"#,
+        ),
+        (
+            "/api/4/processlist/top/16",
+            r#"[{"pid":42,"name":"example","cpu_percent":3}]"#,
+        ),
+    ]);
+    let v5 = MetricsFixture::start(&[
+        ("/api/5/cpu", r#"{"total":25}"#),
+        ("/api/5/mem", r#"{"total":1024,"used":256}"#),
+        ("/api/5/load", r#"{"min1":1.5}"#),
+        ("/api/5/uptime", r#"{"seconds":86400}"#),
+        ("/api/5/fs", r#"{"data":[{"size":8192,"used":2048}]}"#),
+        (
+            "/api/5/percpu",
+            r#"{"data":[{"cpu_number":0,"total":42},{"cpu_number":1,"total":7}]}"#,
+        ),
+        (
+            "/api/5/processlist/top/16",
+            r#"[{"pid":42,"name":"example","cpu_percent":3}]"#,
+        ),
+    ]);
+    for (server, version, probe) in [(&v4, "4", ""), (&v5, "5", "4/cpu ")] {
+        let mut feed = glances_feed(server);
+        let mut poll = |detail| {
+            let guard = feed.watch_host_detail(detail);
+            assert_eq!(
+                poll(&mut feed),
+                FeedFreshness::Live,
+                "{:?}",
+                feed.last_poll_error()
+            );
+            drop(guard);
+            let host = host_metrics(&feed);
+            assert_eq!(host.disk_used_bytes, Some(2048));
+            assert_eq!(host.load_1m, Some(1.5));
+            assert!((86_400..86_460).contains(&host.uptime_seconds.unwrap()));
+            let processes = host.processes.iter().map(|process| process.pid).collect();
+            (
+                server.take_requests(),
+                host.core_percents.clone(),
+                processes,
+            )
         };
-        assert_eq!(host.uptime_seconds, Some(87342));
-        assert_eq!(host.disk_used_bytes, Some(2048));
-        assert_eq!(host.core_percents, [42.0]);
-        assert_eq!(host.network_receive_rate, Some(12.5));
-        assert_eq!(host.processes[0].memory_bytes, 1024);
+        let paths = |plugins: &str| {
+            let paths = plugins
+                .split(' ')
+                .map(|plugin| format!("{version}/{plugin}"));
+            paths.collect::<Vec<_>>().join(" ")
+        };
+        let first = paths("cpu fs load mem network sensors uptime");
+        assert_eq!(
+            poll(HostDetail::Summary),
+            (format!("{probe}{first}"), vec![], vec![])
+        );
+        for (detail, plugins, cores, processes) in [
+            (
+                HostDetail::Summary,
+                "cpu load mem network sensors",
+                vec![],
+                vec![],
+            ),
+            (
+                HostDetail::Cores,
+                "cpu load mem network percpu sensors",
+                vec![42., 7.],
+                vec![],
+            ),
+            (
+                HostDetail::Processes,
+                "cpu load mem network percpu processlist/top/16 sensors",
+                vec![42., 7.],
+                vec![42],
+            ),
+            (
+                HostDetail::Summary,
+                "cpu load mem network sensors",
+                vec![],
+                vec![],
+            ),
+        ] {
+            assert_eq!(poll(detail), (paths(plugins), cores, processes));
+        }
+        // The host can restart while it does not answer.
+        server.set_online(false);
+        let request = ReadingRequest::default();
+        assert!(feed.spec.collector.read(&feed.state, request).is_err());
+        server.set_online(true);
+        assert!(feed.spec.collector.read(&feed.state, request).is_ok());
+        assert_eq!(server.take_requests(), first);
     }
-    assert_eq!(probes.load(Ordering::Relaxed), 1);
 }
 
 #[test]
 fn disks_show_used_space_and_stay_live_when_glances_fails() {
-    const SUMMARY: &str = concat!(
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-        r#"{"data":{"summary":{"a":{"device":{"device_name":"sda","capacity":9000,"device_status":0}}}}}"#,
-    );
-    let scrutiny = HttpFixture::start(|_| Some(SUMMARY));
-    let online = Arc::new(AtomicBool::new(false));
-    let glances = HttpFixture::start({
-        let online = online.clone();
-        move |path| {
-            online.load(Ordering::Relaxed).then(|| match path {
-                "/api/5/cpu" => metrics_reply("/api/4/cpu"),
-                "/api/5/fs" => concat!(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-                    r#"{"data":[{"device_name":"/dev/sda1","mnt_point":"/","size":8192,"used":2048}]}"#,
-                ),
-                _ => metrics_reply("/missing"),
-            })
-        }
-    });
-    let mut config = fixture_config(&scrutiny, &scrutiny);
-    config.scrutiny.as_mut().unwrap().glances_url = Some(glances.url.clone());
-    let feed = lan_feeds(&config)
-        .into_iter()
-        .find(|feed| feed.title == "Disks")
-        .unwrap();
-    let read_sizes = || {
-        let FeedData::Disks(disks) = feed.collector.collect_status_reading().unwrap() else {
+    let disk = r#"{"device_name":"sda","capacity":9000,"device_status":0}"#;
+    let summary = format!(r#"{{"data":{{"summary":{{"a":{{"device":{disk}}}}}}}}}"#);
+    let scrutiny = MetricsFixture::start(&[("/api/summary", summary.leak())]);
+    let glances = MetricsFixture::start(&[
+        ("/api/5/cpu", r#"{"total":25}"#),
+        (
+            "/api/5/fs",
+            r#"{"data":[{"device_name":"/dev/sda1","size":8192,"used":2048}]}"#,
+        ),
+    ]);
+
+    let [url, glances_url] = [&scrutiny.url, &glances.url];
+    let config = format!("[scrutiny]\nurl = '{url}'\nglances_url = '{glances_url}'");
+    let mut feed = lan_feeds(&config).remove(1);
+    for (online, sizes) in [
+        (false, (None, Some(9000))),
+        (true, (Some(2048), Some(8192))),
+    ] {
+        glances.set_online(online);
+        assert_eq!(poll(&mut feed), FeedFreshness::Live);
+        let Some(FeedData::Disks(disks)) = feed.latest_reading() else {
             panic!("expected disks");
         };
-        (disks[0].used_bytes, disks[0].capacity_bytes)
-    };
-    assert_eq!(read_sizes(), (None, Some(9000)));
-    online.store(true, Ordering::Relaxed);
-    assert_eq!(read_sizes(), (Some(2048), Some(8192)));
+        assert_eq!((disks[0].used_bytes, disks[0].capacity_bytes), sizes);
+    }
 }

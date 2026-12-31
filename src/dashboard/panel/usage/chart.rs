@@ -6,7 +6,7 @@ use gpui::{
     Bounds, Div, Hsla, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Window, canvas,
     div, fill, point, prelude::*, px, relative, size,
 };
-use time::{Duration, UtcOffset};
+use time::Duration;
 
 use super::tokens;
 use crate::config::ClockFormat;
@@ -14,7 +14,7 @@ use crate::dashboard::elements::{colored, painted, status_column, status_text};
 use crate::dashboard::format::format_status_clock;
 use crate::dashboard::panel::{FeedView, PANEL_LINE_HEIGHT};
 use crate::metrics::FeedFreshness;
-use crate::metrics::agent_usage::{TokenBuckets, UsageHistory, UsageSummary};
+use crate::metrics::agent_usage::{TokenBuckets, UsageSummary};
 
 const TICK_COUNT: f64 = 4.;
 /// Part of the plot height kept free above the highest gridline.
@@ -157,15 +157,7 @@ fn bucket_label(data: &UsageSummary, index: usize, clock: ClockFormat) -> String
         return format!("{} {}", &day.month().to_string()[..3], day.day());
     };
     let at = start + Duration::hours(index as i64);
-    let offset = match &data.history {
-        UsageHistory::Proxy => None,
-        UsageHistory::T3(zone) => jiff::Timestamp::from_second(at.unix_timestamp())
-            .ok()
-            .map(|timestamp| zone.to_offset(timestamp).seconds())
-            .and_then(|seconds| UtcOffset::from_whole_seconds(seconds).ok()),
-        UsageHistory::Local | UsageHistory::NoSessions => UtcOffset::local_offset_at(at).ok(),
-    };
-    format_status_clock(at, offset.unwrap_or(at.offset()), clock)
+    format_status_clock(at, data.history.offset_at(at), clock)
 }
 
 /// Totals of the day under the pointer, on the side of the line with more room.

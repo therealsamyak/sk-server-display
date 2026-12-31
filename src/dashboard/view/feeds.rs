@@ -20,7 +20,7 @@ impl StatusView {
         self.btop.take_if(|btop| {
             !board
                 .status_feed(btop.view.read(cx).btop_feed())
-                .is_some_and(|feed| feed.spec.collector.shows_host_btop())
+                .is_some_and(|feed| feed.spec.show_btop)
         });
         let panels = std::mem::take(&mut self.panels);
         self.panels = self.panels_for_feeds(panels, self.wallpaper.style, cx);
@@ -70,7 +70,7 @@ impl StatusView {
 
     fn feed_battery(&self, id: FeedId, cx: &App) -> Option<Entity<LocalBatteryStatus>> {
         let feed = self.board.read(cx).status_feed(id)?;
-        matches!(feed.spec.collector, StatusCollector::Local(_)).then(|| self.battery.clone())
+        matches!(feed.spec.collector, StatusCollector::Local).then(|| self.battery.clone())
     }
 
     pub(super) fn open_feed_details(

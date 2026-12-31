@@ -15,7 +15,7 @@ pub(super) fn visible_devices<'a>(
             let collector = &feed.spec.collector;
             let named = collector.tailnet_device_name();
             named.is_some_and(|name| name.eq_ignore_ascii_case(&device.name))
-                || device.is_self && matches!(collector, StatusCollector::Local(_))
+                || device.is_self && matches!(collector, StatusCollector::Local)
         })
     };
     devices.iter().filter(|device| !has_card(device)).collect()

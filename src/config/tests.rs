@@ -114,7 +114,7 @@ fn example_and_empty_config_enable_only_local_metrics() {
         let titles: Vec<_> = feeds.iter().map(|feed| feed.title.as_str()).collect();
         assert_eq!(titles, ["This machine", "AI Usage"]);
         assert_eq!(feeds[0].source, "local");
-        assert!(feeds[0].collector.shows_host_btop());
+        assert!(feeds[0].show_btop);
     }
 }
 
@@ -270,11 +270,7 @@ fn hosts_and_the_usage_card_can_be_off() {
     assert_eq!(titles("[ai_usage]\nenabled = false"), ["This machine"]);
     assert!(titles("host = []\nai_usage.enabled = false").is_empty());
 
-    let btop = |text: &str| {
-        build_status_feeds(&parse(text)).unwrap()[0]
-            .collector
-            .shows_host_btop()
-    };
+    let btop = |text: &str| build_status_feeds(&parse(text)).unwrap()[0].show_btop;
     let host = "[[host]]\nname = 'A'\nsource = 'local'\n";
     assert!(btop(host));
     assert!(!btop(&format!("{host}show_btop = false")));
