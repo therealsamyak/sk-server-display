@@ -23,7 +23,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gpui::{CursorStyle, RenderImage};
-use image::{Frame, ImageFormat};
+use image::{Frame, RgbaImage};
 use serde_json::{Value, json};
 
 use chrome::{ChromeProcess, find_headless_chrome, start_headless_chrome};
@@ -325,18 +325,29 @@ fn run_t3_screen(
     });
     let mut chrome = ChromePipe {
         page,
-        replies: BufReader::new(replies),
+        replies: BufReader::with_capacity(64 * 1024, replies),
         events: events.clone(),
         opening: Some(started),
         signed_in: false,
         page_usable: false,
         first_frame: None,
+        last_jpeg: String::new(),
         page_loads: 0,
         top_frame: String::new(),
         top_context: None,
     };
-    let result = open_t3_server(&t3_home, || {
-        events.try_send(T3ScreenEvent::AppStarting).ok();
+    // Prepare the blank tab while the desktop app starts or answers its probe.
+    // Navigation still waits for both the browser setup and the server.
+    let result = std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            open_t3_server(&t3_home, || {
+                events.try_send(T3ScreenEvent::AppStarting).ok();
+            })
+        });
+        chrome.prepare_tab()?;
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("T3 server startup failed"))?
     })
     .and_then(|origin| {
         chrome.log_opening("server found");
@@ -429,12 +440,30 @@ struct ChromePipe {
     page_usable: bool,
     /// Command that takes the first picture of the usable interface.
     first_frame: Option<u64>,
+    // Suppress identical consecutive frames within one document.
+    last_jpeg: String,
     /// Number of documents that the page loaded.
     page_loads: u32,
     /// ID of the frame that holds the interface.
     top_frame: String,
     /// JavaScript context of that frame. Pages that T3 Code embeds have others.
     top_context: Option<i64>,
+}
+
+fn launch_tab(targets: &Value) -> Option<&str> {
+    let mut pages = targets["targetInfos"]
+        .as_array()?
+        .iter()
+        .filter(|info| info["type"] == "page");
+    let first = pages.next()?;
+    if pages.next().is_some()
+        || first["url"] != "about:blank"
+        || first["attached"] != false
+        || !first["openerId"].is_null()
+    {
+        return None;
+    }
+    first["targetId"].as_str().filter(|id| !id.is_empty())
 }
 
 impl ChromePipe {
@@ -445,9 +474,13 @@ impl ChromePipe {
         }
     }
 
-    /// Opens the interface, and signs in if T3 Code asks for it.
-    fn open_t3_page(&mut self, origin: &str) -> Result<()> {
-        let target = self.call("Target.createTarget", json!({"url": "about:blank"}))?;
+    fn prepare_tab(&mut self) -> Result<()> {
+        // Both launchers pass about:blank. Reuse that tab only when unambiguous.
+        let targets = self.call("Target.getTargets", json!({}))?;
+        let target = match launch_tab(&targets) {
+            Some(id) => json!({"targetId": id}),
+            None => self.call("Target.createTarget", json!({"url": "about:blank"}))?,
+        };
         // The top frame of a page has the ID of its target.
         self.top_frame = target["targetId"].as_str().unwrap_or_default().to_owned();
         let attached = self.call(
@@ -481,6 +514,11 @@ impl ChromePipe {
                 json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]}),
             ),
         ])?;
+        Ok(())
+    }
+
+    /// Opens the interface, and signs in if T3 Code asks for it.
+    fn open_t3_page(&mut self, origin: &str) -> Result<()> {
         // The interface loads while the page asks for the session, because this
         // display is already signed in on every start but the first.
         self.navigate(origin)?;
@@ -604,9 +642,19 @@ impl ChromePipe {
     }
 
     /// Gives a base64 JPEG to the window.
-    fn show_frame(&self, jpeg: &Value) -> Result<()> {
-        let jpeg = jpeg.as_str().context("empty frame")?;
+    fn show_frame(&mut self, jpeg: &Value) -> Result<()> {
+        if self.page.state().hidden {
+            return Ok(());
+        }
+        let jpeg = jpeg
+            .as_str()
+            .filter(|data| !data.is_empty())
+            .context("empty frame")?;
+        if self.last_jpeg == jpeg {
+            return Ok(());
+        }
         let frame = decode_t3_frame(&BASE64_STANDARD.decode(jpeg)?)?;
+        jpeg.clone_into(&mut self.last_jpeg);
         // Without room for a second frame, a slow dashboard skips frames.
         if self.page.state().frame.replace(frame).is_none() {
             self.events.try_send(T3ScreenEvent::FrameReady).ok();
@@ -656,6 +704,7 @@ impl ChromePipe {
                     "T3 Code did not reply."
                 );
                 self.page_loads += 1;
+                self.last_jpeg.clear();
                 self.page_usable = false;
                 self.first_frame = None;
                 {
@@ -717,10 +766,14 @@ impl ChromePipe {
 
 /// Converts a JPEG frame to a GPUI image. GPUI images are BGRA.
 fn decode_t3_frame(jpeg: &[u8]) -> Result<Arc<RenderImage>> {
-    let mut pixels = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg)?.into_rgba8();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+    let rgb = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?.into_rgb8();
+    // Add alpha and swap channels in one pass over the decoded RGB.
+    let mut bytes = Vec::with_capacity(rgb.len() / 3 * 4);
+    for &[r, g, b] in rgb.as_chunks::<3>().0 {
+        bytes.extend_from_slice(&[b, g, r, 255]);
     }
+    let pixels =
+        RgbaImage::from_raw(rgb.width(), rgb.height(), bytes).context("invalid T3 frame size")?;
     Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
 }
 
@@ -781,10 +834,26 @@ mod tests {
     }
 
     #[test]
-    fn embedded_pages_cannot_open_links_or_change_the_clipboard() {
-        let (commands, _sent) = mpsc::channel();
+    fn only_reuses_a_single_unattached_blank_page() {
+        let mut page =
+            json!({"type":"page", "attached":false, "url":"about:blank", "targetId":"first"});
+        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), Some("first"));
+        assert_eq!(launch_tab(&json!({"targetInfos":[page, page]})), None);
+        page["attached"] = json!(true);
+        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), None);
+        page["attached"] = json!(false);
+        page["url"] = json!("https://example.com");
+        assert_eq!(launch_tab(&json!({"targetInfos":[page]})), None);
+    }
+
+    fn test_pipe() -> (
+        ChromePipe,
+        async_channel::Receiver<T3ScreenEvent>,
+        mpsc::Receiver<Value>,
+    ) {
+        let (commands, sent) = mpsc::channel();
         let (events, received) = async_channel::unbounded();
-        let mut chrome = ChromePipe {
+        let chrome = ChromePipe {
             page: PageLink {
                 commands,
                 state: Arc::default(),
@@ -796,10 +865,47 @@ mod tests {
             signed_in: false,
             page_usable: false,
             first_frame: None,
+            last_jpeg: String::new(),
             page_loads: 0,
             top_frame: "top".to_owned(),
             top_context: None,
         };
+        (chrome, received, sent)
+    }
+
+    #[test]
+    fn repeated_and_hidden_frames_are_acknowledged_without_redrawing() {
+        let (mut chrome, events, sent) = test_pipe();
+        chrome.page.state().session = Some("page".into());
+        chrome.page.state().usable = true;
+        let data =
+            BASE64_STANDARD.encode(include_bytes!("platform/presence/fixtures/empty-room.jpg"));
+        let frame = json!({"method":"Page.screencastFrame","params":{"sessionId":2,"data":data}});
+        chrome.handle_page_event(&frame).unwrap();
+        assert!(matches!(events.try_recv(), Ok(T3ScreenEvent::FrameReady)));
+        assert!(chrome.page.state().frame.take().is_some());
+        chrome.handle_page_event(&frame).unwrap();
+        chrome.page.state().hidden = true;
+        let mut hidden = frame.clone();
+        hidden["params"]["data"] = json!("not a jpeg");
+        chrome.handle_page_event(&hidden).unwrap();
+        assert!(chrome.page.state().frame.is_none());
+        assert!(events.is_empty());
+        assert_eq!(
+            sent.try_iter()
+                .filter(|m| m["method"] == "Page.screencastFrameAck")
+                .count(),
+            3
+        );
+        chrome
+            .handle_page_event(&json!({"method":"Page.frameNavigated","params":{"frame":{}}}))
+            .unwrap();
+        assert!(chrome.last_jpeg.is_empty());
+    }
+
+    #[test]
+    fn embedded_pages_cannot_open_links_or_change_the_clipboard() {
+        let (mut chrome, received, _sent) = test_pipe();
         for (id, frame, default) in [(7, "top", true), (8, "top", false), (9, "embedded", true)] {
             let context = json!({"id": id, "auxData": {"frameId": frame, "isDefault": default}});
             chrome
@@ -861,7 +967,7 @@ mod tests {
     fn frames_are_bgra() {
         let mut jpeg = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
-            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
             .unwrap();
         let image = decode_t3_frame(jpeg.get_ref()).unwrap();
         let pixel = &image.as_bytes(0).unwrap()[..4];
