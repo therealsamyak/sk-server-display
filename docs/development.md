@@ -79,6 +79,19 @@ The systems count memory differently. Compare builds on one platform, not one pl
 
 For the screenshot, macOS needs the Screen Recording permission for your terminal.
 
+## Platform differences
+
+Each feature must work on Linux, Windows and macOS with the native interface of the system. These are the only differences, because a system gives apps no way to do more:
+
+| Feature | Difference | Reason |
+| --- | --- | --- |
+| `hide_app_icon` | No effect on Linux | The fullscreen dashboard has no taskbar entry there. Wayland gives a normal window no control over its entry. |
+| `stay_signed_in` | No effect on macOS | Only the user can change when macOS locks. |
+| Restart for a system update | macOS opens its update screen instead | macOS lets no app start the restart for an update. |
+| Virtual display for checks and the benchmark | Only on Linux | Windows and macOS have no nested desktop, so they use the real display. |
+
+If you add another difference, add it here with its reason.
+
 ## Forks
 
 To publish your own builds, change the release URLs in `src/platform/release.rs` and the bundle identifier in `assets/macos/Info.plist`.
