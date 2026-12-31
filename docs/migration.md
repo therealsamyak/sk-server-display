@@ -139,7 +139,7 @@ Ask the user about these points. The defaults need no key.
 - The time for `all` was always 60 minutes. It is now the same as for `favorites`.
 - `display` and `fullscreen` in `[window]` can replace the options `--display` and `--windowed` in a shortcut or service. The options still work, and win over the file.
 - **Fullscreen** and **Windowed** in **Settings** are now saved. **F11** is not.
-- The open app applies each edit of the file by itself. **Refresh** and **Reload** are now in **Settings** > **Advanced**, and **R** still works.
+- The open app applies each edit of the file by itself. There is no **Refresh** button. **Reload** and **Quit** are now at the top of **Settings**, and **R** still works.
 - `stay_signed_in` now also works on Linux.
 - `host = []` now shows no computer, `show_btop = false` now also works with `source = "local"`, and `check = false` in `[updates]` stops the checks for new versions of this app.
 

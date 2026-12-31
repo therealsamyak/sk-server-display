@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -219,6 +220,37 @@ def check_slideshow_drags(
         stop_process(running)
 
 
+def check_touch_scrolling(
+    binary: Path, session: QaSession, env: dict[str, str], frames: Path,
+) -> None:
+    """One finger scrolls the cards, an open card and Settings, and a tap still selects."""
+    def touch(start: tuple[int, int], end: tuple[int, int]) -> None:
+        session.send_input("touch", *map(str, (*start, *end)))
+
+    running = start_app(binary, None, session, env_overrides=env)
+    try:
+        rest = wait_for_open_window(session, frames / "touch-before.png", "alpha", "charlie", "juliet", "40%")
+        y = rest["charlie"]
+        enter_window(session, y)
+        touch((300, y + 300), (300, y - 100))
+        end = wait_for_word_top(
+            session, frames / "touch-scrolled.png", "victor", WHOLE_LAST_CARD, absent="done",
+        )
+        touch((300, end["victor"]), (300, end["victor"]))
+        opened = word_tops(wait_for_qa_frame(session, frames / "touch-tapped.png", "victor", "done", "load"))
+        touch((300, opened["victor"] + 40), (300, opened["victor"] + 440))
+        wait_for_qa_frame(session, frames / "touch-card.png", "alpha", "done")
+
+        touch((WIDTH - 85, 57), (WIDTH - 85, 57))
+        gallery = word_tops(wait_for_qa_frame(session, frames / "touch-settings.png", "search", "kokomi", "rosaria"))
+        touch((900, 900), (900, 600))
+        wait_for_word_top(
+            session, frames / "touch-gallery.png", "rosaria", near(gallery["rosaria"] - 300), absent="done",
+        )
+    finally:
+        stop_process(running)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
@@ -239,6 +271,10 @@ def main() -> None:
             env = write_profile(scratch / "slides", port, NAMES, slideshow_config(scratch))
             check_slideshow_drags(binary, session, env, args.out)
             print("PASS: Scroll with vertical drags and change slides with horizontal drags.", flush=True)
+            if sys.platform == "linux":
+                env = write_profile(scratch / "touch", port, NAMES, '[wallpapers]\npresets = "."\n')
+                check_touch_scrolling(binary, session, env, args.out)
+                print("PASS: Scroll the cards, an open card and Settings with one finger.", flush=True)
         finally:
             session.stop()
 

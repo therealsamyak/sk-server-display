@@ -46,7 +46,10 @@ class QaSession(Protocol):
     def session_env(self) -> dict[str, str]: ...
 
     def send_input(self, *arguments: str) -> None:
-        """Take `move X Y`, `click X Y`, `drag X Y X Y`, `scroll X Y STEPS`, `type LETTERS`, `key NAME` or `find`."""
+        """Take `move X Y`, `click X Y`, `drag X Y X Y`, `scroll X Y STEPS`, `type LETTERS`, `key NAME` or `find`.
+
+        Linux also takes `touch X Y X Y` for one finger.
+        """
 
     def capture(self, screenshot: Path) -> None: ...
 

@@ -16,7 +16,7 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Pixels, RenderImage, ScrollHandle,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, RenderImage, ScrollHandle,
     Subscription, Task, Window,
 };
 
@@ -78,10 +78,10 @@ pub enum StatusPickerEvent {
     SaveReleaseCandidates { enabled: bool },
     /// Switch between fullscreen and a normal window.
     ToggleFullscreen,
-    /// Read the configuration file again and poll all cards.
-    Refresh,
     /// Start the dashboard again.
     Reload,
+    /// Close the app.
+    Quit,
     /// Close the picker.
     Cancel,
 }
@@ -130,8 +130,6 @@ pub struct StatusPicker {
     search_query: String,
     _search_changes: Subscription,
     gallery_scroll: ScrollHandle,
-    gallery_press: Option<(Pixels, Pixels)>,
-    gallery_dragged: bool,
     validation: Option<&'static str>,
     save_error: Option<String>,
     _presence_changes: Subscription,
@@ -193,8 +191,6 @@ impl StatusPicker {
             updates: config.updates.clone(),
             list_scroll: ScrollHandle::new(),
             gallery_scroll: ScrollHandle::new(),
-            gallery_press: None,
-            gallery_dragged: false,
             validation: None,
             save_error: None,
             _presence_changes: presence_changes,
@@ -336,8 +332,6 @@ impl StatusPicker {
             self.gallery_scroll.set_offset(Default::default());
         }
         self.page = page;
-        self.gallery_press = None;
-        self.gallery_dragged = false;
         self.import = None;
         self.clear_name_form();
         if page == PickerPage::Advanced {

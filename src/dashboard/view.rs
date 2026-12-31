@@ -12,6 +12,7 @@ mod layout;
 mod slideshow_swipe;
 mod t3_code_button;
 mod toolbar;
+mod touch_scroll;
 mod update_dialog;
 
 use chrono::TimeZone as _;
@@ -48,6 +49,7 @@ use super::{
 use background::{PickerSession, StatusWallpaper, WallpaperPreview};
 use feed_expansion::FeedExpansions;
 use slideshow_swipe::{CardStacks, IncomingPanels, SlideshowSwipe};
+use touch_scroll::TouchScroll;
 use update_dialog::{StatusUpdateDialog, UpdateDialogFocus};
 
 actions!(
@@ -129,6 +131,7 @@ pub struct StatusView {
     t3_code_usable: bool,
     t3_code_check: Option<Task<()>>,
     pointer_pressed: bool,
+    touch_scroll: TouchScroll,
     card_stacks: CardStacks,
     swipe: Option<SlideshowSwipe>,
     incoming_panels: Option<IncomingPanels>,
@@ -203,6 +206,7 @@ impl StatusView {
             t3_code_usable: false,
             t3_code_check: None,
             pointer_pressed: false,
+            touch_scroll: TouchScroll::default(),
             card_stacks: CardStacks::default(),
             swipe: None,
             incoming_panels: None,
@@ -278,6 +282,7 @@ impl StatusView {
         self.front_task = None;
         self.window_subscriptions = Self::observe_status_window(window, cx);
         self.pointer_pressed = false;
+        self.touch_scroll.reset();
         self.swipe = None;
         self.swipe_consumed = false;
         self.toolbar_hovered = false;
@@ -463,6 +468,7 @@ impl Render for StatusView {
             .font_family(STATUS_MONO_FONT_FAMILY)
             .line_height(relative(1.25))
             .text_color(theme.text())
+            .child(self.touch_scroll.touch_drag_layer())
             .when(slideshow_taps, |root| {
                 root.child(self.slideshow_side_hitbox(layout, false, cx))
                     .child(self.slideshow_side_hitbox(layout, true, cx))
@@ -499,7 +505,8 @@ impl Render for StatusView {
                 self.update_dialog
                     .as_ref()
                     .map(|dialog| self.render_update_dialog(dialog, cx)),
-            );
+            )
+            .child(self.touch_scroll.touch_release_layer());
         self.redraw.schedule_status_redraw(cx);
         root
     }

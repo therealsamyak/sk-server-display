@@ -17,8 +17,8 @@ from session import QaSession, ScreenUnavailable, start_app, start_qa_session, s
 
 WIDTH = 1920
 HEIGHT = 1080
-# Settings, T3 Code and System update at the top right.
-CONTROLS = (WIDTH - 300, 20, 300, 230)
+# T3 Code and Settings at the top right, with System update below Settings.
+CONTROLS = (WIDTH - 450, 20, 450, 160)
 TITLES = tuple(f"sample-kernel-{number} 7.0.1 → 7.0.2" for number in range(1, 6))
 # The app checks 5 seconds after its start.
 FIRST_CHECK = 7
@@ -74,7 +74,7 @@ def expect_normal_window(words: list[dict[str, str]]) -> None:
 
 def check_nothing(run: SystemUpdateRun) -> None:
     time.sleep(FIRST_CHECK)
-    run.wait("controls", "settings", "t3 code", absent="update", region=CONTROLS)
+    run.wait("controls", "t3 code", "settings", absent="update", region=CONTROLS)
 
 
 def check_restart(run: SystemUpdateRun) -> None:
@@ -118,7 +118,7 @@ def check_changed(run: SystemUpdateRun) -> None:
     run.wait_dialog("result", "no restart needed")
     run.expect_requests()
     run.key("enter")
-    run.wait("controls", "settings", "t3 code", absent="update", region=CONTROLS)
+    run.wait("controls", "t3 code", "settings", absent="update", region=CONTROLS)
 
 
 def check_available(run: SystemUpdateRun) -> None:
@@ -151,7 +151,7 @@ def check_switch(run: SystemUpdateRun) -> None:
     config = run.updates / "config.toml"
     settings = config.read_text(encoding="utf-8")
     config.write_text(settings + "[updates]\nsystem = false\n", encoding="utf-8")
-    run.wait("off", "settings", "t3 code", absent="update", region=CONTROLS)
+    run.wait("off", "t3 code", "settings", absent="update", region=CONTROLS)
     config.write_text(settings, encoding="utf-8")
     run.wait("on-again", "system update", region=CONTROLS)
 
@@ -198,7 +198,7 @@ def check_screen(binary: Path, scratch: Path, frames: Path, name: str) -> None:
             scale = min(max(width / 1600, 0.6), 2)
             x = round(width - (32 + 50) * scale)
             row = max(44, 26.25 * scale)
-            y = round(32 * scale + 2.5 * row + 2 * 8 * scale)
+            y = round(32 * scale + 1.5 * row + 8 * scale)
             read_qa_frame(session, frames / f"{name}-button.png")
             run.click_at(x, y)
             words = run.wait_dialog(

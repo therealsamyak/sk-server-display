@@ -190,12 +190,11 @@ impl StatusControls<'_> {
 }
 
 impl StatusView {
-    /// Space for Settings and the shown T3 Code and System update buttons above
-    /// the content at the top right.
+    /// Space for the T3 Code and Settings row, and a shown System update button,
+    /// above the content at the top right.
     fn permanent_controls_space(&self, s: Scale, cx: &App) -> Pixels {
-        let shown = [self.shows_t3_code_button(), self.system_update_waits(cx)];
-        let buttons = 1 + shown.into_iter().filter(|shown| *shown).count();
-        (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * buttons as f32
+        let rows = if self.system_update_waits(cx) { 2. } else { 1. };
+        (control_button_height(s) + s(TOOLBAR_CONTROL_GAP)) * rows
     }
 
     /// A computer without agent sessions or a usage proxy shows no usage card

@@ -1,5 +1,5 @@
-//! Drags on the dashboard: horizontal slideshow gestures with their timed
-//! transitions, and vertical scrolling of card stacks.
+//! Horizontal slideshow gestures with their timed transitions, and the scroll
+//! state of card stacks.
 
 use std::{
     cell::Cell,
@@ -10,7 +10,7 @@ use std::{
 use gpui::{
     AppContext as _, ClickEvent, Context, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle, StyledImage as _, Window,
-    div, img, point, prelude::*, px,
+    div, img, prelude::*, px,
 };
 use time::OffsetDateTime;
 
@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Pointer movement required to classify a press as a drag.
-const SWIPE_SLOP: Pixels = px(12.);
+pub(super) const SWIPE_SLOP: Pixels = px(12.);
 /// Time for a released slide to reach its edge.
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
 /// Time for a slide that the timer starts. No finger moves it, so it is slow enough to see.
@@ -79,25 +79,8 @@ pub(super) type StackScrolls = [ScrollHandle; 4];
 pub(super) struct CardStacks {
     /// The visible pages. A page that leaves the screen loses its scroll offsets.
     pages: Vec<(WallpaperId, StackScrolls)>,
-    drag: Option<StackDrag>,
     /// Feed whose expanded card comes into view with the next frame.
     pub(super) reveal: Cell<Option<FeedId>>,
-}
-
-/// A press on a stack that can scroll.
-struct StackDrag {
-    scroll: ScrollHandle,
-    origin: Point<Pixels>,
-    start_offset: Pixels,
-    scrolling: bool,
-}
-
-impl StackDrag {
-    fn scroll_to_pointer(&self, position: Point<Pixels>) {
-        let y = self.start_offset + position.y - self.origin.y;
-        let y = y.clamp(-self.scroll.max_offset().y, px(0.));
-        self.scroll.set_offset(point(px(0.), y));
-    }
 }
 
 impl CardStacks {
@@ -116,19 +99,6 @@ impl CardStacks {
             .find(|(page, _)| *page == id)
             .map(|(_, scrolls)| scrolls.clone())
             .unwrap_or_default()
-    }
-
-    fn press_stack(&self, id: WallpaperId, position: Point<Pixels>) -> Option<StackDrag> {
-        let scroll = self
-            .page_scrolls(id)
-            .into_iter()
-            .find(|scroll| stack_overflows(scroll) && scroll.bounds().contains(&position))?;
-        Some(StackDrag {
-            origin: position,
-            start_offset: scroll.offset().y,
-            scrolling: false,
-            scroll,
-        })
     }
 }
 
@@ -167,7 +137,6 @@ impl StatusView {
     }
 
     fn finish_dashboard_press(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.card_stacks.drag = None;
         self.end_swipe(window, cx);
         if self.pointer_pressed {
             self.pointer_pressed = false;
@@ -242,14 +211,9 @@ impl StatusView {
         window.request_animation_frame();
     }
 
-    /// Track a press while a slideshow wallpaper or a card stack can take gestures.
+    /// Track a press while a slideshow wallpaper can take gestures.
     fn begin_drag(&mut self, position: Point<Pixels>, cx: &Context<Self>) {
         self.swipe_consumed = false;
-        self.card_stacks.drag = if self.swipe_in_motion() {
-            None
-        } else {
-            self.card_stacks.press_stack(self.wallpaper.shown, position)
-        };
         if !matches!(self.swipe, Some(SlideshowSwipe::Settling { .. }))
             && !self.slideshow_controls_active()
             && self.carousel.read(cx).playing_playlist().is_some()
@@ -258,21 +222,13 @@ impl StatusView {
         }
     }
 
-    /// Follow the pointer after it exceeds the tap tolerance: vertically with
-    /// the pressed card stack, horizontally with the slideshow.
+    /// Follow a horizontal drag after it exceeds the tap tolerance. A vertical
+    /// drag scrolls, see `touch_scroll`.
     fn move_drag(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        if let Some(drag) = self.card_stacks.drag.as_ref().filter(|drag| drag.scrolling) {
-            drag.scroll_to_pointer(position);
-            cx.notify();
+        let Some(SlideshowSwipe::Pressed(origin) | SlideshowSwipe::Dragging { origin, .. }) =
+            self.swipe
+        else {
             return;
-        }
-        let origin = match (&self.swipe, &self.card_stacks.drag) {
-            (
-                Some(SlideshowSwipe::Pressed(origin) | SlideshowSwipe::Dragging { origin, .. }),
-                _,
-            ) => *origin,
-            (None, Some(drag)) => drag.origin,
-            _ => return,
         };
         let delta = position - origin;
         let horizontal = delta.x.abs();
@@ -284,15 +240,6 @@ impl StatusView {
             if vertical >= horizontal {
                 self.swipe = None;
                 self.swipe_consumed = true;
-                if let Some(drag) = &mut self.card_stacks.drag {
-                    drag.scrolling = true;
-                    drag.scroll_to_pointer(position);
-                    cx.notify();
-                }
-                return;
-            }
-            self.card_stacks.drag = None;
-            if self.swipe.is_none() {
                 return;
             }
         }

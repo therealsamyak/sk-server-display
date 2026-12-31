@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::{
-    IdlePowerState, NextStatusDisplay, QuitStatusDisplay, StatusView,
+    IdlePowerState, NextStatusDisplay, StatusView,
     layout::{
         CONTROL_HORIZONTAL_PADDING, CONTROL_TEXT_SIZE, SCREEN_PADDING, StatusControls,
         TOOLBAR_CONTROL_GAP, control_button_height,
@@ -27,7 +27,6 @@ const TOOLBAR_HOVER_MARGIN: f32 = 12.;
 const DISPLAY_SELECTOR_PADDING: f32 = 8.;
 const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const UPDATE_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " ↑");
-const QUIT_LABEL: &str = "Quit";
 const SETTINGS_LABEL: &str = "Settings";
 const T3_CODE_LABEL: &str = "T3 Code";
 const SYSTEM_UPDATE_LABEL: &str = "System update";
@@ -43,11 +42,10 @@ const BUTTON_LABELS: &[&str] = &[
     keep_awake_label(IdlePowerState::Failed).0,
     VERSION_LABEL,
     UPDATE_LABEL,
-    QUIT_LABEL,
     SETTINGS_LABEL,
     T3_CODE_LABEL,
 ];
-/// Buttons in the row: Stay awake, the version, Quit and Settings.
+/// Buttons in the row: Stay awake, the version, T3 Code and Settings.
 const BUTTON_COUNT: usize = 4;
 
 /// Short button label, and its description for screen readers.
@@ -286,10 +284,13 @@ impl StatusView {
         check.system_update_notice().is_some()
     }
 
-    /// Settings, with T3 Code and a waiting system update below it. They stay
-    /// visible without the pointer.
+    /// T3 Code and Settings, with a waiting system update below Settings. They
+    /// stay visible without the pointer.
     fn permanent_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
-        div()
+        let gap = (controls.s)(TOOLBAR_CONTROL_GAP);
+        // A wallpaper preview hides the windows that these buttons open.
+        let dashboard_shows = self.preview.is_none();
+        let settings = div()
             .relative()
             .flex_none()
             .child(controls.control_button(
@@ -297,34 +298,27 @@ impl StatusView {
                 SETTINGS_LABEL,
                 cx.listener(|view, _, window, cx| view.open_picker(window, cx)),
             ))
-            // A wallpaper preview hides the T3 Code window.
-            .when(self.preview.is_none(), |column| {
-                let gap = (controls.s)(TOOLBAR_CONTROL_GAP);
-                column.child(
-                    div()
-                        .absolute()
-                        .top(relative(1.))
-                        .mt(gap)
-                        .left_0()
-                        .flex()
-                        .flex_col()
-                        .gap(gap)
-                        .when(self.shows_t3_code_button(), |column| {
-                            column.child(controls.control_button(
-                                "open-t3-code",
-                                T3_CODE_LABEL,
-                                cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
-                            ))
-                        })
-                        .when(self.system_update_waits(cx), |column| {
-                            column.child(controls.control_button(
-                                "open-system-update",
-                                SYSTEM_UPDATE_LABEL,
-                                cx.listener(|view, _, _, cx| view.open_system_update_dialog(cx)),
-                            ))
-                        }),
-                )
+            .when(dashboard_shows && self.system_update_waits(cx), |column| {
+                column.child(div().absolute().top(relative(1.)).mt(gap).left_0().child(
+                    controls.control_button(
+                        "open-system-update",
+                        SYSTEM_UPDATE_LABEL,
+                        cx.listener(|view, _, _, cx| view.open_system_update_dialog(cx)),
+                    ),
+                ))
+            });
+        div()
+            .flex()
+            .flex_none()
+            .gap(gap)
+            .when(dashboard_shows && self.shows_t3_code_button(), |row| {
+                row.child(controls.control_button(
+                    "open-t3-code",
+                    T3_CODE_LABEL,
+                    cx.listener(|view, _, window, cx| view.open_t3_code(window, cx)),
+                ))
             })
+            .child(settings)
     }
 
     fn window_controls(&self, controls: StatusControls, cx: &Context<Self>) -> Div {
@@ -348,11 +342,6 @@ impl StatusView {
                 self.settings.release_check.read(cx).checks_for_updates(),
                 |row| row.child(self.version_control(controls, cx)),
             )
-            .child(controls.control_button(
-                "control-quit",
-                QUIT_LABEL,
-                cx.listener(|view, _, window, cx| view.quit(&QuitStatusDisplay, window, cx)),
-            ))
     }
 
     /// Opens the T3 Code window, or moves the focus to an open one.

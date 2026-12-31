@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,7 @@ NOTICE_REGION = (345, 106, 1230, 40)
 SEARCH_REGION = (345, 110, 1230, 70)
 CARD_REGION = (350, 310, 600, 90)
 CLOSE_REGION = (1200, 20, 380, 80)
+HEADER_REGION = (1050, 20, 530, 80)
 BTOP_TITLE_REGION = (347, 196, 1230, 48)
 
 
@@ -253,21 +255,21 @@ def check_every_table(
             )
 
             session.send_input("move", str(WIDTH - 85), "57")
-            see("toolbar", "stay awake", "quit", region=TOOLBAR_REGION)
+            see("toolbar", "stay awake", "settings", absent="quit", region=TOOLBAR_REGION)
             words = toolbar_words(session, frames / "table-toolbar.png")
-            wide = int(words["quit"]["left"]) - int(words["stay"]["left"])
+            wide = int(words["settings"]["left"]) - int(words["stay"]["left"])
             settings.save(updates="[updates]\ncheck = false\n")
             frame = frames / "table-updates.png"
 
             def version_hidden() -> bool:
                 words = toolbar_words(session, frame)
-                return {"quit", "stay"} <= set(words) and (
-                    int(words["quit"]["left"]) - int(words["stay"]["left"]) < wide * 0.7
+                return {"settings", "stay"} <= set(words) and (
+                    int(words["settings"]["left"]) - int(words["stay"]["left"]) < wide * 0.7
                 )
 
             wait_until(version_hidden, "The version button did not go away", 15)
             settings.save(power="[power]\nkeep_awake = true\n")
-            see("power", "quit", absent="stay awake", region=TOOLBAR_REGION)
+            see("power", "settings", absent="stay awake", region=TOOLBAR_REGION)
 
             words = see("settings", "settings")
             click_qa_word(session, words, "Settings")
@@ -284,6 +286,15 @@ def check_every_table(
             click_qa_word(session, see("before-close", "close", region=CLOSE_REGION), "Close")
             see("closed", "studio", absent="camera")
 
+            presets = home / "presets"
+            presets.mkdir()
+            settings.save(wallpapers=f'[wallpapers]\npresets = "{presets.as_posix()}"\nshow = "yolanda-kokomi"\n')
+            see_pixel("no-preset", HEIGHT // 2, lambda *color: not is_green(*color))
+            # A new image shows without an edit of the file.
+            shutil.copy(green, presets / "yolanda-kokomi.png")
+            see_pixel("new-preset", HEIGHT // 2, is_green)
+            (presets / "yolanda-kokomi.png").unlink()
+            see_pixel("removed-preset", HEIGHT // 2, lambda *color: not is_green(*color))
             settings.save(wallpapers='[wallpapers]\nshow = "green"\n' + image_table("green", green))
             see_pixel("wallpapers", HEIGHT // 2, is_green)
             # The desktop shows above a window, and the wallpaper there only in fullscreen.
@@ -445,27 +456,19 @@ def check_open_settings(
             see("repaired", "crim", "clear", exact="1 wallpaper", region=SEARCH_REGION)
 
             click_qa_word(session, see("tabs-again", "advanced", region=TABS_REGION), "Advanced")
-            words = see("advanced", "refresh and reload", "starts the dashboard again", region=PICKER_REGION)
-            before = kuma.requests["/api/summary"]
-            click_last_word(session, words, "Refresh")
-            wait_until(lambda: kuma.requests["/api/summary"] > before, "Refresh did not poll the cards")
+            see("advanced", "use camera detection", absent="refresh", region=PICKER_REGION)
             settings.save(host=settings.tables["host"].replace("Office", "Studio"))
-            click_last_word(session, words, "Reload")
+            click_qa_word(session, see("header", "reload", "quit", region=HEADER_REGION), "Reload")
             see("reloaded", "studio", "settings", absent="camera")
         finally:
             stop_process(running)
-
-
-def click_last_word(session: QaSession, words: list[dict[str, str]], text: str) -> None:
-    """Click a button below a title with the same word."""
-    click_qa_word(session, list(reversed(words)), text)
 
 
 CASES = {
     "cards": (check_config_edits, "Keep the open card, its graph and btop when other hosts change."),
     "tables": (check_every_table, "Show an edit of every table without a restart or a new poll."),
     "saves": (check_ways_to_save, "Follow all ways to save, and show a mistake or a missing file once."),
-    "settings": (check_open_settings, "Keep Settings open during edits, and refresh and reload from it."),
+    "settings": (check_open_settings, "Keep Settings open during edits, and reload from it."),
 }
 
 

@@ -22,8 +22,8 @@ use crate::platform::{CAN_HIDE_APP_ICON, PresenceCameraChoice, stay_signed_in_su
 const SLEEP_CONTROLS_WIDTH: f32 = 320.;
 
 impl StatusPicker {
-    /// Advanced page: Sleep, Updates, the app icon switch where the platform
-    /// supports it, and Refresh and Reload.
+    /// Advanced page: Sleep, Updates, and the app icon switch where the platform
+    /// supports it.
     pub(in super::super) fn advanced_page(&self, cx: &mut Context<Self>) -> Div {
         let content = div()
             .id("advanced-page")
@@ -44,8 +44,7 @@ impl StatusPicker {
                     })
                     .when(CAN_HIDE_APP_ICON, |page| {
                         page.child(self.app_icon_section(cx))
-                    })
-                    .child(Self::refresh_section(cx)),
+                    }),
             );
         div().flex().flex_1().min_w_0().min_h_0().child(content)
     }
@@ -195,36 +194,6 @@ impl StatusPicker {
             ))
             .child(settings_help(
                 "Offers new versions early, before their final release. They can have more problems.",
-            ))
-    }
-
-    /// Refresh and Reload, in case the dashboard misses a change.
-    fn refresh_section(cx: &mut Context<Self>) -> Div {
-        let row = |id, label, help, event: fn() -> StatusPickerEvent| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(settings_help(help).min_w_0())
-                .child(
-                    button(id, label, ButtonTone::Normal)
-                        .min_w(px(84.))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event()))),
-                )
-        };
-        settings_card("Refresh and reload")
-            .child(row(
-                "refresh-dashboard",
-                "Refresh",
-                "Reads the configuration file and all cards again.",
-                || StatusPickerEvent::Refresh,
-            ))
-            .child(row(
-                "reload-app",
-                "Reload",
-                "Starts the dashboard again.",
-                || StatusPickerEvent::Reload,
             ))
     }
 

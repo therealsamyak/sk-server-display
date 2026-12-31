@@ -28,6 +28,7 @@ SCREENS = (
     "3440x1440@1",
     "1080x1920@1",
 )
+# Stay awake, the version, T3 Code and Settings.
 TOOLBAR_BUTTONS = 4
 # Smallest comfortable touch target, in logical pixels. Borders can lose a pixel each to rounding.
 TOUCH_HEIGHT = 44
@@ -77,18 +78,15 @@ def check_screen(binary: Path, scratch: Path, frames: Path, screen: str) -> str:
             shot = subprocess.check_output(["magick", "identify", "-format", "%w %h", str(toolbar)], text=True)
             shot_width, shot_height = map(int, shot.split())
             density = shot_width / width
-            # The column at the left of the Settings label gives the top and bottom of the row,
-            # and then of the T3 Code button below it.
+            # The column at the left of the Settings label gives the top and bottom of the row.
             # The right margin is 32 of 1600 design pixels, with the limits of `StatusLayout`.
             inset = 32 * min(max(width / 1600, 0.6), 2) + 6
             right_half = shot_width // 2
             columns = gray_line(toolbar, f"1x{shot_height // 2}+{shot_width - round(inset * density)}+0")
-            stacked = [run for run in filled_runs(columns) if run[1] - run[0] > 20 * density][:2]
-            if len(stacked) != 2:
-                raise DashboardCheckFailed(f"No T3 Code button below Settings at {screen}: {stacked}")
-            (top, bottom), (t3_top, t3_bottom) = stacked
-            if t3_top - bottom < 2 or abs((t3_bottom - t3_top) - (bottom - top)) > 2:
-                raise DashboardCheckFailed(f"Uneven Settings and T3 Code buttons at {screen}: {stacked}")
+            stacked = [run for run in filled_runs(columns) if run[1] - run[0] > 20 * density][:1]
+            if not stacked:
+                raise DashboardCheckFailed(f"No Settings button at {screen}")
+            top, bottom = stacked[0]
             row = top + round(5 * density)
             runs = [
                 (start + right_half, end + right_half)
