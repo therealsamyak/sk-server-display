@@ -8,14 +8,17 @@ use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{LocalRecords, Provider, UsageHistory};
 
-/// Token counts by type. `input` excludes cache reads and writes.
+/// Token counts by type. `input` excludes cache reads and writes. A proxy uses the
+/// short names, and T3 the long ones.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq)]
 pub(crate) struct Tokens {
+    #[serde(alias = "uncachedInputTokens")]
     pub input: u64,
+    #[serde(alias = "outputTokens")]
     pub output: u64,
-    #[serde(rename = "cache_read")]
+    #[serde(rename = "cache_read", alias = "cachedInputTokens")]
     pub cached: u64,
-    #[serde(default, rename = "cache_write")]
+    #[serde(default, rename = "cache_write", alias = "cacheCreationTokens")]
     pub written: u64,
 }
 

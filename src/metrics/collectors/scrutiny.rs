@@ -109,12 +109,12 @@ fn is_on_disk(filesystem_device: &str, disk: &str) -> bool {
 
 /// Replaces the drive capacity with the used space and size of its file systems.
 fn add_used_space(disks: &mut [DiskHealth], filesystems: &[Filesystem]) {
-    let mut names = HashMap::<String, usize>::new();
-    for disk in disks.iter() {
-        *names.entry(disk.device.clone()).or_default() += 1;
-    }
-    // With several hosts in Scrutiny, a repeated name does not identify one disk.
-    for disk in disks.iter_mut().filter(|disk| names[&disk.device] == 1) {
+    let names: Vec<_> = disks.iter().map(|disk| disk.device.clone()).collect();
+    for disk in disks {
+        // With several hosts in Scrutiny, a repeated name does not identify one disk.
+        if names.iter().filter(|name| **name == disk.device).count() > 1 {
+            continue;
+        }
         let mut counted = HashSet::new();
         let (used, size) = filesystems
             .iter()
@@ -164,10 +164,8 @@ fn unknown_disk(device: &str) -> DiskHealth {
 fn join_raid_arrays(mut disks: Vec<DiskHealth>, arrays: &[RaidConfig]) -> Vec<DiskVolume> {
     let mut volumes = Vec::new();
     for array in arrays {
-        let (mut drives, others): (Vec<_>, Vec<_>) = disks
-            .into_iter()
-            .partition(|disk| array.devices.contains(&disk.device));
-        disks = others;
+        let in_array = |disk: &mut DiskHealth| array.devices.contains(&disk.device);
+        let mut drives: Vec<_> = disks.extract_if(.., in_array).collect();
         // The same name on several hosts: keep the drives apart instead of guessing.
         let mut names = HashSet::new();
         if !drives.iter().all(|drive| names.insert(&drive.device)) {
@@ -210,29 +208,25 @@ mod tests {
 
     #[test]
     fn converts_device_summaries() {
-        for (summary, expected) in [
-            (
-                r#"{"device": {"device_name": "sda", "capacity": 2000, "device_status": 2},
-                    "smart": {"temp": 38, "power_on_hours": 25407, "collector_date": "invalid"}}"#,
-                disk("sda", 2000, DiskState::FailedScrutiny, 38.),
-            ),
-            (
-                r#"{"device": {"device_name": "sdb", "model_name": "HDD B"}}"#,
-                unknown_disk("sdb"),
-            ),
-        ] {
-            let summary: DeviceSummary = serde_json::from_str(summary).unwrap();
-            assert_eq!(DiskHealth::from(summary), expected);
-        }
+        let summary = r#"{"device": {"device_name": "sda", "capacity": 2000, "device_status": 2},
+            "smart": {"temp": 38, "power_on_hours": 25407, "collector_date": "invalid"}}"#;
+        let summary: DeviceSummary = serde_json::from_str(summary).unwrap();
+        let expected = DiskHealth {
+            state: DiskState::FailedScrutiny,
+            temperature_celsius: Some(38.),
+            ..disk("sda", 2000)
+        };
+        assert_eq!(DiskHealth::from(summary), expected);
+
+        let summary = r#"{"device": {"device_name": "sdb", "model_name": "HDD B"}}"#;
+        let summary: DeviceSummary = serde_json::from_str(summary).unwrap();
+        assert_eq!(DiskHealth::from(summary), unknown_disk("sdb"));
     }
 
-    fn disk(device: &str, capacity: u64, state: DiskState, temperature: f32) -> DiskHealth {
+    fn disk(device: &str, capacity: u64) -> DiskHealth {
         DiskHealth {
-            device: device.into(),
-            used_bytes: None,
             capacity_bytes: Some(capacity),
-            state,
-            temperature_celsius: Some(temperature),
+            ..unknown_disk(device)
         }
     }
 
@@ -279,12 +273,11 @@ mod tests {
 
     #[test]
     fn sums_partitions_once_and_skips_repeated_disk_names() {
-        let passed = DiskState::Passed;
         let mut disks = [
-            disk("nvme0", 1000, passed, 40.),
-            disk("sda", 1000, passed, 30.),
-            disk("sda", 2000, passed, 30.),
-            disk("sdb", 3000, passed, 30.),
+            disk("nvme0", 1000),
+            disk("sda", 1000),
+            disk("sda", 2000),
+            disk("sdb", 3000),
         ];
         let filesystems = [
             filesystem("/dev/nvme0n1p1", 10, 100),
@@ -307,11 +300,7 @@ mod tests {
 
     #[test]
     fn mirror_keeps_its_drives_and_shares_one_file_system() {
-        let mut disks = vec![
-            disk("sda", 1000, DiskState::Passed, 31.),
-            disk("sdb", 900, DiskState::FailedScrutiny, 36.),
-            disk("sdc", 500, DiskState::Passed, 30.),
-        ];
+        let mut disks = vec![disk("sda", 1000), disk("sdb", 900), disk("sdc", 500)];
         let volumes = join_raid_arrays(disks.clone(), &mirror());
         assert_eq!(volumes.len(), 2);
         assert_eq!(volumes[0].raid_level, Some(1));
@@ -333,7 +322,7 @@ mod tests {
     #[test]
     fn raid_capacity_follows_the_level() {
         let drives: Vec<_> = ["sda", "sdb", "sdc", "sdd"]
-            .map(|name| disk(name, 1000, DiskState::Passed, 30.))
+            .map(|name| disk(name, 1000))
             .into();
         let capacity = |level, drives: &[DiskHealth]| {
             let array = RaidConfig {
@@ -359,16 +348,15 @@ mod tests {
 
     #[test]
     fn mirror_shows_missing_drives_and_keeps_repeated_names_apart() {
-        let passed = |device, capacity| disk(device, capacity, DiskState::Passed, 31.);
         let drives = |disks| join_raid_arrays(disks, &mirror())[0].drives.clone();
-        let sdb = passed("sdb", 1000);
+        let sdb = disk("sdb", 1000);
         assert_eq!(
             drives(vec![sdb.clone()]),
             [unknown_disk("sda"), sdb.clone()]
         );
         assert_eq!(drives(vec![]), ["sda", "sdb"].map(unknown_disk));
 
-        let disks = vec![passed("sda", 1000), passed("sda", 2000), sdb];
+        let disks = vec![disk("sda", 1000), disk("sda", 2000), sdb];
         let separate: Vec<_> = disks.iter().cloned().map(DiskVolume::from).collect();
         assert_eq!(join_raid_arrays(disks, &mirror()), separate);
     }

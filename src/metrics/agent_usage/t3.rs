@@ -1,7 +1,8 @@
 //! Usage of the configured T3 servers, added up.
 
 use std::{
-    collections::HashSet,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
     net::TcpStream,
     thread,
     time::{Duration as Timeout, Instant},
@@ -32,14 +33,26 @@ const MAX_SERVERS: usize = 8;
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 const USAGE_CONTRACT: u32 = 6;
 
-pub(super) fn pair(config: &T3UsageConfig, server: usize, code: &str) -> Result<(), &'static str> {
+pub(crate) fn pair_t3_usage(
+    config: &T3UsageConfig,
+    server: usize,
+    code: &str,
+) -> anyhow::Result<()> {
     let server = server
         .checked_sub(1)
         .and_then(|index| config.servers.get(index))
-        .ok_or("no T3 server at that position in the profile")?;
-    let base = endpoint(server, config.allow_http).map_err(|_| "Invalid T3 server URL.")?;
-    let path = auth::credential_path(&base)?;
-    auth::pair(&direct_agent(TIMEOUT), &base, code, &path)
+        .context("no T3 server at that position in the profile")?;
+    let base = endpoint(server, config.allow_http)?;
+    let path = auth::credential_path(&base).map_err(anyhow::Error::msg)?;
+    auth::pair(&direct_agent(TIMEOUT), &base, code, &path).map_err(anyhow::Error::msg)
+}
+
+pub(crate) fn check_t3_usage(config: &T3UsageConfig) -> anyhow::Result<()> {
+    for range in UsageRange::ALL {
+        read(config, range).map_err(anyhow::Error::msg)?;
+        println!("T3 Usage OK · {}", range.label());
+    }
+    Ok(())
 }
 
 pub(super) fn read(
@@ -97,8 +110,7 @@ fn usage_request(
 }
 
 fn read_server(base: &Url, input: &Value) -> Result<Reply, &'static str> {
-    let path = auth::credential_path(base)?;
-    let credentials = auth::load(&direct_agent(TIMEOUT), base, &path)?;
+    let credentials = auth::load(&direct_agent(TIMEOUT), base, &auth::credential_path(base)?)?;
     let (request, stream) = connect(base, &credentials)?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
@@ -285,17 +297,8 @@ struct Bucket {
     provider: String,
     model: String,
     source_path: Option<String>,
-    totals: BucketTokens,
-}
-
-/// The separate count of reasoning tokens overlaps the output.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BucketTokens {
-    uncached_input_tokens: u64,
-    cached_input_tokens: u64,
-    cache_creation_tokens: u64,
-    output_tokens: u64,
+    /// The separate count of reasoning tokens overlaps the output.
+    totals: Tokens,
 }
 
 impl Bucket {
@@ -306,9 +309,19 @@ impl Bucket {
     }
 }
 
-/// Adds the buckets of all replies. Several servers can read the same sessions, so
-/// each bucket of a source counts once, from its most complete and newest scan.
+/// Adds the buckets of all replies. Several servers can read the same source, so
+/// only its most complete and then newest scan counts. A newer partial scan can add
+/// buckets that a complete scan does not have yet.
 fn add_replies(mut summary: UsageSummary, replies: &[Reply]) -> Result<UsageSummary, &'static str> {
+    let rank = |reply: &Reply, source: &Source| (source.status, Reverse(reply.read_at));
+    let mut best = HashMap::new();
+    for reply in replies {
+        for source in &reply.sources {
+            let rank = rank(reply, source);
+            let held = best.entry(&source.fingerprint).or_insert(rank);
+            *held = rank.min(*held);
+        }
+    }
     let mut buckets = Vec::new();
     for reply in replies {
         for bucket in &reply.buckets {
@@ -319,18 +332,23 @@ fn add_replies(mut summary: UsageSummary, replies: &[Reply]) -> Result<UsageSumm
             let [source] = sources[..] else {
                 return Err("A T3 usage bucket has no clear source.");
             };
-            buckets.push((source, reply.read_at, bucket));
+            let rank = rank(reply, source);
+            let best = best[&source.fingerprint];
+            let adds_to_best = (best.0, rank.0) == (SourceStatus::Ok, SourceStatus::Partial)
+                && reply.read_at > best.1.0;
+            if rank == best || adds_to_best {
+                buckets.push((source, rank, bucket));
+            }
         }
     }
-    buckets.sort_by_key(|&(source, read_at, _)| (source.status, std::cmp::Reverse(read_at)));
+    buckets.sort_by_key(|&(_, rank, _)| rank);
     let mut counted = HashSet::new();
     for (source, _, bucket) in buckets {
-        let slot = match (summary.hourly_start, bucket.hour_start) {
-            (Some(_), Some(hour)) => summary.slot(bucket.day, hour),
-            (None, None) => summary.slot(bucket.day, OffsetDateTime::UNIX_EPOCH),
-            (Some(_), None) | (None, Some(_)) => None,
-        };
-        let slot = slot.ok_or("A T3 usage bucket is outside the requested window.")?;
+        // An hourly summary has no slot for a bucket without an hour.
+        let at = bucket.hour_start.unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        let slot = summary
+            .slot(bucket.day, at)
+            .ok_or("A T3 usage bucket is outside the requested window.")?;
         let hour = bucket.hour_start;
         if !counted.insert((&source.fingerprint, bucket.day, hour, &bucket.model)) {
             continue;
@@ -341,13 +359,7 @@ fn add_replies(mut summary: UsageSummary, replies: &[Reply]) -> Result<UsageSumm
             "antigravity" => Some(Provider::Antigravity),
             _ => None,
         };
-        let tokens = Tokens {
-            input: bucket.totals.uncached_input_tokens,
-            cached: bucket.totals.cached_input_tokens,
-            written: bucket.totals.cache_creation_tokens,
-            output: bucket.totals.output_tokens,
-        };
-        summary.add(slot, provider, tokens);
+        summary.add(slot, provider, bucket.totals);
     }
     Ok(summary)
 }
@@ -404,21 +416,39 @@ mod tests {
 
     #[test]
     fn combines_hosts_and_counts_a_shared_source_once() {
-        let first = [("codex", "model-a", 12)];
-        let newer = [("codex", "model-a", 14), ("codex", "model-b", 4)];
-        let replies = [
-            reply("first", "partial", 1, &newer),
-            reply("first", "ok", 0, &first),
-            reply("second", "ok", 0, &[("codex", "model-a", 6)]),
-        ];
-        let month = empty(UsageRange::Month);
-        let input = usage_request(&month, UsageRange::Month, NOW, ZONE);
-        assert!(replies.iter().all(|reply| reply.covers(&input)));
-        let summary = add_replies(month, &replies).unwrap();
-        assert_eq!((summary.days[28], summary.days[29]), (0, 40));
-        assert_eq!(summary.codex, summary.days);
-        let tokens = summary.tokens.unwrap();
-        assert_eq!((tokens.output, tokens.cached), (22, 6));
+        let complete = || reply("first", "ok", 0, &[("codex", "a", 12)]);
+        let partial = |minute| {
+            let buckets = [("codex", "a", 14), ("codex", "b", 4)];
+            reply("first", "partial", minute, &buckets)
+        };
+        let second = || reply("second", "ok", 0, &[("codex", "a", 6)]);
+        for (name, replies, total) in [
+            ("two hosts", vec![complete(), second()], 30),
+            (
+                "newer partial scan",
+                vec![partial(1), complete(), second()],
+                40,
+            ),
+            ("older partial scan", vec![partial(-1), complete()], 18),
+            ("two partial scans", vec![partial(0), partial(1)], 30),
+        ] {
+            let summary = add_replies(empty(UsageRange::Month), &replies).unwrap();
+            assert_eq!((summary.days[28], summary.days[29]), (0, total), "{name}");
+            assert_eq!(summary.codex, summary.days);
+        }
+    }
+
+    #[test]
+    fn a_reply_must_cover_the_requested_window() {
+        let reply = reply("first", "ok", 0, &[]);
+        for (range, zone, covers) in [
+            (UsageRange::Month, ZONE, true),
+            (UsageRange::Week, ZONE, false),
+            (UsageRange::Month, "UTC", false),
+        ] {
+            let input = usage_request(&empty(range), range, NOW, zone);
+            assert_eq!(reply.covers(&input), covers, "{range:?} {zone}");
+        }
     }
 
     #[test]

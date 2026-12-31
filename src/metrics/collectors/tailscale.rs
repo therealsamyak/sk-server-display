@@ -120,21 +120,16 @@ fn run_status_command(command: &mut Command, timeout: Duration) -> anyhow::Resul
         .stderr(stderr.try_clone()?)
         .spawn()
         .with_context(|| format!("cannot run `{command_name} status --json`"))?;
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            result => {
-                child.kill().ok();
-                child.wait().ok();
-                result?;
-                bail!("Tailscale status timed out after {timeout:?}");
-            }
+    let deadline = Instant::now() + timeout;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill().ok();
+            child.wait().ok();
+            bail!("Tailscale status timed out after {timeout:?}");
         }
-    };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = child.wait()?;
     if !status.success() {
         stderr.rewind()?;
         // The limit can cut a character in half, so decode lossily.
@@ -198,6 +193,8 @@ fn tailnet_devices(status: TailscaleStatus) -> Vec<TailnetDevice> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::metrics::{
         FeedData, HostDetail,
@@ -207,49 +204,34 @@ mod tests {
         },
     };
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn stalled_status_command_is_terminated() {
-        use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-
-        let directory = tempfile::tempdir().unwrap();
-        let pid_file = directory.path().join("pid");
-        // `exec` keeps the recorded process ID and leaves no grandchild.
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", r#"echo $$ > "$1"; exec sleep 30"#, "sh"])
-            .arg(&pid_file);
-        let started = Instant::now();
-        // Long enough for a busy host to record the process ID.
-        let error = run_status_command(&mut command, Duration::from_secs(2))
-            .err()
-            .unwrap();
-        let elapsed = started.elapsed();
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
-        // The signal test also succeeds for an exited child that was not reaped.
-        let remains = test_kill_process(pid).is_ok();
-        if remains {
-            kill_process(pid, Signal::KILL).ok();
+    /// Runs a shell script as the status command, in `folder`.
+    fn run_script(folder: &Path, unix: &str, windows: &str, timeout: Duration) -> String {
+        let mut command = if cfg!(windows) {
+            Command::new("cmd")
+        } else {
+            Command::new("sh")
+        };
+        if cfg!(windows) {
+            command.args(["/c", windows]);
+        } else {
+            command.args(["-c", unix]);
         }
-        assert!(!remains, "the status command was not killed and reaped");
-        assert!(elapsed < Duration::from_secs(20), "waited {elapsed:?}");
-        assert!(error.to_string().contains("timed out"));
+        let result = run_status_command(command.current_dir(folder), timeout);
+        result.err().unwrap().to_string()
     }
 
-    /// Windows has no process signals, so this checks only the end of the wait.
-    #[cfg(windows)]
     #[test]
     fn stalled_status_command_is_terminated() {
-        let mut command = Command::new("ping");
-        command.args(["-n", "30", "127.0.0.1"]);
-        let started = Instant::now();
-        let error = run_status_command(&mut command, Duration::from_secs(1))
-            .err()
-            .unwrap();
-        let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_secs(20), "waited {elapsed:?}");
-        assert!(error.to_string().contains("timed out"));
+        let folder = tempfile::tempdir().unwrap();
+        let error = run_script(
+            folder.path(),
+            "sleep 1; echo late > late",
+            "ping -n 2 127.0.0.1 >nul & echo late > late",
+            Duration::from_millis(100),
+        );
+        assert!(error.contains("timed out"), "{error}");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!folder.path().join("late").exists());
     }
 
     #[test]
@@ -257,19 +239,14 @@ mod tests {
         // The last character of the message straddles the 4096-byte limit.
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("message"), format!("{:04095}é", 0)).unwrap();
-        let (shell, option, script) = if cfg!(windows) {
-            ("cmd", "/c", "type message 1>&2 & exit 1")
-        } else {
-            ("sh", "-c", "cat message >&2; exit 1")
-        };
-        let mut command = Command::new(shell);
-        command.args([option, script]).current_dir(folder.path());
-        let error = run_status_command(&mut command, Duration::from_secs(10))
-            .err()
-            .unwrap();
-        let text = error.to_string();
-        assert!(text.contains("status --json` failed: 000"), "{text}");
-        assert!(text.ends_with('\u{fffd}'), "{text}");
+        let error = run_script(
+            folder.path(),
+            "cat message >&2; exit 1",
+            "type message 1>&2 & exit 1",
+            Duration::from_secs(10),
+        );
+        assert!(error.contains("status --json` failed: 000"), "{error}");
+        assert!(error.ends_with('\u{fffd}'), "{error}");
     }
 
     #[test]

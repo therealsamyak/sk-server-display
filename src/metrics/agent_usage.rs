@@ -17,7 +17,7 @@ mod t3;
 use super::collector::CollectorState;
 pub(super) use local::UsageReader;
 pub(crate) use records::Tokens;
-pub(crate) use t3::{check_t3_servers, check_t3_time_zone};
+pub(crate) use t3::{check_t3_servers, check_t3_time_zone, check_t3_usage, pair_t3_usage};
 
 time::serde::format_description!(usage_day, Date, "[year]-[month]-[day]");
 
@@ -206,22 +206,6 @@ impl UsageSource {
             }
         }
     }
-}
-
-pub(crate) fn pair_t3_usage(
-    config: &T3UsageConfig,
-    server: usize,
-    code: &str,
-) -> anyhow::Result<()> {
-    t3::pair(config, server, code).map_err(anyhow::Error::msg)
-}
-
-pub(crate) fn check_t3_usage(config: &T3UsageConfig) -> anyhow::Result<()> {
-    for range in UsageRange::ALL {
-        t3::read(config, range).map_err(anyhow::Error::msg)?;
-        println!("T3 Usage OK · {}", range.label());
-    }
-    Ok(())
 }
 
 /// Agent for requests with credentials: no proxy and no redirects.

@@ -104,20 +104,30 @@ fn pairing_and_renewal_use_one_proof_key_and_preserve_read_scope() {
         ("fixture_access_1", access, None),
         ("fixture_access_2", access, None),
     ];
-    let [mut keys, mut nonces] = [HashSet::new(), HashSet::new()];
-    for (request, (token, token_type, scope)) in exchanges.iter().zip(expected) {
-        assert!(request.start.starts_with("POST /oauth/token "));
-        let content_type = &request.headers["content-type"];
-        assert_eq!(content_type, "application/x-www-form-urlencoded");
-        assert_eq!(request.form["subject_token"], token);
-        assert_eq!(request.form["subject_token_type"], token_type);
-        assert_eq!(request.form.get("scope").map(String::as_str), scope);
-        let (key, claims) = verify_proof(&request.headers["dpop"]);
-        assert_eq!(claims["htu"], format!("{base}oauth/token"));
-        assert_eq!(claims["htm"], "POST");
-        assert_eq!(claims.get("ath"), None);
-        keys.insert(key);
-        nonces.insert(claims["jti"].to_string().into_bytes());
-    }
+    let proofs = exchanges.iter().zip(expected).map(|(request, form)| {
+        let claims = check_exchange(request, form);
+        assert_eq!(claims.1["htu"], format!("{base}oauth/token"));
+        claims
+    });
+    let (keys, nonces): (HashSet<_>, HashSet<_>) = proofs
+        .map(|(key, claims)| (key, claims["jti"].to_string()))
+        .unzip();
     assert_eq!((keys.len(), nonces.len()), (1, 3));
+}
+
+/// Checks a token request, and returns the key and the claims of its proof.
+fn check_exchange(
+    request: &TokenRequest,
+    (token, token_type, scope): (&str, &str, Option<&str>),
+) -> (Vec<u8>, Value) {
+    assert!(request.start.starts_with("POST /oauth/token "));
+    let content_type = &request.headers["content-type"];
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(request.form["subject_token"], token);
+    assert_eq!(request.form["subject_token_type"], token_type);
+    assert_eq!(request.form.get("scope").map(String::as_str), scope);
+    let (key, claims) = verify_proof(&request.headers["dpop"]);
+    assert_eq!(claims["htm"], "POST");
+    assert_eq!(claims.get("ath"), None);
+    (key, claims)
 }

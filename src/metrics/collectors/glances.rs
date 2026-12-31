@@ -75,24 +75,34 @@ struct Load {
     min1: f32,
 }
 
-/// Traffic since Glances started, and the rates. In v4, `bytes_all` and
-/// `bytes_recv` count only the last update interval.
+/// Traffic since Glances started, and the rates. API v5 has no `bytes_all_gauge`.
+/// In v4, `bytes_recv` and `bytes_sent` are no rates.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum Interface {
-    V5 {
-        interface_name: String,
-        bytes_recv_cumul: u64,
-        bytes_sent_cumul: u64,
-        bytes_recv: Option<f64>,
-        bytes_sent: Option<f64>,
-    },
-    V4 {
-        interface_name: String,
-        bytes_all_gauge: u64,
-        bytes_recv_rate_per_sec: Option<f64>,
-        bytes_sent_rate_per_sec: Option<f64>,
-    },
+struct Interface {
+    interface_name: String,
+    bytes_all_gauge: Option<u64>,
+    bytes_recv_rate_per_sec: Option<f64>,
+    bytes_sent_rate_per_sec: Option<f64>,
+    #[serde(default)]
+    bytes_recv_cumul: u64,
+    #[serde(default)]
+    bytes_sent_cumul: u64,
+    bytes_recv: Option<f64>,
+    bytes_sent: Option<f64>,
+}
+
+impl Interface {
+    fn total_bytes(&self) -> u64 {
+        let v5_total = self.bytes_recv_cumul.saturating_add(self.bytes_sent_cumul);
+        self.bytes_all_gauge.unwrap_or(v5_total)
+    }
+
+    fn rates(&self) -> (Option<f64>, Option<f64>) {
+        match self.bytes_all_gauge {
+            Some(_) => (self.bytes_recv_rate_per_sec, self.bytes_sent_rate_per_sec),
+            None => (self.bytes_recv, self.bytes_sent),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -211,7 +221,7 @@ impl GlancesSource {
             Vec::new()
         };
         let (network_receive_rate, network_send_rate) =
-            main_network_rates(api.rows("network").unwrap_or_default());
+            main_network_rates(&api.rows("network").unwrap_or_default());
         Ok(HostMetrics {
             cpu_percent: Some(cpu.total),
             core_percents: cores.into_iter().map(|core| core.total).collect(),
@@ -286,33 +296,12 @@ fn parse_uptime(text: &str) -> Option<u64> {
 }
 
 /// Rates of the main interface: the physical one with the most traffic.
-fn main_network_rates(interfaces: Vec<Interface>) -> (Option<f64>, Option<f64>) {
+fn main_network_rates(interfaces: &[Interface]) -> (Option<f64>, Option<f64>) {
     interfaces
-        .into_iter()
-        .map(|interface| match interface {
-            Interface::V5 {
-                interface_name,
-                bytes_recv_cumul,
-                bytes_sent_cumul,
-                bytes_recv,
-                bytes_sent,
-            } => {
-                let total = bytes_recv_cumul.saturating_add(bytes_sent_cumul);
-                (interface_name, total, (bytes_recv, bytes_sent))
-            }
-            Interface::V4 {
-                interface_name,
-                bytes_all_gauge,
-                bytes_recv_rate_per_sec,
-                bytes_sent_rate_per_sec,
-            } => {
-                let rates = (bytes_recv_rate_per_sec, bytes_sent_rate_per_sec);
-                (interface_name, bytes_all_gauge, rates)
-            }
-        })
-        .filter(|(name, ..)| !is_virtual_network_interface(name))
-        .max_by_key(|&(_, total, _)| total)
-        .map_or((None, None), |(_, _, rates)| rates)
+        .iter()
+        .filter(|interface| !is_virtual_network_interface(&interface.interface_name))
+        .max_by_key(|interface| interface.total_bytes())
+        .map_or((None, None), Interface::rates)
 }
 
 /// Picks the largest file system. On macOS, the APFS volumes of one container all
@@ -379,7 +368,7 @@ mod tests {
             {"interface_name":"en0","bytes_recv_cumul":60,"bytes_sent_cumul":10}]}"#;
         for reply in [v4, v5] {
             let (Rows::V4(rows) | Rows::V5 { data: rows }) = serde_json::from_str(reply).unwrap();
-            assert_eq!(main_network_rates(rows), (Some(2.), Some(3.)));
+            assert_eq!(main_network_rates(&rows), (Some(2.), Some(3.)));
         }
     }
 
