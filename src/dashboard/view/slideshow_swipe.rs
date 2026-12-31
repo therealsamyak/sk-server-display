@@ -26,7 +26,19 @@ use crate::{
 
 /// Pointer movement required to classify a press as a drag.
 const SWIPE_SLOP: Pixels = px(12.);
+/// Time for a released slide to reach its edge.
 const SWIPE_SETTLE_TIME: Duration = Duration::from_millis(220);
+/// Time for a slide that the timer starts. No finger moves it, so it is slow enough to see.
+const AUTOMATIC_SLIDE_TIME: Duration = Duration::from_millis(700);
+
+/// Time for a slide to settle after a gesture or after the timer starts it.
+fn slide_settle_time(automatic: bool) -> Duration {
+    if automatic {
+        AUTOMATIC_SLIDE_TIME
+    } else {
+        SWIPE_SETTLE_TIME
+    }
+}
 
 pub(super) fn mouse_click_exceeded_slop(event: &ClickEvent) -> bool {
     let ClickEvent::Mouse(event) = event else {
@@ -191,11 +203,7 @@ impl StatusView {
 
     /// Advance after the slide interval once the next wallpaper is ready.
     pub(super) fn update_slideshow(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.slideshow_controls_active()
-            || !self.details.is_empty()
-            || self.pointer_pressed
-            || self.swipe_in_motion()
-        {
+        if self.slideshow_controls_active() || self.pointer_pressed || self.swipe_in_motion() {
             return;
         }
         let carousel = self.carousel.read(cx);
@@ -334,6 +342,7 @@ impl StatusView {
         let Some(SlideshowSwipe::Settling {
             to,
             neighbor,
+            automatic,
             start,
             ..
         }) = self.swipe
@@ -344,7 +353,7 @@ impl StatusView {
             self.swipe = None;
             return;
         }
-        if start.elapsed() < SWIPE_SETTLE_TIME {
+        if start.elapsed() < slide_settle_time(automatic) {
             window.request_animation_frame();
             return;
         }
@@ -436,10 +445,11 @@ impl StatusView {
                 to,
                 neighbor,
                 forward,
+                automatic,
                 start,
-                ..
             }) => {
-                let t = (start.elapsed().as_secs_f32() / SWIPE_SETTLE_TIME.as_secs_f32()).min(1.);
+                let settle_time = slide_settle_time(automatic);
+                let t = (start.elapsed().as_secs_f32() / settle_time.as_secs_f32()).min(1.);
                 let progress = 1. - (1. - t).powi(3);
                 Some((from + (to - from) * progress, forward, neighbor))
             }

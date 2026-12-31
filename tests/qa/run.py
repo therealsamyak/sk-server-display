@@ -10,7 +10,7 @@ from pathlib import Path
 
 SUITES = (
     "dashboard", "config_edits", "overflow", "services", "usage_corners", "system_update", "screen_sizes",
-    "camera_sleep",
+    "camera_sleep", "slideshow",
 )
 # The camera checks need no screenshots.
 WITHOUT_SCREENSHOTS = {"camera_sleep"}
