@@ -31,6 +31,10 @@ impl FileFacts {
         let Ok(file) = std::fs::metadata(path) else {
             return Self::Missing;
         };
+        Self::from_metadata(file)
+    }
+
+    fn from_metadata(file: std::fs::Metadata) -> Self {
         Self::File {
             modified: file.modified().ok(),
             length: file.len(),
@@ -62,10 +66,7 @@ impl WatchedFiles {
             presets: images
                 .into_iter()
                 .flatten()
-                .map(|(_, path)| {
-                    let facts = FileFacts::of(&path);
-                    (path, facts)
-                })
+                .map(|(_, path, metadata)| (path, FileFacts::from_metadata(metadata)))
                 .collect(),
         }
     }

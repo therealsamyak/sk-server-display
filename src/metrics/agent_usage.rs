@@ -199,7 +199,7 @@ pub(crate) fn check_t3_usage(config: T3UsageConfig) -> anyhow::Result<()> {
 
 #[derive(Default)]
 struct UsageReader {
-    cached_start: Option<Date>,
+    cached_totals: Option<UsageSummary>,
     headers: HashMap<PathBuf, CachedHeader>,
     files: HashMap<(Provider, PathBuf), Transcript>,
 }
@@ -248,10 +248,14 @@ impl UsageReader {
         let start = today - Duration::days(range.days() as i64 - 1);
         let count = hourly_start.map_or(range.days(), |midnight| hours_since(midnight, now));
         // Previously pruned records must be read again when widening the range.
-        if self.cached_start.is_some_and(|old| start < old) {
+        if self
+            .cached_totals
+            .as_ref()
+            .is_some_and(|old| start < old.start)
+        {
             self.files.clear();
         }
-        self.cached_start = Some(start);
+        let previous_count = self.files.len();
         // Allow for the full range of timezone offsets when using filesystem timestamps.
         let modified_since = SystemTime::from((start - Duration::DAY).midnight().assume_utc());
         let mut summary = UsageSummary {
@@ -311,7 +315,26 @@ impl UsageReader {
         }
 
         self.load_parents(older, old_files, &mut summary);
-        self.aggregate(&mut summary);
+        // Every retained file came from old_files. Equal counts and no reads
+        // therefore rule out removals, additions and replacements, including parents.
+        let scan_incomplete = summary.incomplete;
+        if let Some(cached) = &self.cached_totals
+            && cached.start == start
+            && cached.hourly_start == hourly_start
+            && cached.days.len() == count
+            && self.files.len() == previous_count
+            && self.files.values().all(|file| file.reused)
+        {
+            let history = summary.history;
+            summary = cached.clone();
+            summary.history = history;
+        } else {
+            // Only fork-related incompleteness belongs to the cached totals.
+            summary.incomplete = false;
+            self.aggregate(&mut summary);
+            self.cached_totals = Some(summary.clone());
+        }
+        summary.incomplete |= scan_incomplete;
         summary
     }
 
@@ -561,6 +584,8 @@ struct CachedHeader {
 
 #[derive(Default)]
 struct Transcript {
+    reused: bool,
+    retained_since: Option<Date>,
     modified: Option<SystemTime>,
     size: u64,
     offset: u64,
@@ -595,10 +620,15 @@ impl Transcript {
         start: Date,
         finalized: bool,
     ) -> io::Result<()> {
-        self.events.retain(|event| event.day >= start);
+        if self.retained_since != Some(start) {
+            self.events.retain(|event| event.day >= start);
+            self.retained_since = Some(start);
+        }
         if self.modified.is_some() && self.modified == modified && self.size == size {
+            self.reused = true;
             return Ok(());
         }
+        self.reused = false;
         let mut file = File::open(path)?;
         if self.offset != 0 && (size <= self.size || guard(&mut file, self.offset)? != self.guard) {
             *self = Self::default();

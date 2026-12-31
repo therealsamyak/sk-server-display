@@ -35,6 +35,8 @@ const WHEEL_LINE: Pixels = px(40.);
 /// Time that a closed T3 Code stays ready to open again. Its browser needs
 /// about 300 MB of memory.
 const KEEP_CLOSED: Duration = Duration::from_secs(3 * 60);
+/// Leave quick close/reopen cycles alone and let pending page actions finish.
+const PAUSE_AFTER: Duration = Duration::from_secs(10);
 /// Time in which the loading bar moves once to the end and back.
 const LOADING_BAR_PERIOD: Duration = Duration::from_millis(2400);
 /// Part of the loading track that its bar covers.
@@ -167,7 +169,16 @@ impl T3CodeWindowView {
         self.composing = None;
         self.screen.hide();
         self._end = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(KEEP_CLOSED).await;
+            cx.background_executor().timer(PAUSE_AFTER).await;
+            if view
+                .update(cx, |view, _| view.screen.pause_hidden_page())
+                .is_err()
+            {
+                return;
+            }
+            cx.background_executor()
+                .timer(KEEP_CLOSED - PAUSE_AFTER)
+                .await;
             let _ = view.update(cx, |_, cx| cx.emit(T3CodeWindowEvent::Ended));
         }));
         cx.emit(T3CodeWindowEvent::Closed);

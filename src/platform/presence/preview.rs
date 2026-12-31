@@ -1,20 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{Context, RenderImage};
-use image::{Frame, RgbImage};
 
 use super::StatusPresence;
-
-/// Converts a preview frame to a GPUI image. GPUI images are BGRA.
-fn presence_preview_render_image(mut frame: RgbImage) -> Arc<RenderImage> {
-    // Mirror the frame, as camera previews usually do.
-    image::imageops::flip_horizontal_in_place(&mut frame);
-    let mut pixels = image::DynamicImage::ImageRgb8(frame).into_rgba8();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
-}
 
 impl StatusPresence {
     /// The newest camera frame for the Advanced page, while the page is open.
@@ -44,20 +32,20 @@ impl StatusPresence {
             return;
         };
         self.clear_presence_preview(cx);
-        self.preview_image = Some(presence_preview_render_image(frame));
+        self.preview_image = Some(crate::render_image::from_rgb(&frame, true));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RgbImage, presence_preview_render_image};
+    use image::RgbImage;
 
     #[test]
     fn camera_preview_is_mirrored_bgra() {
         let mut frame = RgbImage::new(2, 1);
         frame.put_pixel(0, 0, image::Rgb([255, 0, 0]));
         frame.put_pixel(1, 0, image::Rgb([0, 0, 255]));
-        let image = presence_preview_render_image(frame);
+        let image = crate::render_image::from_rgb(&frame, true);
         let bytes = image.as_bytes(0).unwrap();
         // Blue moves to the left. BGRA puts blue first.
         assert_eq!(&bytes[..4], &[255, 0, 0, 255]);

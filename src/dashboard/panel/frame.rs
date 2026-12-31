@@ -23,12 +23,12 @@ pub(super) fn feed_panel(
     body: AnyElement,
     compact: bool,
 ) -> Div {
-    let history = match view.reading() {
-        Some(FeedData::Services(services)) if compact && !services.is_empty() => {
-            let theme = StatusTheme(view.style.palette);
-            Some(service_summary_strip(s, theme, services, view.dim()))
-        }
-        _ => None,
+    let history = if compact && view.freshness != FeedFreshness::Offline {
+        view.feed.service_summary().map(|states| {
+            service_summary_strip(s, StatusTheme(view.style.palette), states, view.dim())
+        })
+    } else {
+        None
     };
     summary_panel(s, view, history, header_fact, body, compact)
 }

@@ -22,7 +22,7 @@ pub(crate) fn read_style_wallpapers(
 ) -> std::io::Result<HashMap<StatusStyleName, PathBuf>> {
     let mut wallpapers = HashMap::new();
     let mut duplicates = HashSet::new();
-    for (style, path) in style_wallpaper_files(folder)? {
+    for (style, path, _) in style_wallpaper_files(folder)? {
         if duplicates.contains(&style) {
             continue;
         }
@@ -38,18 +38,16 @@ pub(crate) fn read_style_wallpapers(
 /// Every image in `folder` that is named after a status style, in no fixed order.
 pub(crate) fn style_wallpaper_files(
     folder: &Path,
-) -> std::io::Result<Vec<(StatusStyleName, PathBuf)>> {
+) -> std::io::Result<Vec<(StatusStyleName, PathBuf, std::fs::Metadata)>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
-        if !path.is_file() {
-            continue;
-        }
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase);
-        if !matches!(extension.as_deref(), Some("png" | "jpg" | "jpeg")) {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if !extension.is_some_and(|ext| {
+            ["png", "jpg", "jpeg"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        }) {
             continue;
         }
         let Some(style) = path
@@ -59,8 +57,11 @@ pub(crate) fn style_wallpaper_files(
         else {
             continue;
         };
-        if style != StatusStyleName::Plain {
-            files.push((style, path));
+        if style != StatusStyleName::Plain
+            && let Ok(metadata) = path.metadata()
+            && metadata.is_file()
+        {
+            files.push((style, path, metadata));
         }
     }
     Ok(files)

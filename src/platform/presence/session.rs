@@ -12,8 +12,6 @@ use super::{PresenceCheck, PresencePhase, PresenceTracker, StatusPresence};
 
 /// Wait time before the camera opens again after a failure.
 const PRESENCE_RETRY_DELAY: Duration = Duration::from_secs(30);
-/// The controller checks the absence timer at this interval.
-const PRESENCE_TICK: Duration = Duration::from_secs(1);
 /// Longest wait for the previous camera thread to stop before a new one starts.
 ///
 /// Longer than one camera check can block, so a healthy camera always stops in time.
@@ -29,6 +27,19 @@ const ACTIVE_HOURS_POLL: Duration = Duration::from_secs(5);
 /// True when the camera opened but sent no frame within the deadline.
 fn presence_frames_stalled(last_frame_at: Option<Instant>, now: Instant) -> bool {
     last_frame_at.is_some_and(|last| now.saturating_duration_since(last) >= PRESENCE_FRAME_DEADLINE)
+}
+
+/// While awake, frames drive the controller. Only a stalled camera needs
+/// a timer. Windows also checks power limits while the display sleeps.
+fn camera_watchdog_delay(last_frame: Option<Instant>, asleep: bool, now: Instant) -> Duration {
+    let remaining = last_frame.map_or(PRESENCE_FRAME_DEADLINE, |last| {
+        PRESENCE_FRAME_DEADLINE.saturating_sub(now.saturating_duration_since(last))
+    });
+    if cfg!(windows) && asleep {
+        remaining.min(Duration::from_secs(1))
+    } else {
+        remaining
+    }
 }
 
 impl StatusPresence {
@@ -151,6 +162,7 @@ impl StatusPresence {
                     }
                     Err(failure) => Some(failure),
                 };
+                let mut delay = PRESENCE_FRAME_DEADLINE;
                 loop {
                     let signal = if let Some(failure) = startup_failure.take() {
                         Some(Err(failure))
@@ -162,18 +174,26 @@ impl StatusPresence {
                                 }))
                             },
                             async {
-                                cx.background_executor().timer(PRESENCE_TICK).await;
+                                cx.background_executor().timer(delay).await;
                                 None
                             },
                         )
                         .await
                     };
-                    match presence.update(cx, |presence, cx| match signal {
-                        Some(signal) => presence.handle_presence_signal(
-                            signal.unwrap_or_else(PresenceSignal::Failed),
-                            cx,
-                        ),
-                        None => presence.check_presence_timer(cx),
+                    match presence.update(cx, |presence, cx| {
+                        let watching = match signal {
+                            Some(signal) => presence.handle_presence_signal(
+                                signal.unwrap_or_else(PresenceSignal::Failed),
+                                cx,
+                            ),
+                            None => presence.check_presence_timer(cx),
+                        };
+                        delay = camera_watchdog_delay(
+                            presence.last_frame_at,
+                            presence.tracker.is_some_and(|tracker| tracker.asleep),
+                            Instant::now(),
+                        );
+                        watching
                     }) {
                         Ok(true) => {}
                         Ok(false) => break,
@@ -289,6 +309,24 @@ impl StatusPresence {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, PRESENCE_FRAME_DEADLINE, presence_frames_stalled};
+
+    #[test]
+    fn awake_watchdog_waits_for_the_frame_deadline() {
+        let start = Instant::now();
+        assert_eq!(
+            super::camera_watchdog_delay(Some(start), false, start),
+            PRESENCE_FRAME_DEADLINE
+        );
+        let late = start + PRESENCE_FRAME_DEADLINE - Duration::from_millis(25);
+        assert_eq!(
+            super::camera_watchdog_delay(Some(start), false, late),
+            Duration::from_millis(25)
+        );
+        assert_eq!(
+            super::camera_watchdog_delay(Some(start), true, late),
+            Duration::from_millis(25)
+        );
+    }
 
     #[test]
     fn stalled_camera_frames_stop_detection() {

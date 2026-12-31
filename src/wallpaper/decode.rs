@@ -10,8 +10,8 @@ use std::{path::Path, sync::Arc};
 use anyhow::{Context as _, ensure};
 use gpui::{Pixels, RenderImage, Size};
 use image::{
-    DynamicImage, Frame, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader,
-    Limits, imageops, metadata::Orientation,
+    DynamicImage, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader, Limits,
+    imageops, metadata::Orientation,
 };
 
 mod cover;
@@ -86,12 +86,7 @@ fn load_wallpaper_within(
     };
     let mut image = cover_crop(image, stored_target);
     image.apply_orientation(orientation);
-    let mut pixels = image.into_rgba8();
-    // GPUI images are BGRA.
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    Ok(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+    Ok(crate::render_image::from_image(image))
 }
 
 /// Crops and scales `image` as described by `wallpaper_cover_region`, reading

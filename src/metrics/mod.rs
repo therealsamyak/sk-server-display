@@ -8,6 +8,8 @@ mod freshness;
 #[cfg(test)]
 mod lan_tests;
 mod model;
+mod service_history;
+pub(crate) use service_history::HISTORY_SLOTS;
 
 pub(crate) use board::{StatusBoard, StatusFeedUpdated};
 pub(crate) use collector::{FeedExpansionGroup, StatusCollector};

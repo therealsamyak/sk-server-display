@@ -24,7 +24,7 @@ The display prefers the headless Chrome that T3 Code installed, and else starts 
 
 The window shows its own loading view until the interface is ready. A small script in the page looks for the message field, or for other controls that stay the same for a short time, such as those of an error page. After 6 seconds the window shows whatever the page has. The dashboard logs the time of each step with `RUST_LOG=server_status_display::t3_code=debug`.
 
-While T3 Code is closed but ready, it sends no frames and does not have the focus. Its browser then uses about 300 MB of memory and 1 to 3 % of one processor core.
+Closing the window stops the frame stream immediately. After 10 seconds the dashboard asks Chrome to pause the tab if it has finished opening. The tab keeps its memory and resumes when you reopen it. Browser-side work such as timers and uploads may pause until then. The T3 Code server and its running agents continue independently.
 
 The first start signs in with `t3 auth pairing create`. T3 Code then lists the session as **Server Status Display**, and you can revoke it there. The sign-in is in `server-status-display/t3-code-browser` in your local data folder.
 

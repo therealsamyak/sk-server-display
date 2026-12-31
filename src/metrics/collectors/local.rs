@@ -11,7 +11,7 @@ use sysinfo::{
 };
 
 use crate::metrics::{
-    collector::is_virtual_network_interface,
+    collector::{ProcessWatch, is_virtual_network_interface},
     model::{HOST_PROCESS_LIMIT, HostMetrics, HostProcess},
 };
 
@@ -32,7 +32,7 @@ pub struct LocalCollector {
     /// Show the in-app btop window for this host.
     pub show_btop: bool,
     sampler: Arc<Mutex<Option<LocalSampler>>>,
-    process_watch: Arc<()>,
+    pub processes: ProcessWatch,
 }
 
 impl std::fmt::Debug for LocalCollector {
@@ -62,13 +62,8 @@ impl LocalCollector {
         Self {
             show_btop,
             sampler: Arc::default(),
-            process_watch: Arc::default(),
+            processes: ProcessWatch::default(),
         }
-    }
-
-    /// The btop view holds a weak reference while it needs process samples.
-    pub(crate) fn watch_processes(&self) -> std::sync::Weak<()> {
-        Arc::downgrade(&self.process_watch)
     }
 
     /// Reads local host metrics. This call blocks; run it on a background thread.
@@ -118,7 +113,7 @@ impl LocalCollector {
                 .filter_map(|c| c.temperature())
                 .reduce(f32::max)
         });
-        let processes = if Arc::weak_count(&self.process_watch) > 0 {
+        let processes = if self.processes.active() {
             top_processes(&mut sampler.system)
         } else {
             Vec::new()
@@ -156,15 +151,19 @@ fn top_processes(system: &mut System) -> Vec<HostProcess> {
         .values()
         .filter(|p| p.pid().as_u32() != 0)
         .collect();
-    processes.sort_unstable_by(|a, b| {
+    let rank = |a: &&sysinfo::Process, b: &&sysinfo::Process| {
         b.cpu_usage()
             .total_cmp(&a.cpu_usage())
             .then(b.memory().cmp(&a.memory()))
             .then(a.pid().cmp(&b.pid()))
-    });
+    };
+    if processes.len() > HOST_PROCESS_LIMIT {
+        processes.select_nth_unstable_by(HOST_PROCESS_LIMIT, rank);
+        processes.truncate(HOST_PROCESS_LIMIT);
+    }
+    processes.sort_unstable_by(rank);
     processes
         .into_iter()
-        .take(HOST_PROCESS_LIMIT)
         .map(|p| HostProcess {
             pid: p.pid().as_u32(),
             name: p.name().to_string_lossy().into_owned(),
@@ -183,7 +182,7 @@ mod tests {
         let local = LocalCollector::new(true);
         let worker = local.clone();
         assert!(worker.fetch_local_metrics().unwrap().processes.is_empty());
-        let watch = local.watch_processes();
+        let watch = local.processes.subscribe();
         let rows = worker.fetch_local_metrics().unwrap().processes;
         assert!(!rows.is_empty() && rows.len() <= HOST_PROCESS_LIMIT);
         assert!(

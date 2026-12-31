@@ -10,6 +10,21 @@ use crate::{
     metrics::model::{FeedData, HostPresence},
 };
 
+/// A btop window holds a weak reference while it needs process samples.
+/// Cloning a poll worker alone never activates the process list.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProcessWatch(std::sync::Arc<()>);
+
+impl ProcessWatch {
+    pub fn active(&self) -> bool {
+        std::sync::Arc::weak_count(&self.0) != 0
+    }
+
+    pub fn subscribe(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(&self.0)
+    }
+}
+
 /// Status collector: Glances, this machine, Uptime Kuma, Scrutiny, the
 /// tailnet, one tailnet host, or coding agent usage.
 #[derive(Clone, Debug)]
@@ -43,8 +58,19 @@ impl StatusCollector {
 
     /// Reports whether the feed offers a btop process view.
     pub fn shows_host_btop(&self) -> bool {
-        matches!(self, Self::Local(collector) if collector.show_btop)
-            || matches!(self, Self::Glances(collector) if collector.show_btop)
+        self.process_watch().is_some()
+    }
+
+    pub fn watch_processes(&self) -> Option<std::sync::Weak<()>> {
+        self.process_watch().map(ProcessWatch::subscribe)
+    }
+
+    fn process_watch(&self) -> Option<&ProcessWatch> {
+        match self {
+            Self::Local(host) if host.show_btop => Some(&host.processes),
+            Self::Glances(host) if host.show_btop => Some(&host.processes),
+            _ => None,
+        }
     }
 
     /// `true` for collectors that fill a host card in the host column.
