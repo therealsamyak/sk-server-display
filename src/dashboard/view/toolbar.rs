@@ -127,7 +127,7 @@ impl StatusView {
         div()
             .absolute()
             .inset_0()
-            .child(self.reveal_controls_on(hover_area, cx))
+            .child(Self::reveal_controls_on(hover_area, cx))
             .when(self.toolbar_hovered, |toolbar| {
                 let selector = self.display_selector(controls, button_height, cx);
                 toolbar.child(row().left_0().right_0().justify_center().child(selector))
@@ -146,7 +146,7 @@ impl StatusView {
             .into_any_element()
     }
 
-    fn reveal_controls_on(&self, area: gpui::Div, cx: &Context<Self>) -> impl IntoElement {
+    fn reveal_controls_on(area: gpui::Div, cx: &Context<Self>) -> impl IntoElement {
         area.id("status-toolbar-hover")
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {

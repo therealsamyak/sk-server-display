@@ -61,10 +61,6 @@ impl StatusDisplays {
         }
     }
 
-    pub(crate) fn count(&self) -> usize {
-        self.displays.len()
-    }
-
     /// Wrap after the last display. If the current display is unknown, advance from the first.
     /// A single display has no next one.
     pub(crate) fn next_display(&self, current: Option<DisplayId>) -> Option<DisplaySelector> {

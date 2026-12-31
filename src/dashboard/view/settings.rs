@@ -66,7 +66,7 @@ impl StatusView {
         let presets = carousel.presets.clone();
         let config = carousel.config.clone();
         let presence = self.parts.presence.clone();
-        let shown = self.page.id;
+        let shown = carousel.current;
         let picker = cx.new(|cx| StatusPicker::new(shown, presets, &config, presence, window, cx));
         self.settings = Some(OpenSettings {
             _events: cx.subscribe_in(&picker, window, Self::handle_picker_event),

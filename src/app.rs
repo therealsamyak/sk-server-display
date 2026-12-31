@@ -90,7 +90,8 @@ fn run_task_or_dashboard(args: StatusDisplayArgs) -> anyhow::Result<()> {
     let config = args.config;
     let task = args.task;
     if task.check_config {
-        check_config(config)
+        check_config(config);
+        Ok(())
     } else if task.check_t3_usage {
         agent_usage::check_t3_usage(t3_usage_config(config)?)
     } else if let Some(server) = task.pair_t3_usage {
@@ -107,7 +108,8 @@ fn run_task_or_dashboard(args: StatusDisplayArgs) -> anyhow::Result<()> {
             windowed: args.windowed,
             inherited_wayland_socket: inherited_wayland_socket(),
         };
-        open_dashboard(LoadedConfig::load(StatusConfigFile::new(config))?, settings);
+        let config = LoadedConfig::load(StatusConfigFile::new(config))?;
+        open_dashboard(config, settings);
         Ok(())
     }
 }
@@ -139,7 +141,7 @@ fn inherited_wayland_socket() -> bool {
 }
 
 /// Checks the configuration as a start does. Its problems go to stdout.
-fn check_config(path: Option<PathBuf>) -> anyhow::Result<()> {
+fn check_config(path: Option<PathBuf>) {
     let mut file = StatusConfigFile::new(path);
     let checked = file
         .load_status_config()
@@ -155,7 +157,6 @@ fn check_config(path: Option<PathBuf>) -> anyhow::Result<()> {
         "no file, so the app uses its defaults"
     };
     println!("{}: {result}", path.display());
-    Ok(())
 }
 
 fn t3_usage_config(config: Option<PathBuf>) -> anyhow::Result<T3UsageConfig> {

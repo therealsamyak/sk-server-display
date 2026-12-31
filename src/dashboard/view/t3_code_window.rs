@@ -39,8 +39,11 @@ impl StatusView {
     /// Starts the search for T3 Code, or removes the button and its window.
     pub(super) fn look_for_t3_code(&mut self, cx: &mut Context<Self>) {
         if !self.parts.carousel.read(cx).config.t3_code.enabled {
+            // Without an open window, a file dialog can belong to Settings.
+            if matches!(self.t3_code, T3Code::Ready(Some(_))) {
+                self.return_to_fullscreen(cx);
+            }
             self.t3_code = T3Code::Off;
-            self.return_to_fullscreen(cx);
         } else if matches!(self.t3_code, T3Code::Off) {
             let task = cx.spawn(async move |view, cx| {
                 while !cx.background_spawn(async { t3_code_usable() }).await {
@@ -67,7 +70,9 @@ impl StatusView {
             let focus = self.focus_handle.clone();
             let view = cx.new(|cx| T3CodeWindowView::new(theme, focus, window, cx));
             T3CodeSession {
-                _events: cx.subscribe(&view, Self::handle_t3_code_event),
+                _events: cx.subscribe(&view, |view, window, event, cx| {
+                    view.handle_t3_code_event(&window, event, cx);
+                }),
                 view,
                 open: true,
             }
@@ -84,7 +89,7 @@ impl StatusView {
 
     fn handle_t3_code_event(
         &mut self,
-        window: Entity<T3CodeWindowView>,
+        window: &Entity<T3CodeWindowView>,
         event: &T3CodeWindowEvent,
         cx: &mut Context<Self>,
     ) {

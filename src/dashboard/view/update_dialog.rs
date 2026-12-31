@@ -380,15 +380,13 @@ impl StatusView {
             let dialog = StatusUpdateDialog::Available(update.clone());
             return self.show_dialog(dialog, cx);
         }
-        self.release_request = Some(cx.observe(&check, Self::show_release_result));
+        self.release_request = Some(cx.observe(&check, |view, check, cx| {
+            view.show_release_result(&check, cx);
+        }));
         check.update(cx, StatusReleaseCheck::start_release_check);
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "GPUI passes the observed entity by value"
-    )]
-    fn show_release_result(&mut self, check: Entity<StatusReleaseCheck>, cx: &mut Context<Self>) {
+    fn show_release_result(&mut self, check: &Entity<StatusReleaseCheck>, cx: &mut Context<Self>) {
         let Some(result) = check.read(cx).release_check_result() else {
             return;
         };
@@ -417,13 +415,9 @@ impl StatusView {
     }
 
     /// Closes the dialog for a waiting update if the user turned the checks off.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "GPUI passes the observed entity by value"
-    )]
     pub(super) fn system_update_check_changed(
         &mut self,
-        check: Entity<StatusSystemUpdateCheck>,
+        check: &Entity<StatusSystemUpdateCheck>,
         cx: &mut Context<Self>,
     ) {
         if !check.read(cx).checks_system_updates() {

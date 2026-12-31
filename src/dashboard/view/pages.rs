@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 use super::{
     StatusView,
     cards::ExpandedCard,
-    gesture::Gesture,
+    gesture::{Gesture, click_was_drag},
     layout::{SCREEN_PADDING, side_area_width},
     settings::PreviewState,
     t3_code_window::T3Code,
@@ -328,6 +328,7 @@ impl StatusView {
                 start: Instant::now(),
                 duration: AUTOMATIC_SLIDE_TIME,
             });
+            window.request_animation_frame();
         }
     }
 
@@ -370,6 +371,7 @@ impl StatusView {
             return;
         };
         if slide.start.elapsed() < slide.duration {
+            window.request_animation_frame();
             return;
         }
         self.gesture = Gesture::Idle;
@@ -436,7 +438,6 @@ impl StatusView {
             self.incoming = None;
             return;
         };
-        window.request_animation_frame();
         let id = slide.neighbor;
         if self.incoming.as_ref().is_some_and(|page| page.id == id) {
             return;
@@ -491,7 +492,11 @@ impl StatusView {
             .top_0()
             .bottom_0()
             .w(layout.scale(SCREEN_PADDING + column_width))
-            .on_click(cx.listener(move |view, _, _, cx| view.step_slideshow(forward, cx)));
+            .on_click(cx.listener(move |view, event, _, cx| {
+                if !view.gesture.is_sliding() && !click_was_drag(event) {
+                    view.step_slideshow(forward, cx);
+                }
+            }));
         if forward {
             edge.right_0()
         } else {
@@ -506,7 +511,6 @@ impl StatusView {
         layout: StatusLayout,
         now: OffsetDateTime,
         reveal: Option<FeedId>,
-        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let draw = |page: &Page, id: &'static str, left: Pixels| {
@@ -533,7 +537,7 @@ impl StatusView {
         };
         let offset = slide.map_or(px(0.), |slide| slide.offset);
         let incoming = slide.zip(self.incoming.as_ref()).map(|(slide, page)| {
-            let width = window.viewport_size().width;
+            let width = layout.scale(layout.width);
             let side = if slide.forward { width } else { -width };
             draw(page, "incoming-slideshow-page", offset + side)
         });

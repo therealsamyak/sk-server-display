@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, DisplayEvent, Subscription, Task, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, size,
+    App, Bounds, Context, DisplayEvent, Subscription, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, size,
 };
 
 use super::StatusDisplayApp;
@@ -43,9 +43,9 @@ impl StatusDisplayApp {
     pub(super) fn observe_wayland_layout(
         settings: super::StatusWindowSettings,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> gpui::Task<()> {
         use crate::platform::wayland::{WaylandOutputWatch, wayland_socket_path};
-        use gpui::AppContext as _;
+        use gpui::{AppContext as _, Task};
 
         if settings.inherited_wayland_socket || cx.compositor_name() != "Wayland" {
             return Task::ready(());
@@ -83,7 +83,7 @@ impl StatusDisplayApp {
         } else {
             // The first window can wait for its fullscreen configuration, so
             // keep the requested choice and do not wait.
-            self.reconcile_task = Task::ready(());
+            self.reconcile_task = gpui::Task::ready(());
             self.reconcile_status_display(cx);
         }
     }
@@ -301,7 +301,7 @@ impl StatusDisplayApp {
             view.update(cx, |view, cx| {
                 view.layer_fullscreen = layer;
                 view.show_display_label(choice, cx);
-                view.attach_window(focus, window, cx);
+                view.attach_window(focus.as_ref(), window, cx);
             });
             view
         })

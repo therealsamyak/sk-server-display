@@ -8,6 +8,7 @@ use super::StatusDisplayApp;
 use crate::{
     dashboard::view::StatusUpdateDialog,
     platform::{
+        StatusPresence,
         release::ReleaseUpdate,
         update::{PreparedAppUpdate, prepare_app_update},
     },
@@ -36,10 +37,8 @@ impl StatusDisplayApp {
             return;
         }
         self.exit = ExitState::Quitting { _update: update };
-        let settle = self
-            .parts
-            .presence
-            .update(cx, |presence, cx| presence.settle_display_for_exit(cx));
+        let presence = &self.parts.presence;
+        let settle = presence.update(cx, StatusPresence::settle_display_for_exit);
         cx.spawn(async move |_, cx| {
             settle.await;
             cx.update(|cx| cx.quit());

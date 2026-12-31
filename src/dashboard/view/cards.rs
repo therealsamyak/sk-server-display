@@ -8,10 +8,7 @@ use crate::{
         btop::{BtopWindowClosed, BtopWindowView},
         panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
     },
-    metrics::{
-        FeedData, FeedExpansionGroup, FeedId, StatusBoard, StatusCollector, StatusFeed,
-        StatusFeedUpdated,
-    },
+    metrics::{FeedData, FeedExpansionGroup, FeedId, StatusCollector, StatusFeed},
     platform::LocalBatteryStatus,
     wallpaper::StatusStyle,
 };
@@ -61,19 +58,6 @@ impl StatusView {
                 cx.new(|cx| FeedPanelView::new(board, id, style, battery, cx))
             })
             .collect()
-    }
-
-    /// Show or hide the usage card when its feed changes.
-    pub(super) fn usage_feed_updated(
-        &mut self,
-        board: Entity<StatusBoard>,
-        event: &StatusFeedUpdated,
-        cx: &mut Context<Self>,
-    ) {
-        let feed = board.read(cx).status_feed(event.feed);
-        if feed.is_some_and(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_))) {
-            cx.notify();
-        }
     }
 
     fn feed_battery(&self, id: FeedId, cx: &App) -> Option<Entity<LocalBatteryStatus>> {

@@ -7,11 +7,11 @@ use gpui::{
 };
 use time::OffsetDateTime;
 
-use super::{StatusView, pages::Page};
+use super::{StatusView, gesture::click_was_drag, pages::Page};
 use crate::{
     config::ClockFormat,
     dashboard::{
-        elements::{centered_row, dashboard_scroll_bar, status_column, status_text},
+        elements::{dashboard_scroll_bar, status_column, status_text},
         format::{DisplayFormats, format_status_age, format_status_clock, format_status_date},
         panel::{FeedPanelView, MIN_EXPANDED_HEIGHT, expanded_panel_height, side_panel_height},
         redraw::StatusRedrawTimer,
@@ -37,8 +37,7 @@ fn feed_alert(
             format!(
                 "Data is {} old. {}",
                 feed.last_success_age()
-                    .map(|age| redraw.status_age_text(age))
-                    .unwrap_or_default(),
+                    .map_or_else(String::new, |age| redraw.status_age_text(age)),
                 feed.last_poll_error().unwrap_or_default(),
             ),
         ),
@@ -118,7 +117,11 @@ impl StatusControls<'_> {
             .justify_center()
             .border_1()
             .border_color(theme.panel_border())
-            .on_click(on_click)
+            .on_click(move |event, window, cx| {
+                if !click_was_drag(event) {
+                    on_click(event, window, cx);
+                }
+            })
             .child(label)
     }
 
@@ -158,6 +161,7 @@ impl StatusView {
     fn feed_cards<'a>(
         &'a self,
         page: &PageCards<'_>,
+        band: bool,
         cx: &'a Context<Self>,
     ) -> Vec<(&'a StatusFeed, AnyElement)> {
         let feeds = self.parts.board.read(cx).status_feeds().iter();
@@ -166,27 +170,16 @@ impl StatusView {
             .filter(|(feed, _)| !self.hides_empty_usage(feed))
             .map(|(feed, panel)| {
                 let collector = &feed.spec.collector;
-                let card = if collector.feed_expansion_group().is_some() {
-                    self.expandable_card(page, feed, panel, cx)
-                } else if page.page.style.arrangement == StyleArrangement::Band {
-                    let style = StyleRefinement::default().min_w_0();
-                    let style = if matches!(collector, StatusCollector::TailnetHost(_)) {
-                        style.flex_none().h((page.s)(HOST_CARD_HEIGHT))
-                    } else {
-                        style.flex_1().min_h((page.s)(self.card_height(feed, cx)))
-                    };
-                    panel.clone().cached(style).into_any_element()
+                if !band || collector.feed_expansion_group().is_some() {
+                    return (feed, self.stacked_card(page, feed, panel, cx));
+                }
+                let style = StyleRefinement::default().min_w_0();
+                let style = if matches!(collector, StatusCollector::TailnetHost(_)) {
+                    style.flex_none().h((page.s)(HOST_CARD_HEIGHT))
                 } else {
-                    let height = (page.s)(self.card_height(feed, cx));
-                    div()
-                        .w_full()
-                        .h(height)
-                        .flex_none()
-                        .block_mouse_except_scroll()
-                        .child(panel.clone().cached(StyleRefinement::default().size_full()))
-                        .into_any_element()
+                    style.flex_1().min_h((page.s)(self.card_height(feed, cx)))
                 };
-                (feed, card)
+                (feed, panel.clone().cached(style).into_any_element())
             })
             .collect()
     }
@@ -196,7 +189,8 @@ impl StatusView {
         side_panel_height(feed, freshness, self.lists_failures(feed), &self.carded)
     }
 
-    fn expandable_card(
+    /// A card with its own height. A click expands it, if it has more to show.
+    fn stacked_card(
         &self,
         page: &PageCards<'_>,
         feed: &StatusFeed,
@@ -213,8 +207,17 @@ impl StatusView {
             return card
                 .h((page.s)(self.card_height(feed, cx)))
                 .flex_none()
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, window, cx| view.expand_card(id, window, cx)))
+                .when(
+                    feed.spec.collector.feed_expansion_group().is_some(),
+                    |card| {
+                        card.cursor_pointer()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if !view.gesture.is_sliding() {
+                                    view.expand_card(id, window, cx);
+                                }
+                            }))
+                    },
+                )
                 .child(panel.clone().cached(fill))
                 .into_any_element();
         };
@@ -311,7 +314,7 @@ impl StatusView {
         let mut hosts = Vec::new();
         let mut services = Vec::new();
         let mut others = Vec::new();
-        for (feed, card) in self.feed_cards(page, cx) {
+        for (feed, card) in self.feed_cards(page, true, cx) {
             let column = match &feed.spec.collector {
                 StatusCollector::Glances(_)
                 | StatusCollector::Local(_)
@@ -372,7 +375,7 @@ impl StatusView {
     ) -> Div {
         let s = page.s;
         let (hosts, others): (Vec<_>, Vec<_>) = self
-            .feed_cards(page, cx)
+            .feed_cards(page, false, cx)
             .into_iter()
             .partition(|(feed, _)| feed.spec.collector.is_host_collector());
         let ids = |cards: Vec<(&StatusFeed, AnyElement)>| -> Vec<StackCard> {
@@ -384,6 +387,9 @@ impl StatusView {
         let (mut hosts, mut others, mut clock) = (ids(hosts), ids(others), Some(clock));
         // The left area takes its groups first. The right area gets the rest.
         let mut side = |area: StyleArea| {
+            if area.width <= 0. {
+                return None;
+            }
             let mut area_clock = area.clock.and_then(|anchor| Some((anchor, clock.take()?)));
             // The clock stands on the host column, or alone.
             let with_clock = area
@@ -410,7 +416,7 @@ impl StatusView {
             if area_clock.is_some() {
                 columns.push(side_column(s, area_clock, None, area.panels, 1.));
             }
-            (area.width > 0.).then_some((area, columns))
+            Some((area, columns))
         };
         let (left, right) = (side(left), side(right));
         let area = |(area, columns): (StyleArea, Vec<Div>)| {

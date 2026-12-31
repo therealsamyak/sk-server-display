@@ -40,7 +40,7 @@ use super::{
 use crate::{
     config::StatusConfig,
     fonts::STATUS_MONO_FONT_FAMILY,
-    metrics::FeedId,
+    metrics::{FeedId, StatusCollector, StatusFeedUpdated},
     platform::{
         DisplayChoice, LocalBatteryStatus, keep_window_in_front, update::finish_app_update,
         window_is_fullscreen,
@@ -141,11 +141,17 @@ impl StatusView {
         let subscriptions = [
             cx.observe(&parts.power, |_, _, cx| cx.notify()),
             cx.observe(&parts.release_check, |_, _, cx| cx.notify()),
-            cx.observe(
-                &parts.system_update_check,
-                Self::system_update_check_changed,
-            ),
-            cx.subscribe(&parts.board, Self::usage_feed_updated),
+            cx.observe(&parts.system_update_check, |view, check, cx| {
+                view.system_update_check_changed(&check, cx);
+            }),
+            cx.subscribe(&parts.board, |_, board, event: &StatusFeedUpdated, cx| {
+                // The usage card shows only with usage.
+                let feed = board.read(cx).status_feed(event.feed);
+                if feed.is_some_and(|feed| matches!(feed.spec.collector, StatusCollector::Usage(_)))
+                {
+                    cx.notify();
+                }
+            }),
             cx.observe_keystrokes(|view, _, _, cx| view.wake_display(cx)),
         ];
         let mut view = Self {
@@ -207,7 +213,7 @@ impl StatusView {
     /// Moves the dashboard, as it is, to a new window.
     pub(super) fn attach_window(
         &mut self,
-        focus: Option<FocusHandle>,
+        focus: Option<&FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -215,17 +221,22 @@ impl StatusView {
         self.gesture = Gesture::Idle;
         self.toolbar_hovered = false;
         self.window_subscriptions = Some([
-            cx.observe_window_visibility(window, |view, _, _, cx| view.cancel_press(cx)),
-            cx.observe_window_activation(window, |view, _window, cx| {
+            cx.observe_window_visibility(window, |view, _, window, cx| {
+                if !window.is_visible() {
+                    view.cancel_press(cx);
+                }
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |view, window, cx| {
                 #[cfg(target_os = "macos")]
-                crate::platform::update_cover_level(_window);
-                view.cancel_press(cx);
+                crate::platform::update_cover_level(window);
+                if !window.is_window_active() {
+                    view.cancel_press(cx);
+                }
+                cx.notify();
             }),
         ]);
-        focus
-            .as_ref()
-            .unwrap_or(&self.focus_handle)
-            .focus(window, cx);
+        focus.unwrap_or(&self.focus_handle).focus(window, cx);
         log_startup_milestone(StartupMilestone::FirstViewBuilt);
         // GPUI draws the first frame before it runs this, so the logged time is
         // at most one refresh late.
@@ -409,7 +420,7 @@ impl Render for StatusView {
                 root.child(self.slideshow_edge(layout, false, cx))
                     .child(self.slideshow_edge(layout, true, cx))
             })
-            .child(self.slideshow_pages(slide.as_ref(), layout, now, reveal, window, cx))
+            .child(self.slideshow_pages(slide.as_ref(), layout, now, reveal, cx))
             .when(toolbar_shows, |root| {
                 let theme = self.toolbar_theme(slide.as_ref(), window, cx);
                 root.child(self.toolbar(s, theme, window, cx))

@@ -13,7 +13,9 @@ use super::StatusDisplayApp;
 use crate::{
     config::{ConfigNotice, ConfigStep, ConfigWatch, StatusConfig, StatusConfigFile, WatchedFiles},
     dashboard::{
-        format::DisplayFormats, release_check::StatusReleaseCheck, view::StatusUpdateDialog,
+        format::DisplayFormats,
+        release_check::StatusReleaseCheck,
+        view::{StatusUpdateDialog, StatusView},
     },
     metrics::{StatusBoard, StatusFeedSpec, build_status_feeds},
     platform::set_app_icon_hidden,
@@ -169,8 +171,7 @@ impl StatusDisplayApp {
             log::warn!("cannot use the configuration file:\n{error:#}");
         }
         carousel.update(cx, |carousel, _| carousel.config_notice = notice);
-        self.view
-            .update(cx, |view, cx| view.config_notice_changed(cx));
+        self.view.update(cx, StatusView::config_notice_changed);
     }
 
     /// Returns whether the wallpaper or its images can be different.

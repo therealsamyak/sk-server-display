@@ -7,12 +7,21 @@
 //! its own drags stops the press, or starts a GPUI drag.
 
 use gpui::{
-    App, Context, DispatchPhase, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollEvent, ScrollSource, Styled as _, TouchEvent,
-    TouchId, TouchPhase, Window, canvas, px,
+    App, ClickEvent, Context, DispatchPhase, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollEvent, ScrollSource,
+    Styled as _, TouchEvent, TouchId, TouchPhase, Window, canvas, px,
 };
 
 use super::{StatusView, pages::Slide};
+use crate::platform::StatusPresence;
+
+/// Whether the pointer moved too far between press and release for a click.
+pub(super) fn click_was_drag(event: &ClickEvent) -> bool {
+    let ClickEvent::Mouse(click) = event else {
+        return false;
+    };
+    classify_drag(click.up.position - click.down.position) != DragKind::Tap
+}
 
 /// Pointer movement required to classify a press as a drag.
 const DRAG_SLOP: Pixels = px(12.);
@@ -35,6 +44,10 @@ pub(super) enum Gesture {
 }
 
 impl Gesture {
+    pub(super) fn is_sliding(self) -> bool {
+        matches!(self, Self::Sliding(_))
+    }
+
     /// Whether the page can change without a surprise for a finger on it.
     pub(super) fn is_idle(self) -> bool {
         matches!(self, Self::Idle | Self::Flung)
@@ -90,9 +103,7 @@ impl StatusView {
                     view.update(cx, |view, cx| {
                         if phase == DispatchPhase::Bubble {
                             view.drag(event, window, cx);
-                        } else if view.last_pointer.replace(event.position) != Some(event.position)
-                        {
-                            // Windows also sends moves without movement.
+                        } else if view.pointer_moved(event.position) {
                             view.wake_display(cx);
                         }
                     });
@@ -121,16 +132,23 @@ impl StatusView {
         .size_0()
     }
 
+    /// Windows also sends moves without movement. The first one has nothing to
+    /// compare with.
+    fn pointer_moved(&mut self, position: Point<Pixels>) -> bool {
+        let last = self.last_pointer.replace(position);
+        last.is_some_and(|last| last != position)
+    }
+
     /// Input can light a display that camera sleep turned off, without a person
     /// in view. The dashboard then continues until the next sleep.
     pub(super) fn wake_display(&self, cx: &mut Context<Self>) {
         let presence = &self.parts.presence;
         if presence.read(cx).display_asleep() {
-            presence.update(cx, |presence, cx| presence.display_lit_by_system(cx));
+            presence.update(cx, StatusPresence::display_lit_by_system);
         }
     }
 
-    /// Forgets a press, because a window without focus can miss its release.
+    /// Forgets a press that is no tap, or whose release this window can miss.
     pub(super) fn cancel_press(&mut self, cx: &mut Context<Self>) {
         if matches!(self.gesture, Gesture::Pressed(_) | Gesture::Swiping { .. }) {
             self.gesture = Gesture::Idle;
@@ -162,7 +180,7 @@ impl StatusView {
             }
             // The user moves a window or a slideshow tile.
             Gesture::Pressed(_) if !event.dragging() || cx.has_active_drag() => {
-                self.gesture = Gesture::Idle;
+                self.cancel_press(cx);
             }
             Gesture::Pressed(origin) => self.start_drag(origin, position, window, cx),
             Gesture::Scrolling => send_touches([(TouchPhase::Moved, position)], window, cx),
@@ -194,7 +212,7 @@ impl StatusView {
                 self.gesture = Gesture::Swiping { origin, offset };
                 cx.notify();
             }
-            DragKind::Swipe => self.gesture = Gesture::Idle,
+            DragKind::Swipe => self.cancel_press(cx),
         }
     }
 
