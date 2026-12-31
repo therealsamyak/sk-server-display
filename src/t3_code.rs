@@ -125,11 +125,37 @@ impl T3Screen {
         self.page.send_focus();
     }
 
+    /// Pause the hidden tab's timers and rendering, never the T3 server.
+    /// A page still opening must be able to finish its sign-in.
+    pub(crate) fn pause_hidden_page(&self) {
+        let mut state = self.page.state();
+        if state.hidden && state.usable && !state.frozen {
+            state.frozen = self
+                .page
+                .send_command(
+                    &state,
+                    "Page.setWebLifecycleState",
+                    json!({"state": "frozen"}),
+                )
+                .is_some();
+        }
+    }
+
     /// Sends frames again after [`Self::hide`], if the server still runs.
     pub(crate) fn show(&self) {
         let origin = {
             let mut state = self.page.state();
             state.hidden = false;
+            if std::mem::take(&mut state.frozen) {
+                self.page.send_command(
+                    &state,
+                    "Page.setWebLifecycleState",
+                    json!({"state": "active"}),
+                );
+                // An active tab can still be hidden and throttle its timers.
+                self.page
+                    .send_command(&state, "Page.bringToFront", json!({}));
+            }
             state.origin.clone()
         };
         self.page.send_focus();
@@ -212,6 +238,7 @@ struct PageState {
     usable: bool,
     /// The user closed the window, and the page waits for the next opening.
     hidden: bool,
+    frozen: bool,
     frame: Option<Arc<RenderImage>>,
 }
 
@@ -925,6 +952,44 @@ mod tests {
         assert_eq!(report(9, "cursor", "pointer"), (true, false));
         assert_eq!(report(9, "usable", ""), (false, false));
         assert_eq!(report(7, "usable", ""), (false, true));
+    }
+
+    #[test]
+    fn hidden_tab_pauses_only_when_ready_and_resumes_before_streaming() {
+        let (chrome, _events, sent) = test_pipe();
+        let screen = T3Screen {
+            page: chrome.page,
+            events: chrome.events,
+        };
+        screen.page.state().session = Some("page".into());
+        screen.page.state().size = Some((640, 480));
+        screen.hide();
+        sent.try_iter().for_each(drop);
+        screen.pause_hidden_page();
+        assert!(sent.try_recv().is_err(), "do not pause sign-in");
+        screen.page.state().usable = true;
+        screen.pause_hidden_page();
+        screen.pause_hidden_page();
+        screen.show();
+        screen.pause_hidden_page();
+        let commands: Vec<_> = sent.try_iter().collect();
+        let methods: Vec<_> = commands
+            .iter()
+            .map(|cmd| cmd["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "Page.setWebLifecycleState",
+                "Page.setWebLifecycleState",
+                "Page.bringToFront",
+                "Emulation.setFocusEmulationEnabled",
+                "Page.stopScreencast",
+                "Page.startScreencast"
+            ]
+        );
+        assert_eq!(commands[0]["params"]["state"], "frozen");
+        assert_eq!(commands[1]["params"]["state"], "active");
     }
 
     #[test]
