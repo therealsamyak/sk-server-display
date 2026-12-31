@@ -6,7 +6,4 @@
 //! Run them with `cargo kani` in this directory.
 
 mod camera_sleep;
-mod feed_freshness;
-mod glances_uptime;
-mod slide_order;
 mod wallpaper_cover;

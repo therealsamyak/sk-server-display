@@ -5103,7 +5103,6 @@ dependencies = [
  "gpui_platform",
  "image",
  "jiff",
- "libc",
  "log",
  "nokhwa",
  "objc2-app-kit 0.3.2",
