@@ -45,6 +45,9 @@ class QaSession(Protocol):
 
     def capture(self, screenshot: Path) -> None: ...
 
+    def before_app_start(self) -> None:
+        """Wait until the desktop can take a new app, if an earlier one can still be in the way."""
+
     def app_started(self, process: subprocess.Popen) -> None:
         """Wait until a new app has its final position and the keyboard focus, if the desktop does not do that."""
 
@@ -153,6 +156,7 @@ def start_app(
     command = [str(binary), *arguments]
     if config is not None:
         command.extend(("--config", str(config)))
+    session.before_app_start()
     with open(log or os.devnull, "wb") as output:
         process = subprocess.Popen(
             command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=output,

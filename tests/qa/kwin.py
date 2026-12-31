@@ -67,6 +67,9 @@ class KWinSession:
         if shot.returncode or not screenshot.exists():
             raise RuntimeError(f"Spectacle failed with {shot.returncode}: {shot.stderr}")
 
+    def before_app_start(self) -> None:
+        pass
+
     def app_started(self, process: subprocess.Popen) -> None:
         pass
 

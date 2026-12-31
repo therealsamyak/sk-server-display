@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import sys
 import time
 from ctypes import c_bool, c_double, c_int32, c_size_t, c_uint16, c_uint32, c_uint64, c_void_p
 from pathlib import Path
@@ -28,6 +29,13 @@ LEFT_DOWN, LEFT_UP, MOVED, LEFT_DRAGGED = 1, 2, 5, 6
 LINES_PER_STEP = 3
 
 
+DISPLAY_IS_ASLEEP = """
+import ctypes
+graphics = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+print(graphics.CGDisplayIsAsleep(graphics.CGMainDisplayID()))
+"""
+
+
 class Point(ctypes.Structure):
     _fields_ = [("x", c_double), ("y", c_double)]
 
@@ -38,7 +46,6 @@ def declare(library, name: str, result, *arguments) -> None:
 
 
 declare(graphics, "CGMainDisplayID", c_uint32)
-declare(graphics, "CGDisplayIsAsleep", c_uint32, c_uint32)
 declare(graphics, "CGDisplayCopyAllDisplayModes", c_void_p, c_uint32, c_void_p)
 declare(graphics, "CGDisplayCopyDisplayMode", c_void_p, c_uint32)
 declare(graphics, "CGDisplaySetDisplayMode", c_int32, c_uint32, c_void_p, c_void_p)
@@ -81,6 +88,10 @@ class MacSession:
         foundation.CFRelease(self.saved_mode)
         foundation.CFRelease(self.mode_list)
 
+    def before_app_start(self) -> None:
+        # The space of an earlier fullscreen app closes first. Until then, no other window can become fullscreen.
+        time.sleep(1.5)
+
     def app_started(self, process: subprocess.Popen) -> None:
         time.sleep(2)  # macOS moves a new window into its fullscreen space.
 
@@ -97,7 +108,9 @@ class MacSession:
         return requests
 
     def display_is_on(self) -> bool:
-        return not graphics.CGDisplayIsAsleep(self.display)
+        # Core Graphics keeps the first answer in a process without an event loop, so ask from a new one.
+        asleep = subprocess.check_output([sys.executable, "-c", DISPLAY_IS_ASLEEP], text=True, timeout=10)
+        return asleep.strip() == "0"
 
     def app_icon_shown(self, process: subprocess.Popen) -> bool:
         """Only a foreground app has an icon in the Dock."""

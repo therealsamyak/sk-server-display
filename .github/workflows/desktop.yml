@@ -64,6 +64,18 @@ jobs:
             | jq -r 'select(.target.name? == "display") | .executable // empty' | tr -d '\r')"
           cp "$benchmark" target/debug/display-benchmark
 
+      - name: Keep the shaders with the Windows app
+        if: runner.os == 'Windows'
+        shell: bash
+        # A debug build of GPUI reads its shaders from the Cargo folder when it starts.
+        run: |
+          manifest="$(cargo metadata --locked --format-version 1 \
+            | jq -r '.packages[] | select(.name == "gpui_windows") | .manifest_path' | tr -d '\r')"
+          folder="$(dirname "$(cygpath -u "$manifest")")/src"
+          mkdir -p target/debug/shaders
+          cp "$folder"/*.hlsl target/debug/shaders/
+          echo "$folder" > target/debug/shaders/folder
+
       - name: Upload the app
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -72,6 +84,7 @@ jobs:
             target/debug/server-status-display
             target/debug/server-status-display.exe
             target/debug/display-benchmark
+            target/debug/shaders
           if-no-files-found: error
           retention-days: 1
 
@@ -141,6 +154,14 @@ jobs:
           name: app-${{ matrix.system.name }}
           path: target/debug
 
+      - name: Put the shaders back
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          folder="$(cat target/debug/shaders/folder)"
+          mkdir -p "$folder"
+          cp target/debug/shaders/*.hlsl "$folder/"
+
       - name: Run the benchmark once
         if: matrix.suites == 'benchmark'
         shell: bash
@@ -152,7 +173,8 @@ jobs:
           cp config.example.toml desktop-screenshots/config.toml
           target/debug/display-benchmark run --config desktop-screenshots/config.toml --app "current=$app" \
             --out desktop-screenshots --startup-runs 2 --steady-runs 1 --warmup 5 --window 10
-          jq -e '.current.startup_counts.completed == 2 and (.current.steady_runs | length) == 1' desktop-screenshots/run-results.json
+          jq -e '.current | .startup_counts.completed == 2 and (.steady_runs | length) == 1
+            and all(.startup_runs[]; has("first frame presented"))' desktop-screenshots/run-results.json
           test -s desktop-screenshots/current-steady.png
 
       - name: Run the desktop checks
