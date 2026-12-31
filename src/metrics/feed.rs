@@ -1,6 +1,7 @@
 //! Status feed: one collector's latest reading, host history, and poll errors.
 
 use std::{
+    cell::OnceCell,
     collections::VecDeque,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -9,7 +10,8 @@ use std::{
 use crate::{
     metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::{FeedFreshness, FreshnessPolicy, feed_freshness},
-    metrics::model::{FeedData, HostMetrics},
+    metrics::model::{FeedData, HostMetrics, ServiceState},
+    metrics::service_history::{HISTORY_SLOTS, summary_history},
 };
 
 /// Number of host samples that the CPU and network graphs show. At the
@@ -67,6 +69,7 @@ pub struct StatusFeed {
     pub policy: FreshnessPolicy,
     data: Option<FeedData>,
     history: HostHistory,
+    service_summary: OnceCell<[ServiceState; HISTORY_SLOTS]>,
     last_success_at: Option<Instant>,
     last_error: Option<String>,
 }
@@ -81,6 +84,7 @@ impl StatusFeed {
             spec,
             data: None,
             history: HostHistory::default(),
+            service_summary: OnceCell::new(),
             last_success_at: None,
             last_error: None,
         }
@@ -99,7 +103,11 @@ impl StatusFeed {
                     (&mut data, &self.data)
                 {
                     for service in services {
-                        if let Some(previous) = previous.iter().find(|old| old.id == service.id) {
+                        if service
+                            .outage_start
+                            .is_some_and(|start| start.may_be_earlier)
+                            && let Some(previous) = previous.iter().find(|old| old.id == service.id)
+                        {
                             service.keep_outage_start(previous);
                         }
                     }
@@ -111,6 +119,7 @@ impl StatusFeed {
                     self.data.as_ref() != Some(&data)
                 };
                 if changed {
+                    self.service_summary.take();
                     self.data = Some(data);
                 }
                 self.last_success_at = Some(Instant::now());
@@ -131,6 +140,20 @@ impl StatusFeed {
     /// Latest good reading, if any poll has succeeded.
     pub fn latest_reading(&self) -> Option<&FeedData> {
         self.data.as_ref()
+    }
+
+    /// Reuse the same minute buckets until the underlying reading changes.
+    pub fn service_summary(&self) -> Option<&[ServiceState; HISTORY_SLOTS]> {
+        let FeedData::Services(services) = self.latest_reading()? else {
+            return None;
+        };
+        if services.is_empty() {
+            return None;
+        }
+        Some(
+            self.service_summary
+                .get_or_init(|| summary_history(services)),
+        )
     }
 
     /// Recent CPU and network samples. Empty for feeds without host metrics.
@@ -168,6 +191,36 @@ mod tests {
             collector: StatusCollector::Local(LocalCollector::new(true)),
             poll_interval: Duration::from_secs(2),
         })
+    }
+
+    #[test]
+    fn service_summary_lasts_until_the_next_changed_reading() {
+        use crate::metrics::{ServiceHealth, ServiceHeartbeat};
+        let reading = |state| {
+            FeedData::Services(vec![ServiceHealth::new(
+                1,
+                "API".into(),
+                vec![ServiceHeartbeat {
+                    state,
+                    time: Some(time::OffsetDateTime::UNIX_EPOCH),
+                }],
+            )])
+        };
+        let mut feed = host_feed();
+        feed.record_feed_poll(Ok(reading(ServiceState::Up)));
+        assert_eq!(
+            feed.service_summary().unwrap().last(),
+            Some(&ServiceState::Up)
+        );
+        feed.record_feed_poll(Ok(reading(ServiceState::Up)));
+        feed.record_feed_poll(Err(anyhow::anyhow!("offline")));
+        assert!(feed.service_summary.get().is_some());
+        feed.record_feed_poll(Ok(reading(ServiceState::Down)));
+        assert!(feed.service_summary.get().is_none());
+        assert_eq!(
+            feed.service_summary().unwrap().last(),
+            Some(&ServiceState::Down)
+        );
     }
 
     #[test]
