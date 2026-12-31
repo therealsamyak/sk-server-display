@@ -5085,7 +5085,7 @@ dependencies = [
 
 [[package]]
 name = "server-status-display"
-version = "0.3.0-rc12"
+version = "0.3.0-rc13"
 dependencies = [
  "anyhow",
  "ashpd",
