@@ -117,8 +117,9 @@ fn newest_release(agent: &Agent, api: &str) -> anyhow::Result<Option<GithubRelea
         .map(|(_, release)| release))
 }
 
-/// Compare two release versions, ordering `rc<N>` labels numerically so
-/// `0.3.0-rc10` is newer than `0.3.0-rc9`.
+/// Compare two release versions, ordering numeric runs inside prerelease
+/// identifiers numerically so `0.4.0-rc10`, `0.4.0-rc.10`, and `0.4.0-beta10`
+/// all sort after `rc9` and `beta9`.
 fn compare_release_versions(a: &Version, b: &Version) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
@@ -128,46 +129,75 @@ fn compare_release_versions(a: &Version, b: &Version) -> std::cmp::Ordering {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,
-            (false, false) => compare_prerelease(a.pre.as_str(), b.pre.as_str()),
+            (false, false) => {
+                prerelease_tokens(a.pre.as_str()).cmp(prerelease_tokens(b.pre.as_str()))
+            }
         })
 }
 
-fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
+#[derive(Debug, Eq)]
+enum PrereleaseToken<'a> {
+    Number(&'a str),
+    Text(&'a str),
+}
 
-    let mut left = a.split('.');
-    let mut right = b.split('.');
-    loop {
-        match (left.next(), right.next()) {
-            (None, None) => return Ordering::Equal,
-            (Some(_), None) => return Ordering::Greater,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(lhs), Some(rhs)) => {
-                let order = match (rc_number(lhs), rc_number(rhs)) {
-                    (Some(lhs), Some(rhs)) => lhs.cmp(&rhs),
-                    _ => compare_prerelease_id(lhs, rhs),
-                };
-                if order != Ordering::Equal {
-                    return order;
-                }
+impl PartialEq for PrereleaseToken<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl PartialOrd for PrereleaseToken<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PrereleaseToken<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+
+        match (self, other) {
+            (Self::Number(lhs), Self::Number(rhs)) => {
+                let lhs = trim_leading_zeros(lhs);
+                let rhs = trim_leading_zeros(rhs);
+                lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs))
             }
+            // SemVer 2.0.0: numeric identifiers sort before non-numeric ones.
+            (Self::Number(_), Self::Text(_)) => Ordering::Less,
+            (Self::Text(_), Self::Number(_)) => Ordering::Greater,
+            (Self::Text(lhs), Self::Text(rhs)) => lhs.cmp(rhs),
         }
     }
 }
 
-fn rc_number(id: &str) -> Option<u64> {
-    id.strip_prefix("rc")?.parse::<u64>().ok()
+fn trim_leading_zeros(digits: &str) -> &str {
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() { "0" } else { trimmed }
 }
 
-fn compare_prerelease_id(lhs: &str, rhs: &str) -> std::cmp::Ordering {
-    let lhs_num = lhs.bytes().all(|byte| byte.is_ascii_digit());
-    let rhs_num = rhs.bytes().all(|byte| byte.is_ascii_digit());
-    match (lhs_num, rhs_num) {
-        (true, true) => lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs)),
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        (false, false) => lhs.cmp(rhs),
-    }
+fn prerelease_tokens(pre: &str) -> impl Iterator<Item = PrereleaseToken<'_>> {
+    pre.split('.').flat_map(split_prerelease_id)
+}
+
+fn split_prerelease_id(mut id: &str) -> impl Iterator<Item = PrereleaseToken<'_>> {
+    std::iter::from_fn(move || {
+        if id.is_empty() {
+            return None;
+        }
+        let is_digit = id.as_bytes()[0].is_ascii_digit();
+        let split = id
+            .bytes()
+            .position(|byte| byte.is_ascii_digit() != is_digit)
+            .unwrap_or(id.len());
+        let (head, tail) = id.split_at(split);
+        id = tail;
+        Some(if is_digit {
+            PrereleaseToken::Number(head)
+        } else {
+            PrereleaseToken::Text(head)
+        })
+    })
 }
 
 fn release_version(release: &GithubRelease) -> anyhow::Result<Version> {
@@ -404,23 +434,28 @@ mod tests {
         let releases = json!([release("v0.3.0", false), release("v0.3.0-rc3", false)]);
         assert_eq!(offered(&releases, "0.3.0-rc3").as_deref(), Some("0.3.0"));
 
-        // Multi-digit rc numbers order numerically after rc9.
+        // Multi-digit rc numbers order numerically after rc9, with or without a dot.
         let releases = json!([
-            release("v0.3.0-rc9", false),
-            release("v0.3.0-rc10", false),
-            release("v0.3.0-rc11", false),
+            release("v0.4.0-rc9", false),
+            release("v0.4.0-rc10", false),
+            release("v0.4.0-rc11", false),
         ]);
         assert_eq!(
-            offered(&releases, "0.3.0-rc9").as_deref(),
-            Some("0.3.0-rc11")
+            offered(&releases, "0.4.0-rc9").as_deref(),
+            Some("0.4.0-rc11")
         );
         assert_eq!(
-            offered(&releases, "0.3.0-rc10").as_deref(),
-            Some("0.3.0-rc11")
+            offered(&releases, "0.4.0-rc10").as_deref(),
+            Some("0.4.0-rc11")
         );
-        assert_eq!(offered(&releases, "0.3.0-rc11"), None);
-        let releases = json!([release("v0.3.0", false), release("v0.3.0-rc10", false)]);
-        assert_eq!(offered(&releases, "0.3.0-rc10").as_deref(), Some("0.3.0"));
+        assert_eq!(offered(&releases, "0.4.0-rc11"), None);
+        let dotted = json!([release("v0.4.0-rc9", false), release("v0.4.0-rc.10", false),]);
+        assert_eq!(
+            offered(&dotted, "0.4.0-rc9").as_deref(),
+            Some("0.4.0-rc.10")
+        );
+        let releases = json!([release("v0.4.0", false), release("v0.4.0-rc10", false)]);
+        assert_eq!(offered(&releases, "0.4.0-rc10").as_deref(), Some("0.4.0"));
 
         let candidate = release("v0.3.0-rc3", false);
         assert!(matches!(
@@ -431,6 +466,67 @@ mod tests {
             mocked_release("200 OK", json!([]), "0.2.2", true).unwrap(),
             ReleaseCheck::Unavailable
         ));
+    }
+
+    #[test]
+    fn prerelease_version_comparison_is_a_strict_total_order() {
+        let ordered = [
+            "0.3.0-rc9",
+            "0.3.0-rc9.1",
+            "0.3.0-rc10",
+            "0.3.0",
+            "0.4.0-1",
+            "0.4.0-2",
+            "0.4.0-10",
+            "0.4.0-alpha",
+            "0.4.0-alpha1",
+            "0.4.0-alpha9",
+            "0.4.0-alpha10",
+            "0.4.0-alpha.beta",
+            "0.4.0-beta2",
+            "0.4.0-beta9",
+            "0.4.0-beta10",
+            "0.4.0-rc1",
+            "0.4.0-rc9",
+            "0.4.0-rc9a",
+            "0.4.0-rc10",
+            "0.4.0-rc11",
+            "0.4.0-rc100",
+            "0.4.0",
+        ]
+        .map(|text| Version::parse(text).unwrap());
+
+        for (i, left) in ordered.iter().enumerate() {
+            assert_eq!(
+                compare_release_versions(left, left),
+                std::cmp::Ordering::Equal,
+                "{left} must equal itself"
+            );
+            for (j, right) in ordered.iter().enumerate() {
+                let expected = i.cmp(&j);
+                assert_eq!(
+                    compare_release_versions(left, right),
+                    expected,
+                    "expected {left} {expected:?} {right}"
+                );
+            }
+        }
+
+        // Dotted and undotted rc numbers map to the same precedence.
+        assert_eq!(
+            compare_release_versions(
+                &Version::parse("0.4.0-rc.10").unwrap(),
+                &Version::parse("0.4.0-rc10").unwrap(),
+            ),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_release_versions(
+                &Version::parse("0.4.0-rc9").unwrap(),
+                &Version::parse("0.4.0-rc.10").unwrap(),
+            ),
+            std::cmp::Ordering::Less
+        );
     }
 
     #[test]

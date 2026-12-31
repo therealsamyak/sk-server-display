@@ -100,6 +100,12 @@ Each feature must work on Linux, Windows and macOS with the native interface of 
 
 If you add another difference, add it here with its reason.
 
+## Release versions
+
+Use dot-separated prerelease numbers for new release lines, such as `0.4.0-rc.1` through `0.4.0-rc.10`. Standard SemVer tools compare dot-separated numeric identifiers numerically, while unseparated labels such as `rc10` sort below `rc9` in strict SemVer.
+
+The in-app updater also compares numeric runs inside prerelease identifiers numerically, so transitions such as `0.4.0-rc9` to `0.4.0-rc10`, `0.4.0-rc9` to `0.4.0-rc.10`, and `0.4.0-beta9` to `0.4.0-beta10` all upgrade automatically.
+
 ## Forks
 
 To publish your own builds, change the release URLs in `src/platform/release.rs` and the bundle identifier in `assets/macos/Info.plist`.
