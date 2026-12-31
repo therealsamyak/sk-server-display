@@ -44,8 +44,14 @@ pub(super) fn open_t3_server(t3_home: &Path, on_start: impl FnOnce()) -> Result<
     let mut app = open_t3_desktop_app()?;
     #[cfg(windows)]
     {
-        let app = app.id();
-        std::thread::spawn(move || minimize_first_window(app, focused));
+        use std::os::windows::io::AsHandle as _;
+        let id = app.id();
+        // While this handle is open, no other app can get the process ID.
+        let handle = app.as_handle().try_clone_to_owned()?;
+        std::thread::spawn(move || {
+            minimize_first_window(id, focused);
+            drop(handle);
+        });
     }
     let origin = wait_for_t3_server(&mut app, t3_home, START_TIMEOUT);
     // The app outlives this start. Collect its exit status when it closes.

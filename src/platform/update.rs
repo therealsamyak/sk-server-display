@@ -8,7 +8,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Read, Seek as _},
+    io::{self, Read, Seek as _, Write as _},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -84,12 +84,22 @@ impl PreparedAppUpdate {
             .arg(&self.executable)
             .args(env::args_os().skip(1))
             .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
             .context("Could not start the update worker.")?;
         let signal = worker
             .stdin
             .take()
             .context("Could not open the update worker's exit signal.")?;
+        let mut output = worker
+            .stdout
+            .take()
+            .context("Could not open the output of the update worker.")?;
+        // The dashboard must not quit for a worker that the system stopped.
+        if output.read_exact(&mut [0]).is_err() {
+            let status = worker.wait()?;
+            bail!("The update worker stopped before it was ready ({status}).");
+        }
         // The worker uses the folder now, and the new build removes it.
         let _folder = self.folder.keep();
         Ok(signal)
@@ -163,12 +173,15 @@ fn run_update_worker(target: &Path, args: &[OsString]) -> anyhow::Result<()> {
         .parent()
         .filter(|folder| is_update_staging(folder, target))
         .context("Invalid update staging folder.")?;
-    // The dashboard holds the writing end until it exits.
+    // The dashboard waits for this byte, and holds the input open until it exits.
+    io::stdout().write_all(b"\n")?;
     io::copy(&mut io::stdin().lock(), &mut io::sink())?;
     let launch = || {
         let mut command = Command::new(target);
         command
             .args(args)
+            // The output of the worker ends at the old dashboard.
+            .stdout(Stdio::null())
             .env(CLEANUP_DIR, staging)
             .env_remove(UPDATE_ERROR);
         command
