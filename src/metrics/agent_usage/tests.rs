@@ -764,3 +764,64 @@ fn idle_range_keeps_the_compact_card_when_local_history_exists() {
     assert_eq!(range_total(&idle.summary().unwrap().days), 0);
     assert!(!idle.is_empty());
 }
+
+#[test]
+fn unchanged_poll_then_same_count_replacement_and_removal() {
+    let day = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut reader = UsageReader::default();
+    let mut poll = || reader.read_roots(None, Some(root), day);
+    let first = transcript(root, "a.jsonl", &[claude(day, 0, "a", 1)]);
+    let original = poll();
+    assert_eq!(original.days[6], 61);
+    assert_eq!(poll(), original);
+    fs::rename(first, root.join("a.old")).unwrap();
+    let next = transcript(root, "b.jsonl", &[claude(day, 1, "b", 9)]);
+    assert_eq!(poll().days[6], 69);
+    fs::rename(next, root.join("b.old")).unwrap();
+    assert_eq!(poll().days[6], 0);
+}
+
+#[test]
+fn cached_usage_tracks_new_hours_and_scan_recovery() {
+    let day = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    transcript(root, "a.jsonl", &[claude(day, 0, "a", 1)]);
+    let noon = OffsetDateTime::parse(&at(day, 0), &Rfc3339).unwrap();
+    let mut reader = UsageReader::default();
+    let mut poll = |codex, now| reader.read_range(codex, Some(root), day, UsageRange::Hours, now);
+    let before = poll(None, noon - Duration::HOUR);
+    assert!(before.incomplete);
+    assert_eq!(range_total(&before.days), 0);
+    let recovered = poll(Some(root), noon - Duration::HOUR);
+    assert!(!recovered.incomplete);
+    let next = poll(Some(root), noon);
+    assert_eq!(next.days.len(), before.days.len() + 1);
+    assert_eq!(next.days.last(), Some(&61));
+}
+
+#[test]
+#[ignore = "timing probe for repeated local usage polls"]
+fn benchmark_unchanged_usage() {
+    let day = date!(2026 - 01 - 07);
+    let temp = tempfile::tempdir().unwrap();
+    let record = claude(day, 0, "request", 1).to_string();
+    for file in 0..50 {
+        let mut contents = String::new();
+        for row in 0..200 {
+            contents.push_str(&record.replace("\"request\"", &format!("\"{file}-{row}\"")));
+            contents.push('\n');
+        }
+        fs::write(temp.path().join(format!("{file}.jsonl")), contents).unwrap();
+    }
+    let mut reader = UsageReader::default();
+    let mut poll = || reader.read_roots(None, Some(temp.path()), day);
+    assert_eq!(poll().days[6], 610_000);
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        std::hint::black_box(poll());
+    }
+    eprintln!("mean unchanged poll {:?}", start.elapsed() / 100);
+}

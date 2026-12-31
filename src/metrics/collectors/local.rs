@@ -156,15 +156,19 @@ fn top_processes(system: &mut System) -> Vec<HostProcess> {
         .values()
         .filter(|p| p.pid().as_u32() != 0)
         .collect();
-    processes.sort_unstable_by(|a, b| {
+    let rank = |a: &&sysinfo::Process, b: &&sysinfo::Process| {
         b.cpu_usage()
             .total_cmp(&a.cpu_usage())
             .then(b.memory().cmp(&a.memory()))
             .then(a.pid().cmp(&b.pid()))
-    });
+    };
+    if processes.len() > HOST_PROCESS_LIMIT {
+        processes.select_nth_unstable_by(HOST_PROCESS_LIMIT, rank);
+        processes.truncate(HOST_PROCESS_LIMIT);
+    }
+    processes.sort_unstable_by(rank);
     processes
         .into_iter()
-        .take(HOST_PROCESS_LIMIT)
         .map(|p| HostProcess {
             pid: p.pid().as_u32(),
             name: p.name().to_string_lossy().into_owned(),
