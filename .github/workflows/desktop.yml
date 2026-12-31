@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - main
+      - scratch/desktop-checks
   workflow_dispatch:
 
 permissions:
@@ -85,7 +86,7 @@ jobs:
           python3 tests/qa/run.py --app "target/debug/server-status-display$exe" --out desktop-screenshots
 
       - name: Keep the screenshots of a failed check
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: desktop-screenshots-${{ matrix.name }}
