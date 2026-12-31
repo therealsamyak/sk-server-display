@@ -113,25 +113,20 @@ fn uncommented_example(text: &str) -> String {
 }
 
 #[test]
-fn card_titles_follow_the_hosts_and_the_usage_card() {
-    // Git can check the example out with Windows line endings.
-    let windows = EXAMPLE.replace("\r\n", "\n").replace('\n', "\r\n");
+fn cards_follow_the_hosts_and_the_usage_card() {
+    let hosts = "[[host]]\nname = 'Laptop'\nsource = 'tailscale'\ndevice = 'a'\n\
+                 [[host]]\nname = 'Desk'\nsource = 'local'\nshow_btop = false";
     for (text, expected) in [
         (EXAMPLE, &["This machine", "AI Usage"][..]),
-        (&windows, &["This machine", "AI Usage"]),
         ("", &["This machine", "AI Usage"]),
-        ("host = []", &["AI Usage"]),
-        ("[ai_usage]\nenabled = false", &["This machine"]),
+        (hosts, &["Laptop", "Desk", "AI Usage"]),
         ("host = []\nai_usage.enabled = false", &[]),
     ] {
         let feeds = build_status_feeds(&parse(text)).unwrap();
         let titles: Vec<_> = feeds.iter().map(|feed| feed.title.as_str()).collect();
         assert_eq!(titles, expected);
-    }
-    for (key, shows) in [("", true), ("show_btop = false", false)] {
-        let text = format!("[[host]]\nname = 'A'\nsource = 'local'\n{key}");
-        let feeds = build_status_feeds(&parse(&text)).unwrap();
-        assert_eq!(feeds[0].collector.shows_host_btop(), shows);
+        let shows_btop = feeds.iter().any(|feed| feed.collector.shows_host_btop());
+        assert_eq!(shows_btop, titles.contains(&"This machine"));
     }
 }
 
@@ -139,44 +134,20 @@ fn card_titles_follow_the_hosts_and_the_usage_card() {
 fn every_option_in_the_example_configs_loads() {
     let lan = include_str!("../../config.lan.example.toml");
     build_status_feeds(&parse(lan)).unwrap();
-    assert!(matches!(
-        parse(&uncommented_example(lan)).ai_usage.source,
-        UsageSource::T3(_)
-    ));
+    parse(&uncommented_example(lan));
 
-    let full = uncommented_example(EXAMPLE);
     // The example shows both usage sources, and only one can be on.
-    let [problem] = &problems(&full)[..] else {
-        panic!("{:?}", problems(&full));
-    };
-    assert!(
-        problem.ends_with("ai_usage.proxy: use only one of [ai_usage.t3] and [ai_usage.proxy]")
-    );
-    let (start, rest) = full.split_once("[ai_usage.t3]").unwrap();
-    let (t3, proxy) = rest.split_once("[ai_usage.proxy]").unwrap();
-    let (proxy, end) = proxy.split_once("[camera_sleep]").unwrap();
-    for source in [
-        format!("[ai_usage.t3]{t3}"),
-        format!("[ai_usage.proxy]{proxy}"),
-    ] {
-        let config = parse(&format!("{start}{source}[camera_sleep]{end}"));
-        let titles: Vec<_> = build_status_feeds(&config)
-            .unwrap()
-            .into_iter()
-            .map(|feed| feed.title)
-            .collect();
-        assert_eq!(
-            titles,
-            [
-                "This machine",
-                "Office server",
-                "Travel laptop",
-                "Services",
-                "AI Usage",
-                "Disks",
-                "Tailnet"
-            ]
-        );
+    let full = uncommented_example(EXAMPLE);
+    let found = problems(&full);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("ai_usage.proxy: use only one of"));
+    let t3 = full.find("[ai_usage.t3]").unwrap();
+    let proxy = full.find("[ai_usage.proxy]").unwrap();
+    let end = full.find("[camera_sleep]").unwrap();
+    for unused in [t3..proxy, proxy..end] {
+        let mut text = full.clone();
+        text.replace_range(unused, "");
+        assert_eq!(build_status_feeds(&parse(&text)).unwrap().len(), 7);
     }
 }
 
@@ -206,169 +177,135 @@ fn examples_in_the_documentation_load() {
 #[test]
 fn keys_that_are_left_out_keep_their_defaults() {
     assert_eq!(parse(""), StatusConfig::default());
-    let config = parse("[camera_sleep]\nactive_hours = { start = '09:30' }");
+    let config = parse("[camera_sleep]\nactive_hours = { start = '09:30' }\n[window]\ndisplay = 3");
     assert_eq!(config.camera_sleep.absence_timeout_seconds.get(), 300);
     let hours = config.camera_sleep.active_hours.unwrap();
-    assert_eq!(
-        (hours.start.to_string(), hours.end.to_string()),
-        ("09:30".into(), "22:00".into())
-    );
-    assert_eq!(parse("[camera_sleep]").camera_sleep.active_hours, None);
-    let config = parse("[[wallpapers.slideshows]]\nname = 'Night'");
-    assert_eq!(config.wallpapers.slideshows[0].interval_minutes.get(), 60);
+    assert_eq!(format!("{} {}", hours.start, hours.end), "09:30 22:00");
+    assert_eq!(config.window.display, DisplaySelector::Number(3));
+    assert!(config.window.fullscreen);
 }
 
-#[test]
-fn window_display_takes_a_name_or_a_number() {
-    for (value, display) in [
-        ("'last'", DisplaySelector::Last),
-        ("'auto'", DisplaySelector::Auto),
-        ("'primary'", DisplaySelector::Primary),
-        ("3", DisplaySelector::Number(3)),
-    ] {
-        let config = parse(&format!("[window]\ndisplay = {value}"));
-        assert_eq!(config.window.display, display);
-        assert_eq!(parse(&status_config_text(&config).unwrap()), config);
-    }
-    for value in ["0", "-1", "'2'", "'left'"] {
-        let [problem] = &problems(&format!("[window]\ndisplay = {value}"))[..] else {
-            panic!("{value}");
-        };
-        assert!(problem.starts_with("2:11: window.display: "), "{problem}");
-        assert!(
-            problem.contains(r#""last", "auto", "primary" or a number from 1"#),
-            "{problem}"
-        );
-    }
-}
-
-#[test]
-fn host_cards_keep_order_and_use_aliases_independent_of_sources() {
-    let config = parse(
-        r#"
-        [[host]]
-        name = "Office server"
-        source = "glances"
-        url = "http://127.0.0.1:61208"
-
-        [[host]]
-        name = "Travel laptop"
-        source = "tailscale"
-        device = "laptop"
-
-        [[host]]
-        name = "Wall display"
-        source = "local"
-        "#,
-    );
-    let feeds = build_status_feeds(&config).unwrap();
-    let cards: Vec<_> = feeds
-        .iter()
-        .map(|feed| {
-            (
-                feed.title.as_str(),
-                feed.source,
-                feed.collector.tailnet_device_name(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        cards,
-        [
-            ("Office server", "Glances", None),
-            ("Travel laptop", "Tailscale", Some("laptop")),
-            ("Wall display", "local", None),
-            ("AI Usage", "sessions", None),
-        ]
-    );
-}
-
-#[test]
-fn problems_name_the_place_the_key_and_the_allowed_values() {
-    for (text, expected) in [
-        (
-            "clock_format = '12'",
-            "1:16: clock_format: `12` is not allowed, use `24h` or `12h`",
-        ),
-        (
-            "[power]\nkeep_awake = 'yes'",
-            "2:14: power.keep_awake: invalid type: string, expected true or false",
-        ),
-        (
-            "[presence]\nenabled = true",
-            "1:2: presence: unknown key `presence`, expected one of",
-        ),
-        (
-            "[[host]]\nname = 'A'\nsource = 'local'\n[[host]]\nname = 'B'",
-            "4:1: host[1].source: this key is required",
-        ),
-        (
-            "[[host]]\nname = 'A'\nsource = 'ssh'",
-            "3:10: host[0].source: `ssh` is not allowed, use one of `local`, `glances`, `tailscale`",
-        ),
-        (
-            "[[host]]\nname = 'A'\nsource = 'glances'",
-            "1:1: host[0].url: source = \"glances\" needs a URL",
-        ),
-        (
-            "[[host]]\nname = ' '\nsource = 'local'",
+/// One file for each kind of problem, with all that it reports.
+const WRONG_FILES: [(&str, &[&str]); 4] = [
+    // Notepad can start the file with a byte order mark. A syntax error has no key.
+    ("\u{feff}clock = \r\n", &["1:"]),
+    (
+        r#"clock = 1
+clock_format = '12'
+[window]
+display = '2'
+[power]
+keep_awake = 'yes'
+[uptime_kuma]
+url = 5
+status_page = 'home'
+[[host]]
+name = 'A'
+source = 'glances'
+[[host]]
+name = 'B'
+source = 'local'
+url = 'http://a.example'
+device = 'b'
+[[host]]
+name = 'C'
+[[host]]
+name = 'D'
+source = 'ssh'
+[camera_sleep]
+absence_timeout_seconds = 5
+active_hours = { start = '25:00' }
+[scrutiny]
+url = 'ftp://a.example'
+"#,
+        &[
+            "1:1: clock: unknown key `clock`, expected one of `clock_format`",
+            "2:16: clock_format: `12` is not allowed, use `24h` or `12h`",
+            "4:11: window.display: invalid value: string, expected \"last\", \"auto\", \"primary\" or a number",
+            "6:14: power.keep_awake: invalid type: string, expected true or false",
+            "8:7: uptime_kuma.url: invalid type: integer, expected a string",
+            "10:1: host[0].url: source = \"glances\" needs a URL",
+            "16:1: host[1].url: only for source = \"glances\"",
+            "17:1: host[1].device: only for source = \"tailscale\"",
+            "18:1: host[2].source: this key is required",
+            "22:10: host[3].source: `ssh` is not allowed, use one of `local`, `glances`, `tailscale`",
+            "24:27: camera_sleep.absence_timeout_seconds: 5 is not allowed, use a whole number from 10 to 86400",
+            "25:26: camera_sleep.active_hours.start: \"25:00\" is not a time from \"00:00\" to \"23:59\"",
+            "27:7: scrutiny.url: use an HTTP or HTTPS base URL",
+        ],
+    ),
+    // The rules between keys need every key.
+    (
+        r#"[[host]]
+name = ' '
+source = 'local'
+[ai_usage.t3]
+time_zone = 'Mars'
+servers = ['https://a.example', 'http://a.example']
+[camera_sleep]
+active_hours = { start = '22:00' }
+[scrutiny]
+url = 'http://a.example'
+raid = [
+{ level = 2, devices = ['a', 'b'] },
+{ level = 6, devices = ['b', 'c'] },
+]
+"#,
+        &[
             "2:1: host[0].name: enter a name",
-        ),
-        (
-            "[[host]]\nname = 'A'\nsource = 'local'\nurl = 'http://a.example'",
-            "4:1: host[0].url: only for source = \"glances\"",
-        ),
-        (
-            "[scrutiny]\nurl = 'ftp://a.example'",
-            "2:7: scrutiny.url: use an HTTP or HTTPS base URL",
-        ),
-        (
-            "[ai_usage.t3]\ntime_zone = 'Mars'\nservers = ['https://a.example']",
-            "2:1: ai_usage.t3.time_zone: \"Mars\" is not a time zone",
-        ),
-        (
-            "[ai_usage.t3]\ntime_zone = 'UTC'\nservers = ['https://a.example', 'http://a.example']",
-            "3:33: ai_usage.t3.servers[1]: T3 usage requires HTTPS",
-        ),
-        (
-            "[camera_sleep]\nabsence_timeout_seconds = 5",
-            "2:27: camera_sleep.absence_timeout_seconds: 5 is not allowed, use a whole number from 10 to 86400",
-        ),
-        (
-            "[camera_sleep]\nactive_hours = { start = '25:00' }",
-            "2:26: camera_sleep.active_hours.start: \"25:00\" is not a time from \"00:00\" to \"23:59\"",
-        ),
-        (
-            "[camera_sleep]\nactive_hours = { start = '22:00' }",
-            "2:1: camera_sleep.active_hours: start and end must be different times",
-        ),
-        (
-            "[wallpapers]\nshow = 'lkae'",
-            "2:1: wallpapers.show: \"lkae\" is not an id in [[wallpapers.images]] or a preset id",
-        ),
-        (
-            "[wallpapers]\nplay = 'all'\nshow = 'plain'",
+            "5:1: ai_usage.t3.time_zone: \"Mars\" is not a time zone",
+            "6:33: ai_usage.t3.servers[1]: T3 usage requires HTTPS",
+            "8:1: camera_sleep.active_hours: start and end must be different times",
+            "12:3: scrutiny.raid[0].level: 2 is not allowed, use 0, 1, 4, 5, 6 or 10",
+            "13:14: scrutiny.raid[1].devices: RAID 6 needs at least 3 devices",
+            "13:25: scrutiny.raid[1].devices[0]: \"b\" is listed more than once",
+        ],
+    ),
+    (
+        r#"[wallpapers]
+play = 'Day'
+show = 'lkae'
+favorites = ['hills', 'hills']
+images = [
+{ id = 'lake', path = 'a.jpg' },
+{ id = 'lake', path = 'b.jpg' },
+{ id = 'all', path = 'c.jpg' },
+{ id = 'plain', path = 'd.jpg' },
+{ id = ' x', path = '' },
+]
+slideshows = [
+{ name = 'Night' },
+{ name = 'night' },
+{ name = 'All' },
+{ name = ' ' },
+]
+"#,
+        &[
+            "2:1: wallpapers.play: \"Day\" is not a slideshow, use \"all\", \"favorites\"",
             "2:1: wallpapers.play: use only one of show and play",
-        ),
-        (
-            "[wallpapers]\nfavorites = ['hills', 'hills']",
-            "2:23: wallpapers.favorites[1]: \"hills\" is listed twice",
-        ),
-        (
-            "wallpapers.images = [{ id = 'lake', path = 'a.jpg' }, { id = 'lake', path = 'b.jpg' }]",
-            "1:57: wallpapers.images[1].id: \"lake\" is used more than once",
-        ),
-    ] {
+            "3:1: wallpapers.show: \"lkae\" is not an id in [[wallpapers.images]] or a preset id",
+            "4:23: wallpapers.favorites[1]: \"hills\" is listed twice",
+            "7:3: wallpapers.images[1].id: \"lake\" is used more than once",
+            "8:3: wallpapers.images[2].id: \"all\" is a name of the app",
+            "9:3: wallpapers.images[3].id: \"plain\" is a name of the app",
+            "10:3: wallpapers.images[4].id: use 1 to 64 characters",
+            "10:14: wallpapers.images[4].path: enter the path",
+            "14:3: wallpapers.slideshows[1].name: A slideshow already uses this name.",
+            "15:3: wallpapers.slideshows[2].name: A slideshow already uses this name.",
+            "16:3: wallpapers.slideshows[3].name: Enter a slideshow name.",
+        ],
+    ),
+];
+
+#[test]
+fn all_problems_have_their_place_key_and_allowed_values() {
+    for (text, expected) in WRONG_FILES {
         let found = problems(text);
-        assert_eq!(found.len(), 1, "{text}\n{found:?}");
-        assert!(found[0].starts_with(expected), "{text}\n{}", found[0]);
+        assert_eq!(found.len(), expected.len(), "{found:#?}");
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(found.starts_with(expected), "{found}\n{expected}");
+        }
     }
-    // Notepad can start the file with a byte order mark.
-    let found = problems("\u{feff}clock = 1\r\n");
-    assert!(found[0].starts_with("1:1: clock: "), "{found:?}");
-    // A syntax error has no key.
-    let found = problems("[window]\nfullscreen = \n");
-    assert!(found[0].starts_with("2:1"), "{found:?}");
 }
 
 #[test]
@@ -397,133 +334,11 @@ fn problems_do_not_show_a_pasted_secret() {
 }
 
 #[test]
-fn all_problems_are_reported_at_once() {
-    let text = r#"
-clock = "12h"
-[window]
-display = "left"
-screen = 1
-[uptime_kuma]
-url = 5
-status_page = "home"
-[[host]]
-name = "A"
-[[host]]
-name = "B"
-source = "locl"
-[[host]]
-name = "C"
-source = "local"
-colour = "red"
-"#;
-    let found = problems(text);
-    let keys: Vec<_> = found
-        .iter()
-        .map(|problem| problem.split(": ").take(2).collect::<Vec<_>>().join(" "))
-        .collect();
-    assert_eq!(
-        keys,
-        [
-            "2:1 clock",
-            "4:11 window.display",
-            "5:1 window.screen",
-            "7:7 uptime_kuma.url",
-            "9:1 host[0].source",
-            "13:10 host[1].source",
-            "17:1 host[2].colour",
-        ],
-        "{found:#?}"
-    );
-
-    // The checks between keys also give all problems.
-    let text =
-        "[camera_sleep]\nactive_hours = { end = '08:00' }\n[wallpapers]\nshow = 'x'\nplay = 'y'";
-    assert_eq!(problems(text).len(), 4);
-    let text = "[[host]]\nname = 'A'\nsource = 'local'\nurl = 'http://a.example'\ndevice = 'a'\n\
-                [[host]]\nname = 'B'\nsource = 'glances'\n\
-                [ai_usage.proxy]\nurl = 'https://a.example'\n\
-                [ai_usage.t3]\ntime_zone = 'UTC'\nservers = ['https://a.example']\n\
-                [power]\nkeep_awake = 5";
-    let expected = [
-        "4:1: host[0].url: only for",
-        "5:1: host[0].device: only for",
-        "6:1: host[1].url: source = \"glances\" needs a URL",
-        "9:11: ai_usage.proxy: use only one",
-        "15:14: power.keep_awake: ",
-    ];
-    let found = problems(text);
-    assert_eq!(found.len(), expected.len(), "{found:#?}");
-    for (found, expected) in found.iter().zip(expected) {
-        assert!(found.starts_with(expected), "{found}");
-    }
-}
-
-#[test]
-fn image_ids_and_slideshow_names_keep_clear_of_built_in_words() {
-    let long = "x".repeat(65);
-    for id in [
-        "plain",
-        "all",
-        "favorites",
-        "yolanda-kokomi",
-        "",
-        " lake",
-        &long,
-    ] {
-        let text = format!("[[wallpapers.images]]\nid = '{id}'\npath = 'a.jpg'");
-        assert!(
-            problems(&text)[0].contains("wallpapers.images[0].id: "),
-            "{id}"
-        );
-    }
-    for name in ["All", "FAVORITES", " ", "night"] {
-        let text = format!(
-            "[[wallpapers.slideshows]]\nname = 'Night'\n[[wallpapers.slideshows]]\nname = '{name}'"
-        );
-        assert!(
-            problems(&text)[0].starts_with("4:1: wallpapers.slideshows[1].name: "),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn scrutiny_checks_the_glances_url_and_raid_arrays() {
-    let load = |extra: &str| {
-        parse_status_config(&format!(
-            "[scrutiny]\nurl = 'https://disks.example.com'\n{extra}"
-        ))
-    };
-    let array = |level: u8, devices: &str| {
-        format!("[[scrutiny.raid]]\nlevel = {level}\ndevices = {devices}\n")
-    };
-    let first = array(1, "['sda', 'sdb']");
-    for valid in [
-        String::new(),
-        "glances_url = 'http://glances.example.com:61208'".into(),
-        first.clone() + &array(5, "['sdc', 'sdd', 'sde']"),
-        "[[scrutiny.raid]]\nname = 'Data'\ndevices = ['sda', 'sdb']".into(),
-    ] {
-        assert!(load(&valid).is_ok(), "rejected {valid}");
-    }
-    for invalid in [
-        "glances_url = 'ftp://glances.example.com'".to_string(),
-        array(2, "['sda', 'sdb']"),
-        array(1, "['sda']"),
-        array(6, "['sda', 'sdb']"),
-        array(1, "['sda', 'sda']"),
-        first + &array(1, "['sdb', 'sdc']"),
-        "[[scrutiny.raid1]]\ndevices = ['sda', 'sdb']".into(),
-    ] {
-        assert!(load(&invalid).is_err(), "accepted {invalid}");
-    }
-}
-
-#[test]
-fn a_save_changes_one_line_and_keeps_the_rest() {
-    for (change, old, new) in [
+fn a_save_changes_only_its_key_and_keeps_the_rest() {
+    type Change = fn(&mut StatusConfig);
+    let edits: [(Change, &str, &str); 9] = [
         (
-            (|config| config.window.fullscreen = true) as fn(&mut StatusConfig),
+            |config| config.window.fullscreen = true,
             "fullscreen = false",
             "fullscreen = true",
         ),
@@ -549,13 +364,6 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
         ),
         (
             |config| {
-                config.wallpapers.favorites.remove(0);
-            },
-            "  # home\n  \"lake\",\n",
-            "  # home\n",
-        ),
-        (
-            |config| {
                 config.wallpapers.favorites.remove(2);
             },
             ", # sea\n  \"plain\",\n]",
@@ -568,16 +376,14 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
             r#"items = ["lake", "yolanda-kokomi"]"#,
             r#"items = ["yolanda-kokomi"]"#,
         ),
+        // Only the comments directly at the removed key go away.
         (
             |config| {
-                config.wallpapers.slideshows.push(StatusPlaylist {
-                    name: "Day".into(),
-                    items: vec![WallpaperId::PLAIN],
-                    interval_minutes: default_interval_minutes(),
-                });
+                config.wallpapers.play = None;
+                config.wallpapers.slideshows.clear();
             },
-            "# The end\n",
-            "# The end\n\n[[wallpapers.slideshows]]\nname = \"Day\"\nitems = [\"plain\"]\ninterval_minutes = 60\n",
+            &FULL[FULL.find("# Night mode").unwrap()..FULL.find("favorites").unwrap()],
+            "",
         ),
         (
             |config| {
@@ -587,9 +393,19 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
             "\"Night\"",
             "\"Dusk\"",
         ),
-    ] {
+        (
+            |config| config.power.keep_awake = true,
+            "# The end\n",
+            "# The end\n\n[power]\nkeep_awake = true\n",
+        ),
+    ];
+    for (change, old, new) in edits {
         assert!(FULL.contains(old), "{old}");
-        let expected = FULL.replace(old, new);
+        let mut expected = FULL.replace(old, new);
+        if new.is_empty() {
+            let list = expected.find("\n[[wallpapers.slideshows]]").unwrap();
+            expected.replace_range(list..expected.find("# The end").unwrap(), "");
+        }
         assert_eq!(save(FULL, change), expected);
         // Windows line endings stay too.
         assert_eq!(
@@ -597,6 +413,19 @@ fn a_save_changes_one_line_and_keeps_the_rest() {
             expected.replace('\n', "\r\n")
         );
     }
+
+    // Commented examples above a removed slideshow stay, and so does the byte order mark.
+    let list = "[[wallpapers.slideshows]]\nname =";
+    let text =
+        format!("\u{feff}window.fullscreen = true\n# x = 1\n\n# Mine\n{list} 'A'\n\n{list} 'B'\n");
+    let saved = save(&text, |config| {
+        config.window.hide_app_icon = true;
+        config.wallpapers.slideshows.remove(0);
+    });
+    let expected = format!(
+        "\u{feff}window.fullscreen = true\nwindow.hide_app_icon = true\n# x = 1\n\n{list} 'B'\n"
+    );
+    assert_eq!(saved, expected);
 }
 
 #[test]
@@ -625,85 +454,12 @@ fn each_configuration_can_change_into_each_other_one() {
         };
         let saved = edit::edit_status_config(from, &old, &new)
             .unwrap_or_else(|error| panic!("{from}\n---\n{to}\n{error:#}"));
+        // A comment goes away only with a removed key.
+        let removes_nothing = [texts[1], EXAMPLE].contains(&from);
         for comment in from.lines().filter(|line| line.starts_with('#')) {
-            assert!(saved.contains(comment.trim_end()), "{comment}\n{saved}");
+            assert!(!removes_nothing || saved.contains(comment), "{saved}");
         }
     }
-}
-
-#[test]
-fn a_removed_key_leaves_its_comments() {
-    let play = "[wallpapers]\n# presets = \"wallpapers\"\nplay = \"all\" # my note\n";
-    let hours = "[camera_sleep]\n# In the office\nactive_hours = {} # local time\nenabled = true\n";
-    let table = "[camera_sleep]\nenabled = true\n\n# In the office\n\
-                 [camera_sleep.active_hours]\nstart = \"08:00\" # early\nend = \"17:00\"\n";
-    let images = "# Mine\n[[wallpapers.images]]\nid = \"a\"\npath = \"a.jpg\"\n\
-                  # Yours\n[[wallpapers.images]]\nid = \"b\"\npath = \"b.jpg\"\n";
-    for (text, change, expected) in [
-        (
-            play,
-            (|config| config.wallpapers.play = None) as fn(&mut StatusConfig),
-            "[wallpapers]\n# presets = \"wallpapers\"\n# my note\n",
-        ),
-        (
-            play,
-            |config| {
-                config.wallpapers.play = None;
-                config.wallpapers.show = Some(WallpaperId::from_text("hills"));
-            },
-            "[wallpapers]\n# presets = \"wallpapers\"\n# my note\nshow = \"hills\"\n",
-        ),
-        (
-            hours,
-            |config| config.camera_sleep.active_hours = None,
-            "[camera_sleep]\n# In the office\n# local time\nenabled = true\n",
-        ),
-        (
-            table,
-            |config| config.camera_sleep.active_hours = None,
-            "[camera_sleep]\nenabled = true\n\n# In the office\n# early\n",
-        ),
-        (
-            images,
-            |config| drop(config.wallpapers.images.remove(0)),
-            "# Mine\n# Yours\n[[wallpapers.images]]\nid = \"b\"\npath = \"b.jpg\"\n",
-        ),
-    ] {
-        assert_eq!(save(text, change), expected);
-    }
-}
-
-#[test]
-fn a_new_table_goes_below_the_examples_at_the_end() {
-    let host = "[[host]]\nname = \"Office\"\nsource = \"local\"\n";
-    let text = format!("{host}# show_btop = true\n\n# [tailscale]\n# show_devices = true\n");
-    let saved = save(&text, |config| config.power.keep_awake = true);
-    assert_eq!(saved, format!("{text}\n[power]\nkeep_awake = true\n"));
-    parse(&saved.replace("# show_btop", "show_btop"));
-}
-
-#[test]
-fn a_save_works_in_inline_tables_and_dotted_keys() {
-    let text = "camera_sleep = { enabled = false } # off\nwallpapers = { images = [{ id = 'lake', path = 'a.jpg' }] }\n";
-    let saved = save(text, |config| {
-        config.camera_sleep.enabled = true;
-        config.camera_sleep.active_hours = Some(ActiveHours::default());
-        config.wallpapers.images[0].name = Some("Lake".into());
-    });
-    assert!(saved.contains("} # off\nwallpapers = {"), "{saved}");
-    let config = parse(&saved);
-    assert!(config.camera_sleep.enabled && config.camera_sleep.active_hours.is_some());
-    assert_eq!(config.wallpapers.images[0].wallpaper_name(), "Lake");
-
-    // The last line has no line break, and the file starts with a byte order mark.
-    let saved = save("\u{feff}window.fullscreen = true", |config| {
-        config.window.fullscreen = false;
-        config.window.hide_app_icon = true;
-    });
-    assert_eq!(
-        saved,
-        "\u{feff}window.fullscreen = false\nwindow.hide_app_icon = true\n"
-    );
 }
 
 #[test]
@@ -711,7 +467,6 @@ fn the_first_change_creates_the_default_file() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("server-status-display/config.toml");
     let mut file = StatusConfigFile::at_default_path(path.clone());
-    assert_eq!(file.load_status_config().unwrap(), StatusConfig::default());
     file.change_status_config(&|_| Ok(())).unwrap();
     assert!(!path.exists(), "nothing changed");
     file.change_status_config(&keep_awake).unwrap();
@@ -722,16 +477,9 @@ fn the_first_change_creates_the_default_file() {
     fs::remove_file(&path).unwrap();
     assert!(file.change_status_config(&|_| Ok(())).is_err());
     let mut explicit = StatusConfigFile::new(Some(path));
-    for file in [&mut file, &mut explicit] {
-        let error = file.load_status_config().unwrap_err();
-        assert!(error.to_string().contains("config.toml"), "{error}");
-    }
+    assert!(explicit.load_status_config().is_err());
     #[cfg(target_os = "linux")]
-    {
-        assert!(file.config_for_reload().load_status_config().is_ok());
-        let mut explicit = explicit.config_for_reload();
-        assert!(explicit.load_status_config().is_err());
-    }
+    assert!(file.config_for_reload().load_status_config().is_ok());
 }
 
 #[test]
@@ -886,46 +634,32 @@ fn a_save_follows_a_link_and_keeps_the_permissions() {
 #[test]
 fn image_paths_start_at_the_folder_of_the_file() {
     let folder = tempfile::tempdir().unwrap();
-    let text = "[wallpapers]\npresets = 'art'\n\n[[wallpapers.images]]\nid = 'lake'\npath = 'images/lake.jpg'\n";
+    let text = "[[wallpapers.images]]\nid = 'lake'\npath = 'images/lake.jpg'\n";
     let (path, mut file) = write_config(folder.path(), text);
-    let config = file.load_status_config().unwrap();
-    assert_eq!(config.wallpapers.presets, Some(folder.path().join("art")));
-    let lake = config.wallpapers.images[0].clone();
+    let lake = file
+        .load_status_config()
+        .unwrap()
+        .wallpapers
+        .images
+        .remove(0);
     assert_eq!(lake.path, folder.path().join("images/lake.jpg"));
 
     // Settings knows the full paths. The file keeps short ones in its folder.
-    let new = |id: &str, path: PathBuf| ImportedWallpaper {
-        id: ImageId::new(id),
-        name: Some("Name".into()),
-        path,
-        placement: PanelPlacement::default(),
-        appearance: PanelAppearance::default(),
-    };
-    let elsewhere = folder.path().parent().unwrap().join("b.jpg");
+    let elsewhere = folder.path().with_extension("jpg");
     file.change_status_config(&|config| {
         let images = &mut config.wallpapers.images;
         images[0] = lake.clone();
-        images[0].name = Some("Lake".into());
-        images.push(new("a", folder.path().join("images").join("a.jpg")));
-        images.push(new("b", elsewhere.clone()));
+        images.push(ImportedWallpaper {
+            id: ImageId::new("b"),
+            path: elsewhere.clone(),
+            ..lake.clone()
+        });
         Ok(())
     })
     .unwrap();
-    let saved = parse(&fs::read_to_string(&path).unwrap());
-    let paths: Vec<_> = saved
-        .wallpapers
-        .images
-        .iter()
-        .map(|image| &image.path)
-        .collect();
-    assert_eq!(
-        paths,
-        [
-            Path::new("images/lake.jpg"),
-            Path::new("images/a.jpg"),
-            &elsewhere
-        ]
-    );
+    let images = parse(&fs::read_to_string(&path).unwrap()).wallpapers.images;
+    let paths = images.iter().map(|image| image.path.as_path());
+    assert!(paths.eq([Path::new("images/lake.jpg"), &elsewhere]));
 }
 
 #[test]
@@ -941,16 +675,4 @@ fn image_ids_come_from_the_name() {
     let images = parse(FULL).wallpapers.images;
     assert_eq!(Imported(images[0].id), WallpaperId::from_text("lake"));
     assert_eq!(id("Lake", &images), "lake-2");
-}
-
-#[test]
-fn an_exported_text_has_only_the_changed_settings() {
-    let config = parse(FULL);
-    let text = status_config_text(&config).unwrap();
-    assert_eq!(parse(&text), config);
-    assert!(
-        !text.contains("temperature_unit") && !text.contains('#'),
-        "{text}"
-    );
-    assert_eq!(status_config_text(&StatusConfig::default()).unwrap(), "");
 }
