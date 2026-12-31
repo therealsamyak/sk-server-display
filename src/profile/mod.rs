@@ -1,9 +1,7 @@
 //! Copy a display profile and its artwork into a portable directory.
 
 use std::{
-    ffi::OsStr,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -11,8 +9,7 @@ use anyhow::{Context as _, ensure};
 use image::{ImageFormat, ImageReader};
 
 use crate::{
-    config::{StatusConfig, StatusConfigFile, status_config_text},
-    metrics::build_status_feeds,
+    config::{StatusConfig, StatusConfigFile, UsageSource, status_config_text},
     wallpaper::read_style_wallpapers,
 };
 
@@ -63,13 +60,14 @@ fn copy_profile(
     if portable_root.is_some() {
         // Imported settings must not choose an executable or a credential on this machine.
         config.tailscale.command = StatusConfig::default().tailscale.command;
-        if let Some(proxy) = &mut config.ai_usage.proxy {
+        if let UsageSource::Proxy(proxy) = &mut config.ai_usage.source {
             proxy.token_env = None;
         }
     }
-    build_status_feeds(&config).context("portable profile has invalid data sources")?;
     // T3 sessions and the environments they authorize are local to the display.
-    config.ai_usage.t3 = None;
+    if let UsageSource::T3(_) = config.ai_usage.source {
+        config.ai_usage.source = UsageSource::Local;
+    }
     let parent = destination
         .parent()
         .context("profile cannot replace the filesystem root")?;
@@ -78,7 +76,9 @@ fn copy_profile(
         .prefix(".server-status-profile-")
         .tempdir_in(parent)
         .context("cannot stage portable profile")?;
-    let staging_path = staging.path();
+    // A folder in the temporary one, which only this user can open.
+    let staging_path = &staging.path().join("profile");
+    fs::create_dir(staging_path).context("cannot stage portable profile")?;
 
     // Camera IDs belong to one device. Clear the chosen camera and keep the
     // other [camera_sleep] settings.
@@ -90,13 +90,11 @@ fn copy_profile(
         .file_name()
         .context("profile needs a configuration filename")?;
     let staged_config = staging_path.join(filename);
-    let mut config_file =
-        fs::File::create(&staged_config).context("cannot write profile configuration")?;
-    config_file.write_all(status_config_text(&config)?.as_bytes())?;
-    config_file.sync_all()?;
-    drop(config_file);
-
-    publish_profile(staging_path, destination, filename)
+    fs::write(&staged_config, status_config_text(&config)?)
+        .context("cannot write profile configuration")?;
+    // One rename, so a failure leaves no incomplete profile.
+    fs::rename(staging_path, destination)
+        .with_context(|| format!("cannot create new profile at {}", destination.display()))
 }
 
 fn copy_images(
@@ -170,28 +168,6 @@ fn portable_asset(path: &Path, portable_root: Option<&Path>) -> anyhow::Result<P
         "portable profile references a file outside its folder"
     );
     Ok(path)
-}
-
-fn publish_profile(staging: &Path, destination: &Path, filename: &OsStr) -> anyhow::Result<()> {
-    fs::create_dir(destination)
-        .with_context(|| format!("cannot create new profile at {}", destination.display()))?;
-    let publish = || -> std::io::Result<()> {
-        for entry in fs::read_dir(staging)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name != filename {
-                fs::rename(entry.path(), destination.join(name))?;
-            }
-        }
-        fs::rename(staging.join(filename), destination.join(filename))
-    };
-    if let Err(error) = publish() {
-        if let Err(cleanup) = fs::remove_dir_all(destination) {
-            log::warn!("could not remove an incomplete profile: {cleanup}");
-        }
-        return Err(error).context("cannot save portable profile");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

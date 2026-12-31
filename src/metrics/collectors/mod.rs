@@ -9,10 +9,12 @@ use std::{sync::LazyLock, time::Duration};
 use anyhow::Context as _;
 use serde::de::DeserializeOwned;
 
+use crate::config::MetricsUrl;
+
 /// One metrics server from the configuration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetricsServer {
-    pub base_url: String,
+    pub base_url: MetricsUrl,
     /// `direct_metrics_http`: use no proxy and refuse redirects.
     pub direct: bool,
     pub timeout: Duration,

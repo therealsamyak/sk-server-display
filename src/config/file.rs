@@ -56,13 +56,6 @@ impl StatusConfigFile {
         }
     }
 
-    /// Reuse the original path with the startup requirement.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn config_for_reload(mut self) -> Self {
-        self.loaded = false;
-        self
-    }
-
     pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -150,16 +143,10 @@ impl StatusConfigFile {
     /// Writes new image paths in the folder of the file as relative paths.
     fn shorten_new_paths(&self, old: &StatusConfig, new: &mut StatusConfig) -> anyhow::Result<()> {
         let folder = self.folder()?;
+        let old = &old.wallpapers.images;
         for image in &mut new.wallpapers.images {
-            if old
-                .wallpapers
-                .images
-                .iter()
-                .any(|old| old.path == image.path)
-            {
-                continue;
-            }
-            if let Ok(relative) = image.path.strip_prefix(&folder) {
+            let is_new = old.iter().all(|old| old.path != image.path);
+            if is_new && let Ok(relative) = image.path.strip_prefix(&folder) {
                 let parts = relative
                     .components()
                     .map(|part| part.as_os_str().to_str())
@@ -182,11 +169,12 @@ struct ConfigMistakes {
 impl fmt::Display for ConfigMistakes {
     /// Each line has the file, line, column, key and problem.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, problem) in self.problems.iter().enumerate() {
-            let separator = if index == 0 { "" } else { "\n" };
-            write!(f, "{separator}{}:{problem}", self.path.display())?;
-        }
-        Ok(())
+        let path = self.path.display();
+        let lines = self
+            .problems
+            .iter()
+            .map(|problem| format!("{path}:{problem}"));
+        f.write_str(&lines.collect::<Vec<_>>().join("\n"))
     }
 }
 
@@ -212,13 +200,13 @@ impl ConfigNotice {
                 detail: first.short_text(),
             };
         }
-        let file_error = error.chain().find_map(|cause| cause.downcast_ref());
-        match file_error.map(|error: &io::Error| (error.kind(), error)) {
-            Some((io::ErrorKind::NotFound, _)) => Self {
+        let mut causes = error.chain();
+        match causes.find_map(|cause| cause.downcast_ref::<io::Error>()) {
+            Some(error) if error.kind() == io::ErrorKind::NotFound => Self {
                 title: "The configuration file is missing".into(),
                 detail: "The dashboard keeps the last settings.".into(),
             },
-            Some((_, error)) => Self {
+            Some(error) => Self {
                 title: "Cannot read the configuration file".into(),
                 detail: error.to_string(),
             },
@@ -233,19 +221,14 @@ impl ConfigNotice {
 /// Replaces the file in one step if it still has the `old` text. Returns
 /// `false` if another program changed it.
 fn replace_file(path: &Path, old: Option<&str>, new: &str) -> anyhow::Result<bool> {
-    // Replace the file that a link points to, not the link.
-    let target = match path.canonicalize() {
-        Ok(target) => target,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            ensure!(!path.is_symlink(), "the link points to a missing file");
-            path.to_owned()
-        }
-        Err(error) => return Err(error.into()),
+    // Replace the file that a link points to, not the link. A link to a missing
+    // file is an error.
+    let target = if path.is_symlink() || path.exists() {
+        path.canonicalize()?
+    } else {
+        std::path::absolute(path)?
     };
-    let folder = match target.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => folder,
-        _ => Path::new("."),
-    };
+    let folder = target.parent().context("the configuration has no folder")?;
     std::fs::create_dir_all(folder).context("cannot create the folder")?;
     let mut file = tempfile::NamedTempFile::new_in(folder).context("cannot write to the folder")?;
     file.write_all(new.as_bytes())?;
@@ -256,15 +239,16 @@ fn replace_file(path: &Path, old: Option<&str>, new: &str) -> anyhow::Result<boo
     }
     file.as_file().sync_all()?;
     let Some(old) = old else {
+        // Another program can create the file first, and its text must stay.
         return match file.persist_noclobber(&target) {
             Ok(_) => Ok(true),
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             Err(error) => Err(error.error.into()),
         };
     };
-    if !std::fs::read(&target).is_ok_and(|text| text == old.as_bytes()) {
-        return Ok(false);
+    let is_unchanged = std::fs::read(&target).is_ok_and(|text| text == old.as_bytes());
+    if is_unchanged {
+        file.persist(&target).map_err(|error| error.error)?;
     }
-    file.persist(&target).map_err(|error| error.error)?;
-    Ok(true)
+    Ok(is_unchanged)
 }

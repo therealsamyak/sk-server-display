@@ -252,7 +252,7 @@ mod tests {
 
     fn edit_feeds(feeds: Vec<StatusFeed>, config: &str) -> Vec<StatusFeed> {
         let config = toml::from_str(config).unwrap();
-        update_status_feeds(feeds, build_status_feeds(&config).unwrap())
+        update_status_feeds(feeds, build_status_feeds(&config))
     }
 
     #[test]

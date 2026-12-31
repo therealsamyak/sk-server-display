@@ -7,7 +7,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 use url::{Host, Url};
 
-use crate::config::{AiUsageConfig, T3UsageConfig, UsageProxyConfig};
+use crate::config::UsageSource;
 
 mod local;
 mod proxy;
@@ -170,26 +170,7 @@ pub(crate) fn range_total(days: &[u64]) -> u64 {
     days.iter().copied().fold(0, u64::saturating_add)
 }
 
-/// Only the configured source is read. A failed one stays visible as its error.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum UsageSource {
-    Local,
-    Proxy(UsageProxyConfig),
-    T3(T3UsageConfig),
-}
-
 impl UsageSource {
-    pub fn from_config(config: &AiUsageConfig) -> anyhow::Result<Self> {
-        match (config.proxy.clone(), config.t3.clone()) {
-            (None, None) => Ok(Self::Local),
-            (Some(proxy), None) => Ok(Self::Proxy(proxy)),
-            (None, Some(t3)) => Ok(Self::T3(t3)),
-            (Some(_), Some(_)) => {
-                anyhow::bail!("use only one of [ai_usage.t3] and [ai_usage.proxy]")
-            }
-        }
-    }
-
     pub(super) fn read(
         &self,
         range: UsageRange,
@@ -248,6 +229,7 @@ fn is_safe_scheme(url: &Url, allow_http: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{T3UsageConfig, UsageProxyConfig};
 
     #[test]
     fn usage_servers_need_tls_or_private_http_without_credentials() {

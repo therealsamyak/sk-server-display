@@ -11,9 +11,11 @@ mod file;
 mod tests;
 mod watch;
 
-use std::{num::NonZeroU32, path::PathBuf};
+use std::{fmt, num::NonZeroU32, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use toml::Spanned;
+use ureq::http::Uri;
 
 use crate::{
     metrics::agent_usage::UsageRange,
@@ -23,12 +25,10 @@ use crate::{
 
 #[cfg(test)]
 pub(crate) use check::parse_status_config;
-pub(crate) use check::{
-    check_image_name, is_reserved_image_id, metrics_url, slideshow_name_problem,
-};
+pub(crate) use check::{check_image_name, is_reserved_image_id, slideshow_name_problem};
 pub(crate) use edit::status_config_text;
 pub(crate) use file::{ConfigNotice, StatusConfigFile, default_status_config_path};
-pub(crate) use watch::{ConfigStep, ConfigWatch, WatchedFiles};
+pub(crate) use watch::{ConfigWatch, LOOK_INTERVAL, WatchedFiles};
 
 /// Shortest allowed time with no person, so one missed frame cannot sleep the display.
 pub(crate) const MIN_ABSENCE_TIMEOUT_SECONDS: u32 = 10;
@@ -48,7 +48,7 @@ pub(crate) struct StatusConfig {
     pub updates: UpdatesConfig,
     pub t3_code: T3CodeConfig,
     /// Host cards, in column order. `None`: one card for this machine.
-    #[serde(rename = "host")]
+    #[serde(rename = "host", deserialize_with = "hosts")]
     pub hosts: Option<Vec<HostConfig>>,
     pub uptime_kuma: Option<KumaConfig>,
     pub scrutiny: Option<ScrutinyConfig>,
@@ -141,36 +141,149 @@ impl Default for T3CodeConfig {
     }
 }
 
-/// `[[host]]`: one named host card. The `source` decides which keys it takes.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+/// `[[host]]`: one named host card.
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub(crate) struct HostConfig {
     pub name: String,
+    #[serde(flatten)]
     pub source: HostSource,
-    /// Glances URL.
-    pub url: Option<String>,
-    /// Tailscale device name of a presence-only card.
-    pub device: Option<String>,
-    /// Tailscale device to show when Glances does not answer.
-    pub fallback_device: Option<String>,
-    /// Offer the in-app btop window. Default: on for this machine, off for Glances.
-    pub show_btop: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "kebab-case")]
+/// Where a host card reads from, with the keys that only this source has.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "source", rename_all = "kebab-case")]
 pub(crate) enum HostSource {
+    Local {
+        show_btop: bool,
+    },
+    Glances {
+        url: MetricsUrl,
+        /// Tailscale device to show when Glances does not answer.
+        fallback_device: Option<String>,
+        show_btop: bool,
+    },
+    /// Online status only.
+    Tailscale {
+        device: String,
+    },
+}
+
+/// Serde knows only the place of the whole list, so an error names the place of its table.
+fn hosts<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<HostConfig>>, D::Error> {
+    let hosts = Vec::<Spanned<HostKeys>>::deserialize(value)?.into_iter();
+    let hosts = hosts.map(|keys| {
+        let start = keys.span().start;
+        HostConfig::try_from(keys.into_inner())
+            .map_err(|problem| D::Error::custom(format!("at {start}: {problem}")))
+    });
+    hosts.collect::<Result<_, _>>().map(Some)
+}
+
+/// The keys of `[[host]]` as the file has them, before `source` sorts them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostKeys {
+    name: String,
+    source: HostSourceName,
+    url: Option<MetricsUrl>,
+    device: Option<String>,
+    fallback_device: Option<String>,
+    show_btop: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum HostSourceName {
     Local,
     Glances,
     Tailscale,
+}
+
+impl TryFrom<HostKeys> for HostConfig {
+    type Error = String;
+
+    fn try_from(keys: HostKeys) -> Result<Self, String> {
+        let source = match keys.source {
+            HostSourceName::Local => {
+                unused("url", keys.url, r#""glances""#)?;
+                unused("fallback_device", keys.fallback_device, r#""glances""#)?;
+                unused("device", keys.device, r#""tailscale""#)?;
+                HostSource::Local {
+                    show_btop: keys.show_btop.unwrap_or(true),
+                }
+            }
+            HostSourceName::Glances => {
+                unused("device", keys.device, r#""tailscale""#)?;
+                HostSource::Glances {
+                    url: needed("url", keys.url, r#""glances" needs a URL"#)?,
+                    fallback_device: keys.fallback_device,
+                    show_btop: keys.show_btop.unwrap_or(false),
+                }
+            }
+            HostSourceName::Tailscale => {
+                unused("url", keys.url, r#""glances""#)?;
+                unused("fallback_device", keys.fallback_device, r#""glances""#)?;
+                unused("show_btop", keys.show_btop, r#""local" or "glances""#)?;
+                HostSource::Tailscale {
+                    device: needed("device", keys.device, r#""tailscale" needs a device name"#)?,
+                }
+            }
+        };
+        Ok(Self {
+            name: keys.name,
+            source,
+        })
+    }
+}
+
+fn unused<T>(key: &str, value: Option<T>, sources: &str) -> Result<(), String> {
+    value.map_or(Ok(()), |_| {
+        Err(key_problem(key, &format!("only for source = {sources}")))
+    })
+}
+
+fn needed<T>(key: &str, value: Option<T>, problem: &str) -> Result<T, String> {
+    value.ok_or_else(|| key_problem(key, &format!("source = {problem}")))
+}
+
+/// An error about one key of a table. `check` moves it to the place of that key.
+fn key_problem(key: &str, problem: &str) -> String {
+    format!("key `{key}`: {problem}")
+}
+
+/// Base URL of Glances, Uptime Kuma or Scrutiny, without a slash at the end.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(try_from = "String")]
+pub(crate) struct MetricsUrl(String);
+
+impl TryFrom<String> for MetricsUrl {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let uri: Uri = text.parse().map_err(|_| "expected an HTTP or HTTPS URL")?;
+        let has_plain_host = uri
+            .authority()
+            .is_some_and(|host| !host.as_str().contains('@'));
+        let is_http = matches!(uri.scheme_str(), Some("http" | "https"));
+        if is_http && has_plain_host && uri.query().is_none() && !text.contains('#') {
+            Ok(Self(text.trim_end_matches('/').into()))
+        } else {
+            Err("use an HTTP or HTTPS base URL without credentials, query, or fragment")
+        }
+    }
+}
+
+impl fmt::Display for MetricsUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// `[uptime_kuma]`: Uptime Kuma public status page.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KumaConfig {
-    /// Uptime Kuma URL, such as `http://server.example.ts.net:3001`.
-    pub url: String,
+    pub url: MetricsUrl,
     /// Status page slug.
     pub status_page: String,
 }
@@ -179,10 +292,9 @@ pub(crate) struct KumaConfig {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScrutinyConfig {
-    /// Scrutiny URL, such as `http://server.example.ts.net:8080`.
-    pub url: String,
+    pub url: MetricsUrl,
     /// Glances URL of the computer with the disks, for used space.
-    pub glances_url: Option<String>,
+    pub glances_url: Option<MetricsUrl>,
     /// Drives to join to one shared size.
     #[serde(default)]
     pub raid: Vec<RaidConfig>,
@@ -223,16 +335,62 @@ impl Default for TailscaleConfig {
     }
 }
 
-/// `[ai_usage]`: the AI Usage card. Without `t3` or `proxy`, it reads the
-/// sessions on this computer.
+/// `[ai_usage]`: the AI Usage card.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "AiUsageKeys")]
 pub(crate) struct AiUsageConfig {
     /// `false` hides the card and stops all its reads.
     pub enabled: bool,
     pub range: UsageRange,
-    pub t3: Option<T3UsageConfig>,
-    pub proxy: Option<UsageProxyConfig>,
+    #[serde(flatten, skip_serializing_if = "UsageSource::is_local")]
+    pub source: UsageSource,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum UsageSource {
+    /// The sessions on this computer.
+    Local,
+    T3(T3UsageConfig),
+    Proxy(UsageProxyConfig),
+}
+
+impl UsageSource {
+    fn is_local(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+}
+
+/// The keys of `[ai_usage]` as the file has them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AiUsageKeys {
+    enabled: Option<bool>,
+    #[serde(default)]
+    range: UsageRange,
+    t3: Option<T3UsageConfig>,
+    proxy: Option<UsageProxyConfig>,
+}
+
+impl TryFrom<AiUsageKeys> for AiUsageConfig {
+    type Error = String;
+
+    fn try_from(keys: AiUsageKeys) -> Result<Self, String> {
+        let source = match (keys.t3, keys.proxy) {
+            (None, None) => UsageSource::Local,
+            (Some(t3), None) => UsageSource::T3(t3),
+            (None, Some(proxy)) => UsageSource::Proxy(proxy),
+            (Some(_), Some(_)) => {
+                let problem = "use only one of [ai_usage.t3] and [ai_usage.proxy]";
+                return Err(key_problem("proxy", problem));
+            }
+        };
+        Ok(Self {
+            enabled: keys.enabled.unwrap_or(true),
+            range: keys.range,
+            source,
+        })
+    }
 }
 
 impl Default for AiUsageConfig {
@@ -240,8 +398,7 @@ impl Default for AiUsageConfig {
         Self {
             enabled: true,
             range: UsageRange::default(),
-            t3: None,
-            proxy: None,
+            source: UsageSource::Local,
         }
     }
 }

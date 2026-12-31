@@ -6,8 +6,6 @@ mod macos_fullscreen;
 mod power;
 mod presence;
 pub(crate) mod release;
-#[cfg(not(target_os = "linux"))]
-pub(crate) mod reload;
 mod system_update;
 pub(crate) mod update;
 #[cfg(target_os = "linux")]

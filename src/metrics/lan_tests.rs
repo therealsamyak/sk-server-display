@@ -107,7 +107,7 @@ impl Drop for MetricsFixture {
 /// Feeds that read from the network. Usage reads the home folder of the test user.
 fn lan_feeds(config: &str) -> Vec<StatusFeed> {
     let config: StatusConfig = toml::from_str(config).unwrap();
-    let specs = build_status_feeds(&config).unwrap().into_iter();
+    let specs = build_status_feeds(&config).into_iter();
     specs
         .filter(|spec| !matches!(spec.collector, StatusCollector::Usage(_)))
         .map(StatusFeed::new)

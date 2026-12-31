@@ -406,11 +406,6 @@ impl StatusCarousel {
         self.camera_off_unsaved = true;
     }
 
-    /// Use new images of the presets folder. Returns the same as `replace_config`.
-    pub fn replace_wallpaper_presets(&mut self, presets: Option<PresetFiles>) -> bool {
-        self.replace_config(self.config.clone(), self.config_file.clone(), presets)
-    }
-
     /// Use the settings of a reloaded file, and try failed art again. Returns
     /// whether the wallpaper on screen or its images can be different.
     pub fn replace_config(

@@ -5,12 +5,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context as _;
-
-use crate::config::{HostConfig, HostSource, StatusConfig, metrics_url};
+use crate::config::{HostConfig, HostSource, MetricsUrl, StatusConfig, UsageSource};
 
 use super::{
-    agent_usage::{UsageRange, UsageReader, UsageSource},
+    agent_usage::{UsageRange, UsageReader},
     collectors::{
         MetricsServer,
         glances::{GlancesSource, GlancesState},
@@ -177,12 +175,38 @@ impl StatusFeedSpec {
 }
 
 /// Builds the status feeds in display order.
-pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFeedSpec>> {
-    let mut feeds = match &config.hosts {
-        Some(hosts) => hosts
-            .iter()
-            .map(|host| host_feed_spec(host, config))
-            .collect::<anyhow::Result<_>>()?,
+pub fn build_status_feeds(config: &StatusConfig) -> Vec<StatusFeedSpec> {
+    let server = |url: &MetricsUrl, timeout| MetricsServer {
+        base_url: url.clone(),
+        direct: config.direct_metrics_http,
+        timeout,
+    };
+    let tailnet_host = |name: &String| TailnetHost {
+        command: config.tailscale.command.clone(),
+        name: name.clone(),
+    };
+    let host_feed = |host: &HostConfig| {
+        let (collector, show_btop) = match &host.source {
+            HostSource::Local { show_btop } => (StatusCollector::Local, *show_btop),
+            HostSource::Glances {
+                url,
+                fallback_device,
+                show_btop,
+            } => {
+                let source = GlancesSource {
+                    server: server(url, HOST_TIMEOUT),
+                    fallback: fallback_device.as_ref().map(tailnet_host),
+                };
+                (StatusCollector::Glances(source), *show_btop)
+            }
+            HostSource::Tailscale { device } => {
+                (StatusCollector::TailnetHost(tailnet_host(device)), false)
+            }
+        };
+        StatusFeedSpec::new(host.name.trim(), collector, show_btop)
+    };
+    let mut feeds: Vec<_> = match &config.hosts {
+        Some(hosts) => hosts.iter().map(host_feed).collect(),
         None => vec![StatusFeedSpec::new(
             "This machine",
             StatusCollector::Local,
@@ -192,22 +216,20 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
     let mut add = |title, collector| feeds.push(StatusFeedSpec::new(title, collector, false));
     if let Some(kuma) = &config.uptime_kuma {
         let source = KumaSource {
-            server: metrics_server(&kuma.url, SERVICE_TIMEOUT, config)?,
+            server: server(&kuma.url, SERVICE_TIMEOUT),
             status_page: kuma.status_page.clone(),
         };
         add("Services", StatusCollector::Kuma(source));
     }
     if config.ai_usage.enabled {
-        let source = UsageSource::from_config(&config.ai_usage)?;
+        let source = config.ai_usage.source.clone();
         add("AI Usage", StatusCollector::Usage(source));
     }
     if let Some(scrutiny) = &config.scrutiny {
-        let glances = scrutiny.glances_url.as_deref();
+        let glances = scrutiny.glances_url.as_ref();
         let source = ScrutinySource {
-            server: metrics_server(&scrutiny.url, SERVICE_TIMEOUT, config)?,
-            glances: glances
-                .map(|url| metrics_server(url, SERVICE_TIMEOUT, config))
-                .transpose()?,
+            server: server(&scrutiny.url, SERVICE_TIMEOUT),
+            glances: glances.map(|url| server(url, SERVICE_TIMEOUT)),
             raid: scrutiny.raid.clone(),
         };
         add("Disks", StatusCollector::Scrutiny(source));
@@ -216,41 +238,5 @@ pub fn build_status_feeds(config: &StatusConfig) -> anyhow::Result<Vec<StatusFee
         let command = config.tailscale.command.clone();
         add("Tailnet", StatusCollector::Tailscale(command));
     }
-    Ok(feeds)
-}
-
-fn metrics_server(
-    url: &str,
-    timeout: Duration,
-    config: &StatusConfig,
-) -> anyhow::Result<MetricsServer> {
-    Ok(MetricsServer {
-        base_url: metrics_url(url)?,
-        direct: config.direct_metrics_http,
-        timeout,
-    })
-}
-
-fn host_feed_spec(host: &HostConfig, config: &StatusConfig) -> anyhow::Result<StatusFeedSpec> {
-    let tailnet_host = |name: &String| TailnetHost {
-        command: config.tailscale.command.clone(),
-        name: name.clone(),
-    };
-    let (collector, btop_default) = match host.source {
-        HostSource::Local => (StatusCollector::Local, true),
-        HostSource::Glances => {
-            let url = host.url.as_deref().context("the host needs a URL")?;
-            let source = GlancesSource {
-                server: metrics_server(url, HOST_TIMEOUT, config)?,
-                fallback: host.fallback_device.as_ref().map(tailnet_host),
-            };
-            (StatusCollector::Glances(source), false)
-        }
-        HostSource::Tailscale => {
-            let device = host.device.as_ref().context("the host needs a device")?;
-            (StatusCollector::TailnetHost(tailnet_host(device)), false)
-        }
-    };
-    let show_btop = host.show_btop.unwrap_or(btop_default);
-    Ok(StatusFeedSpec::new(host.name.trim(), collector, show_btop))
+    feeds
 }

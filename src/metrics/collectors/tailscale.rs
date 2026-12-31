@@ -321,7 +321,7 @@ mod tests {
         let glances = GlancesSource {
             server: MetricsServer {
                 // Port 9 on the loopback address refuses the connection.
-                base_url: "http://127.0.0.1:9".into(),
+                base_url: "http://127.0.0.1:9".to_owned().try_into().unwrap(),
                 direct: true,
                 timeout: Duration::from_secs(1),
             },

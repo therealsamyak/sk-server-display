@@ -136,10 +136,6 @@ impl StatusPresence {
         self.display_event(Event::LitBySystem, cx);
     }
 
-    pub(crate) fn presence_settings(&self) -> &CameraSleepConfig {
-        &self.settings
-    }
-
     /// The active hours in use, or the last ones while they are off.
     pub(crate) fn last_active_hours(&self) -> ActiveHours {
         self.last_active_hours

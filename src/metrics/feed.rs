@@ -269,7 +269,7 @@ mod tests {
     use crate::{config::StatusConfig, metrics::build_status_feeds};
 
     fn host_feed() -> StatusFeed {
-        let mut specs = build_status_feeds(&StatusConfig::default()).unwrap();
+        let mut specs = build_status_feeds(&StatusConfig::default());
         StatusFeed::new(specs.remove(0))
     }
 

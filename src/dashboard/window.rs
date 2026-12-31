@@ -1,33 +1,33 @@
-//! Status window controller: opens the status window on the chosen display
-//! and reopens it when monitors change.
+//! The app behind the status window: it owns the view and its window, follows
+//! the configuration and the displays, and ends the app.
 
 mod apply_config;
 mod display;
-mod display_sleep;
-mod setup;
+mod exit;
 #[cfg(target_os = "linux")]
 mod touch_input;
-mod wallpaper_browse;
 
-use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, WindowHandle};
+use gpui::{App, AppContext as _, Context, Entity, Subscription, Task, Window, WindowHandle};
 
-#[cfg(target_os = "linux")]
-use crate::config::StatusConfigFile;
-#[cfg(target_os = "linux")]
-use crate::platform::wayland::WaylandOutputLayout;
+pub(super) use self::apply_config::ConfigRead;
+pub(crate) use self::apply_config::LoadedConfig;
+use self::exit::ExitState;
+use super::{
+    format::DisplayFormats,
+    redraw::StatusRedrawPause,
+    release_check::StatusReleaseCheck,
+    system_update_check::StatusSystemUpdateCheck,
+    view::{StatusUpdateDialog, StatusView},
+};
 use crate::{
-    config::ConfigWatch,
-    dashboard::{
-        format::DisplayFormats, redraw::StatusRedrawPause, release_check::StatusReleaseCheck,
-        system_update_check::StatusSystemUpdateCheck, view::StatusView,
-    },
+    config::{ConfigWatch, StatusConfig},
     metrics::StatusBoard,
     platform::{DisplayChoice, DisplaySelector, StatusPower, StatusPresence},
     wallpaper::StatusCarousel,
 };
 
 /// Startup settings for the status window.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct StatusWindowSettings {
     /// `--display` wins over the configuration for this run.
     pub display: Option<DisplaySelector>,
@@ -37,186 +37,149 @@ pub struct StatusWindowSettings {
     pub inherited_wayland_socket: bool,
 }
 
-/// Status display app: owns the status window and its display placement.
+impl StatusWindowSettings {
+    /// The display and the fullscreen choice of a new dashboard.
+    fn window_place(self, config: &StatusConfig) -> (DisplaySelector, bool) {
+        (
+            self.display.unwrap_or(config.window.display),
+            config.window.fullscreen && !self.windowed,
+        )
+    }
+}
+
+/// The parts of the dashboard that outlive its view.
+#[derive(Clone)]
+pub(super) struct DashboardParts {
+    pub(super) board: Entity<StatusBoard>,
+    pub(super) carousel: Entity<StatusCarousel>,
+    /// Idle inhibition for stay awake and camera sleep.
+    pub(super) power: Entity<StatusPower>,
+    /// Camera sleep.
+    pub(super) presence: Entity<StatusPresence>,
+    pub(super) release_check: Entity<StatusReleaseCheck>,
+    pub(super) system_update_check: Entity<StatusSystemUpdateCheck>,
+}
+
 pub struct StatusDisplayApp {
-    board: Entity<StatusBoard>,
-    carousel: Entity<StatusCarousel>,
-    release_check: Entity<StatusReleaseCheck>,
-    system_update_check: Entity<StatusSystemUpdateCheck>,
+    parts: DashboardParts,
     settings: StatusWindowSettings,
-    selector: DisplaySelector,
-    fullscreen: bool,
-    layer_fullscreen: bool,
-    /// Idle inhibition for stay awake and camera sleep. Replacement
-    /// windows share it, so a display change keeps the requests.
-    power: Entity<StatusPower>,
-    /// Camera sleep. It outlives each window.
-    presence: Entity<StatusPresence>,
-    /// Polls and redraws wait, because camera sleep has the display off.
-    display_asleep: bool,
+    /// The dashboard. It moves to each new window, and only Reload replaces it.
+    view: Entity<StatusView>,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
-    reconcile_task: Option<Task<()>>,
-    refresh_task: Option<Task<()>>,
-    refresh_queued: bool,
+    selector: DisplaySelector,
+    fullscreen: bool,
+    /// Polls and redraws wait, because camera sleep has the display off.
+    display_asleep: bool,
+    exit: ExitState,
     config_watch: ConfigWatch,
-    _config_watch_task: Task<()>,
-    wallpaper_browse_task: Option<Task<()>>,
-    _display_subscription: Subscription,
-    _presence_subscription: Subscription,
+    config_task: Task<()>,
+    reconcile_task: Task<()>,
+    _subscriptions: [Subscription; 2],
     #[cfg(target_os = "linux")]
-    wayland_layout: Option<WaylandOutputLayout>,
+    wayland_layout: Option<crate::platform::wayland::WaylandOutputLayout>,
     #[cfg(target_os = "linux")]
-    _wayland_output_task: Option<Task<()>>,
+    _wayland_task: Task<()>,
     #[cfg(target_os = "linux")]
     touch_input: Option<touch_input::TouchInput>,
 }
 
-/// Idle inhibition and camera sleep. They outlive each window and, on Linux,
-/// each reloaded dashboard.
-pub(crate) struct StatusPowerControls {
-    power: Entity<StatusPower>,
-    presence: Entity<StatusPresence>,
-}
-
 impl StatusDisplayApp {
-    /// Return the launch settings and the configuration file for a dashboard reload.
-    #[cfg(target_os = "linux")]
-    pub(super) fn status_reload_inputs(
-        &self,
-        cx: &App,
-    ) -> (StatusWindowSettings, StatusConfigFile) {
-        let config_file = self.carousel.read(cx).config_file.clone();
-        (self.settings.clone(), config_file.config_for_reload())
-    }
-
-    /// Whether the user turned camera sleep off and the save failed.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn camera_off_unsaved(&self, cx: &App) -> bool {
-        self.carousel.read(cx).camera_off_unsaved
-    }
-
-    /// Power requests and camera sleep, for a replacement dashboard.
-    ///
-    /// The replacement keeps them, so a reload never drops a sleep command in
-    /// flight or the wake that a sleeping display is owed.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn status_power_controls(&self) -> StatusPowerControls {
-        StatusPowerControls {
-            power: self.power.clone(),
-            presence: self.presence.clone(),
-        }
-    }
-
-    /// Whether the new dashboard opened a window.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn has_status_window(&self) -> bool {
-        self.window.is_some()
-    }
-
-    /// Close the old dashboard after its replacement is ready.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn close_status_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(window) = self.window.take()
-            && let Err(error) = window.update(cx, |_, window, _| window.remove_window())
-        {
-            log::debug!("could not close the old dashboard: {error:#}");
-        }
-    }
-
-    /// Starts the status display: chooses a display and opens the window.
-    ///
-    /// Pass `controls` to keep the power requests and camera sleep of a
-    /// dashboard that this one replaces.
-    pub fn start_status_display(
-        board: Entity<StatusBoard>,
-        carousel: Entity<StatusCarousel>,
+    pub fn start(
+        loaded: LoadedConfig,
         settings: StatusWindowSettings,
-        controls: Option<StatusPowerControls>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let config = carousel.read(cx).config.clone();
+        let config = loaded.config.clone();
+        let carousel =
+            cx.new(|_| StatusCarousel::new(loaded.config, loaded.config_file, loaded.presets));
+        let power = cx.new(StatusPower::new);
+        power.update(cx, |power, cx| {
+            power.set_keep_awake(config.power.keep_awake, cx);
+        });
         let camera_sleep = config.camera_sleep.clone();
-        let StatusPowerControls { power, presence } = match controls {
-            Some(controls) => {
-                controls.presence.update(cx, |presence, cx| {
-                    if *presence.presence_settings() != camera_sleep {
-                        presence.apply_presence_settings(camera_sleep, cx);
-                    }
-                });
-                controls
-            }
-            None => {
-                let power = cx.new(StatusPower::new);
-                let presence = cx.new(|cx| StatusPresence::new(camera_sleep, power.clone(), cx));
-                StatusPowerControls { power, presence }
-            }
+        let parts = DashboardParts {
+            board: StatusBoard::start(loaded.feeds, carousel.clone(), cx),
+            presence: cx.new(|cx| StatusPresence::new(camera_sleep, power.clone(), cx)),
+            release_check: cx.new(|_| StatusReleaseCheck::new(config.updates.clone())),
+            system_update_check: cx
+                .new(|cx| StatusSystemUpdateCheck::new(config.updates.system, cx)),
+            carousel,
+            power,
         };
-        // A reload keeps the running power controller. An unchanged choice
-        // keeps its active request.
-        let keep_awake = config.power.keep_awake;
-        power.update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
-        cx.set_global(super::StatusExitPresence(presence.downgrade()));
         cx.set_global(DisplayFormats::from(&config));
         cx.set_global(StatusRedrawPause(false));
-        let app = cx.new(|cx| {
-            let display_subscription = Self::observe_display_changes(cx);
-            let presence_subscription = cx.observe(&presence, |app: &mut Self, _, cx| {
-                app.follow_display_sleep(cx)
-            });
+        let (selector, fullscreen) = settings.window_place(&config);
+        let app = cx.new(|cx| Self {
+            view: Self::new_view(&parts, cx),
+            window: None,
+            display: None,
+            selector,
+            fullscreen,
+            display_asleep: false,
+            exit: ExitState::Running,
+            config_watch: ConfigWatch::default(),
+            config_task: Task::ready(()),
+            reconcile_task: Task::ready(()),
+            _subscriptions: [
+                Self::observe_display_changes(cx),
+                cx.observe(&parts.presence, |app, _, cx| app.follow_display_sleep(cx)),
+            ],
             #[cfg(target_os = "linux")]
-            let wayland_output_task = Self::observe_wayland_layout(&settings, cx);
-            Self {
-                board,
-                carousel,
-                system_update_check: cx
-                    .new(|cx| StatusSystemUpdateCheck::new(config.updates.system, cx)),
-                release_check: cx.new(|_| StatusReleaseCheck::new(config.updates)),
-                selector: settings.display.unwrap_or(config.window.display),
-                fullscreen: config.window.fullscreen && !settings.windowed,
-                layer_fullscreen: false,
-                power,
-                presence,
-                display_asleep: false,
-                settings,
-                window: None,
-                display: None,
-                reconcile_task: None,
-                refresh_task: None,
-                refresh_queued: false,
-                config_watch: ConfigWatch::default(),
-                _config_watch_task: Self::watch_config_file(cx),
-                wallpaper_browse_task: None,
-                _display_subscription: display_subscription,
-                _presence_subscription: presence_subscription,
-                #[cfg(target_os = "linux")]
-                wayland_layout: None,
-                #[cfg(target_os = "linux")]
-                _wayland_output_task: wayland_output_task,
-                #[cfg(target_os = "linux")]
-                touch_input: None,
-            }
+            wayland_layout: None,
+            #[cfg(target_os = "linux")]
+            _wayland_task: Self::observe_wayland_layout(settings, cx),
+            #[cfg(target_os = "linux")]
+            touch_input: None,
+            parts,
+            settings,
         });
         app.update(cx, |app, cx| {
             app.reconcile_status_display(cx);
-            // Camera sleep of a replaced dashboard can have the display off now.
-            app.follow_display_sleep(cx);
-            app.release_check
-                .update(cx, |check, cx| check.start_release_check(cx));
+            app.read_config(ConfigRead::Edit, cx);
+            let check = &app.parts.release_check;
+            check.update(cx, StatusReleaseCheck::start_release_check);
         });
         app
     }
 
-    /// Apply a result to the current window, which may have moved displays.
-    pub(super) fn update_status_view(
+    fn new_view(parts: &DashboardParts, cx: &mut Context<Self>) -> Entity<StatusView> {
+        let app = cx.weak_entity();
+        cx.new(|cx| StatusView::new(parts.clone(), app, cx))
+    }
+
+    fn show_dialog(&self, dialog: StatusUpdateDialog, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.show_dialog(dialog, cx));
+    }
+
+    /// Updates the view together with its window, if one is open.
+    fn update_window<R>(
         &self,
         cx: &mut Context<Self>,
-        update: impl FnOnce(&mut StatusView, &mut gpui::Window, &mut Context<StatusView>),
-    ) {
-        if let Some(window) = self.window
-            && let Err(error) = window.update(cx, update)
-        {
-            log::debug!("could not update the status window: {error:#}");
+        update: impl FnOnce(&mut StatusView, &mut Window, &mut Context<StatusView>) -> R,
+    ) -> Option<R> {
+        self.window?.update(cx, update).ok()
+    }
+
+    /// Pauses feed polls, redraw timers, and the slideshow while no one can see
+    /// the display. When it wakes, each feed polls at once and each view draws.
+    fn follow_display_sleep(&mut self, cx: &mut Context<Self>) {
+        let parts = &self.parts;
+        let asleep = parts.presence.read(cx).display_asleep();
+        if std::mem::replace(&mut self.display_asleep, asleep) == asleep {
+            return;
+        }
+        log::info!("dashboard {}", if asleep { "paused" } else { "continues" });
+        cx.set_global(StatusRedrawPause(asleep));
+        parts
+            .board
+            .update(cx, |board, cx| board.set_polls_paused(asleep, cx));
+        if !asleep {
+            parts.carousel.update(cx, |carousel, _| {
+                carousel.last_switch = std::time::Instant::now()
+            });
+            cx.refresh_windows();
         }
     }
 }

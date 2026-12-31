@@ -68,7 +68,7 @@ impl StyleTone {
 }
 
 /// Colors of one status style.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StylePalette {
     /// Window color without a wallpaper, and while the wallpaper loads.
     pub background: StyleTone,
@@ -116,7 +116,7 @@ impl StylePalette {
 }
 
 /// Fonts and size of the clock, and the font of the panel titles.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StyleType {
     pub clock_family: &'static str,
     /// Clock text size, in design pixels.
@@ -147,7 +147,7 @@ pub enum PanelGroup {
 }
 
 /// One side area of the screen: a column at the left or the right edge.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleArea {
     /// Part of the window width, from 0 to 1. Zero: no area.
     pub width: f32,
@@ -160,7 +160,7 @@ pub struct StyleArea {
 }
 
 /// Where the clock and the panels go.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StyleArrangement {
     /// Clock at the top, all panels in a band at the bottom.
     Band,
@@ -170,7 +170,7 @@ pub enum StyleArrangement {
 }
 
 /// One status style: palette, type, and arrangement.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StatusStyle {
     pub palette: StylePalette,
     pub kind: StyleType,

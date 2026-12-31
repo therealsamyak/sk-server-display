@@ -49,6 +49,14 @@ fn photo(id: &str, path: PathBuf, placement: PanelPlacement) -> ImportedWallpape
     }
 }
 
+fn replace_presets(carousel: &mut StatusCarousel, presets: Option<PresetFiles>) -> bool {
+    carousel.replace_config(
+        carousel.config.clone(),
+        carousel.config_file.clone(),
+        presets,
+    )
+}
+
 #[test]
 fn all_slideshow_shuffles_and_loops_the_preset_gallery() {
     let (_directory, mut file) = temporary_config();
@@ -92,11 +100,14 @@ fn all_slideshow_tracks_the_presets_folder() {
     let mut carousel = StatusCarousel::new(config, missing_config(), Some(preset_files(&[cyrene])));
     assert_eq!(carousel.current, cyrene);
 
-    assert!(carousel.replace_wallpaper_presets(Some(preset_files(&[cyrene, furina]))));
+    assert!(replace_presets(
+        &mut carousel,
+        Some(preset_files(&[cyrene, furina]))
+    ));
     assert_eq!(carousel.current, cyrene);
     assert_eq!(carousel.adjacent_slide(true), Some(furina));
 
-    assert!(carousel.replace_wallpaper_presets(None));
+    assert!(replace_presets(&mut carousel, None));
     assert_eq!(carousel.current, WallpaperId::PLAIN);
     assert_eq!(carousel.adjacent_slide(true), None);
     assert!(carousel.playback_art_unavailable());
@@ -125,9 +136,9 @@ fn a_refresh_tries_failed_art_again() {
         assert_eq!(carousel.current, WallpaperId::PLAIN);
         assert!(carousel.playback_art_unavailable());
 
-        assert!(carousel.replace_wallpaper_presets(Some(preset_files(&ids))));
+        assert!(replace_presets(&mut carousel, Some(preset_files(&ids))));
         assert_eq!(carousel.current, ids[0]);
-        assert!(!carousel.replace_wallpaper_presets(Some(preset_files(&ids))));
+        assert!(!replace_presets(&mut carousel, Some(preset_files(&ids))));
     }
 }
 
@@ -136,7 +147,7 @@ fn preset_refresh_preserves_an_explicit_solid_slide() {
     let favorites = slides(["cyrene-bow", "plain"]);
     let config = playing(PlaylistChoice::Favorites, &favorites);
     let mut carousel = StatusCarousel::new(config, missing_config(), None);
-    carousel.replace_wallpaper_presets(Some(preset_files(&favorites)));
+    replace_presets(&mut carousel, Some(preset_files(&favorites)));
     assert_eq!(carousel.current, WallpaperId::PLAIN);
     assert!(!carousel.playback_art_unavailable());
 }

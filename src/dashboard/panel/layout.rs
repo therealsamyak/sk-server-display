@@ -115,7 +115,7 @@ mod tests {
     use ServiceState::{Down, Maintenance, Pending, Unknown, Up};
 
     fn feeds(config: &str) -> Vec<StatusFeed> {
-        let specs = build_status_feeds(&toml::from_str(config).unwrap()).unwrap();
+        let specs = build_status_feeds(&toml::from_str(config).unwrap());
         specs.into_iter().map(StatusFeed::new).collect()
     }
 
