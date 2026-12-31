@@ -142,16 +142,20 @@ impl StatusBoard {
         if self.paused_at.is_some() {
             return;
         }
-        for feed in self.feeds.iter_mut().filter(|feed| selects(feed)) {
-            feed.polls = Some(Self::poll_loop(feed.id, cx));
+        let selected = self.feeds.iter().filter(|feed| selects(feed));
+        for id in selected.map(|feed| feed.id).collect::<Vec<_>>() {
+            let polls = self.poll_loop(id, cx);
+            if let Some(feed) = self.feeds.iter_mut().find(|feed| feed.id == id) {
+                feed.polls = Some(polls);
+            }
         }
     }
 
-    fn poll_loop(id: FeedId, cx: &mut Context<Self>) -> Task<()> {
+    /// Starts the first reading at once, also while the window still opens.
+    fn poll_loop(&mut self, id: FeedId, cx: &mut Context<Self>) -> Task<()> {
+        let mut next = self.start_reading(id, cx);
         cx.spawn(async move |this, cx| {
-            while let Ok(Some((reading, poll_interval))) =
-                this.update(cx, |board, cx| board.start_reading(id, cx))
-            {
+            while let Some((reading, poll_interval)) = next {
                 let started = Instant::now();
                 let result = reading.await;
                 if this
@@ -162,6 +166,10 @@ impl StatusBoard {
                 }
                 let rest = poll_interval.saturating_sub(started.elapsed());
                 cx.background_executor().timer(rest).await;
+                next = this
+                    .update(cx, |board, cx| board.start_reading(id, cx))
+                    .ok()
+                    .flatten();
             }
         })
     }
