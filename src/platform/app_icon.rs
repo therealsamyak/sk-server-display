@@ -24,7 +24,8 @@ pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
         cx.activate(true);
     }
     cx.spawn(async move |cx| {
-        let wait = |ms| cx.background_executor().timer(Duration::from_millis(ms));
+        let timer = cx.background_executor().clone();
+        let wait = move |ms| timer.timer(Duration::from_millis(ms));
         match strategy.as_str() {
             "A" => {
                 wait(300).await;
