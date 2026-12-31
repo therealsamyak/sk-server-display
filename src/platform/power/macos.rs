@@ -1,9 +1,6 @@
-use std::{
-    ffi::CStr,
-    process::{Command, Stdio},
-};
+use std::ffi::CStr;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use gpui::{App, AppContext as _, Task};
 use gpui_apple::AppleActivity;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
@@ -164,25 +161,12 @@ pub(crate) fn set_display_power(
     cx: &App,
 ) -> Task<Result<(), DisplayPowerError>> {
     cx.background_spawn(async move {
-        if on {
-            start_wake()
+        let result = if on {
+            // It runs for one second. A quit can end the app before, but not `caffeinate`.
+            run_display_helper("/usr/bin/caffeinate", &["-u", "-t", "1"])
         } else {
-            run_display_helper("/usr/bin/pmset", &["displaysleepnow"]).map(drop)
-        }
-        .map_err(DisplayPowerError::Failed)
+            run_display_helper("/usr/bin/pmset", &["displaysleepnow"])
+        };
+        result.map(drop).map_err(DisplayPowerError::Failed)
     })
-}
-
-/// Does not wait for `caffeinate`, which keeps its activity for one second. That is longer
-/// than GPUI waits at quit.
-fn start_wake() -> Result<()> {
-    let mut caffeinate = Command::new("/usr/bin/caffeinate")
-        .args(["-u", "-t", "1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("could not start caffeinate")?;
-    std::thread::spawn(move || caffeinate.wait());
-    Ok(())
 }

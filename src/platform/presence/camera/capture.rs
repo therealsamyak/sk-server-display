@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_channel::Sender;
 use image::{ImageFormat, RgbImage};
 use nokhwa::{
@@ -10,8 +10,8 @@ use nokhwa::{
 };
 
 use super::{
-    CameraSignal, PresenceCameraChoice, camera_error,
-    discovery::{camera_backend, camera_failure},
+    CAMERA_MISSING_TEXT, CameraSignal, PresenceCameraChoice, camera_error,
+    discovery::{camera_backend, camera_choice, camera_failure},
 };
 
 /// Asks for camera access on macOS. Other systems check it when the camera opens.
@@ -56,9 +56,10 @@ fn read_new_frame(camera: &mut Camera) -> Result<RgbImage> {
     let mut reads = 0;
     loop {
         reads += 1;
-        let last = reads >= MAX_FRAME_READS || started.elapsed() >= CAMERA_CHECK_DEADLINE;
         let read_started = Instant::now();
-        match camera.frame() {
+        let frame = camera.frame();
+        let last = reads >= MAX_FRAME_READS || started.elapsed() >= CAMERA_CHECK_DEADLINE;
+        match frame {
             // Skip a bad buffer.
             Err(NokhwaError::ReadFrameError(_)) if !last => {}
             Err(error) => {
@@ -111,6 +112,10 @@ pub(super) fn open_camera(
         RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut camera = Camera::with_backend(choice.index.clone(), any_format, camera_backend()?)
         .map_err(|error| camera_failure(&error, "could not open the camera"))?;
+    // The camera opens by index, which another camera can have taken since the list.
+    if camera_choice(camera.info()).is_none_or(|opened| opened.id != choice.id) {
+        return Err(anyhow!(CAMERA_MISSING_TEXT));
+    }
     let opened = camera.camera_format();
     let listed = camera.compatible_camera_formats().unwrap_or_else(|error| {
         log::warn!("could not list camera formats: {error}");

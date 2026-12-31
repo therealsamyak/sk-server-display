@@ -2,9 +2,9 @@
 //!
 //! No unit test may call a method in this file that sends a request.
 
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 
-use ashpd::zbus::{self, Connection, connection::Builder, fdo::DBusProxy};
+use ashpd::zbus::{self, Connection, connection::Builder};
 
 use super::{
     super::SystemRestartError,
@@ -47,11 +47,13 @@ pub(in super::super) async fn request_system_restart(
     } else {
         None
     };
-    if let Some(bus) = &packagekit {
-        trigger_prepared_update(bus).await?;
-    }
+    let already_triggered = match &packagekit {
+        Some(bus) => trigger_prepared_update(bus).await?,
+        None => false,
+    };
     let restart = restart_desktop_or_computer().await;
     if restart.is_err()
+        && !already_triggered
         && let Some(bus) = &packagekit
         && let Err(error) = cancel_prepared_update(bus).await
     {
@@ -75,38 +77,41 @@ async fn restart_desktop_or_computer() -> Result<(), SystemRestartError> {
 
 /// Returns `false` if the session has no known way to restart.
 async fn restart_desktop_session(session: &Connection) -> zbus::Result<bool> {
-    let bus = DBusProxy::new(session).await?;
-    let mut names = bus.list_names().await?;
-    names.extend(bus.list_activatable_names().await?);
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let has_service = |service: &str| names.iter().any(|name| name.as_str() == service);
-    let Some(restart) = choose_session_restart(&desktop, has_service) else {
-        return Ok(false);
-    };
-    let service = dbus_proxy(session, restart.service, restart.path, restart.service).await?;
-    match service.call::<_, _, ()>(restart.method, &()).await {
-        Err(error) if error_name(&error) == Some("org.freedesktop.DBus.Error.UnknownMethod") => {
-            Ok(false)
+    for SessionRestart {
+        service,
+        path,
+        method,
+    } in session_restarts(&desktop)
+    {
+        let proxy = dbus_proxy(session, service, path, service).await?;
+        match proxy.call::<_, _, ()>(*method, &()).await {
+            Err(error)
+                if matches!(
+                    error_name(&error),
+                    Some(
+                        "org.freedesktop.DBus.Error.ServiceUnknown"
+                            | "org.freedesktop.DBus.Error.UnknownMethod"
+                    )
+                ) => {}
+            // The session can wait for the user before it replies.
+            Err(zbus::Error::InputOutput(error)) if error.kind() == ErrorKind::TimedOut => {
+                return Ok(true);
+            }
+            result => return result.map(|()| true),
         }
-        // The session can wait for the user before it replies.
-        Err(zbus::Error::InputOutput(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
-            Ok(true)
-        }
-        result => result.map(|()| true),
     }
+    Ok(false)
 }
 
 /// The Plasma service can be installed in other desktops, so it also needs the name of the
 /// desktop.
-fn choose_session_restart(
-    current_desktop: &str,
-    has_service: impl Fn(&str) -> bool,
-) -> Option<SessionRestart> {
-    let plasma = current_desktop.split(':').any(|desktop| desktop == "KDE");
-    [PLASMA_RESTART, GNOME_RESTART]
-        .into_iter()
-        .filter(|restart| plasma || *restart != PLASMA_RESTART)
-        .find(|restart| has_service(restart.service))
+fn session_restarts(current_desktop: &str) -> &'static [SessionRestart] {
+    if current_desktop.split(':').any(|desktop| desktop == "KDE") {
+        &[PLASMA_RESTART, GNOME_RESTART]
+    } else {
+        &[GNOME_RESTART]
+    }
 }
 
 async fn restart_with_logind() -> Result<(), SystemRestartError> {
@@ -161,15 +166,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restart_asks_the_running_desktop_first() {
-        let choose = |desktop, services: &[&str]| {
-            choose_session_restart(desktop, |service| services.contains(&service))
-        };
-        let both = [PLASMA_RESTART.service, GNOME_RESTART.service];
-        assert_eq!(choose("KDE", &both), Some(PLASMA_RESTART));
-        assert_eq!(choose("ubuntu:GNOME", &both), Some(GNOME_RESTART));
-        assert_eq!(choose("sway", &both[..1]), None);
-        assert_eq!(choose("KDE", &[]), None);
+    fn only_plasma_uses_the_plasma_restart() {
+        assert_eq!(session_restarts("KDE"), [PLASMA_RESTART, GNOME_RESTART]);
+        assert_eq!(session_restarts("ubuntu:GNOME"), [GNOME_RESTART]);
     }
 
     #[test]

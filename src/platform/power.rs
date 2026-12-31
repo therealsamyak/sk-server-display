@@ -59,10 +59,6 @@ pub(crate) enum IdleRequest {
 #[derive(Debug)]
 pub(crate) enum DisplayPowerError {
     /// The display did not change, such as with more than one display.
-    #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "macOS has no check before the command")
-    )]
     Refused(anyhow::Error),
     /// The command can still take effect late.
     Failed(anyhow::Error),

@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::anyhow;
 use gpui::{Context, Entity, RenderImage, Subscription, Task};
 
 use super::power::{
@@ -267,18 +268,10 @@ impl StatusPresence {
         cx.notify();
     }
 
-    /// Why the display must stay on now, although no person is in view.
-    fn display_sleep_limit(&self, cx: &Context<Self>) -> Option<String> {
-        let left = self.display.time_until_sleep(self.started.elapsed());
-        // Every power command turns off all displays, so no other display may go dark.
-        let displays = if left == Some(Duration::ZERO) {
-            connected_display_count(cx)
-        } else if self.display.no_one_in_view() {
-            1
-        } else {
-            return None;
-        };
-        match displays {
+    /// Why the display must stay on now. Every power command turns off all displays, so no
+    /// other display may go dark.
+    fn display_sleep_limit(cx: &Context<Self>) -> Option<String> {
+        match connected_display_count(cx) {
             1 => display_sleep_power_limit(),
             0 => Some("No display is connected.".into()),
             count => Some(format!("Sleep needs one display. {count} are connected.")),
@@ -290,15 +283,24 @@ impl StatusPresence {
         if !on {
             self.display_error = None;
         }
-        let change = set_display_power(on, self.settings.stay_signed_in, cx);
+        // The sleep can have waited for the system hold or for another command.
+        let limit = if on {
+            None
+        } else {
+            Self::display_sleep_limit(cx)
+        };
+        let change = match limit {
+            Some(limit) => {
+                let reason = anyhow!("{}", limit.trim_end_matches('.'));
+                Task::ready(Err(DisplayPowerError::Refused(reason)))
+            }
+            None => set_display_power(on, self.settings.stay_signed_in, cx),
+        };
         cx.spawn(async move |presence, cx| {
             let result = change.await;
-            let finish = |presence: &mut Self, cx: &mut Context<Self>| {
+            presence.update(cx, |presence, cx| {
                 presence.finish_display_command(command, result, cx);
-            };
-            if presence.update(cx, finish).is_err() {
-                log::debug!("camera sleep closed during a display command");
-            }
+            })
         })
         .detach();
     }
@@ -326,25 +328,20 @@ impl StatusPresence {
             }
             self.display_error = Some(text);
             if command == DisplayCommand::Wake {
-                Self::retry_wake_later(cx);
+                // The display can still be dark. Try again until a wake succeeds.
+                cx.spawn(async move |presence, cx| {
+                    cx.background_executor().timer(WAKE_RETRY_DELAY).await;
+                    presence.update(cx, |presence, cx| {
+                        presence.display_event(Event::WakeRetryDue, cx);
+                    })
+                })
+                .detach();
             }
         } else if command == DisplayCommand::Wake {
             self.display_error
                 .take_if(|error| error.starts_with(WAKE_ERROR_PREFIX));
         }
         self.display_event(Event::CommandFinished(result), cx);
-    }
-
-    /// The display can still be dark. Try again until a wake succeeds.
-    fn retry_wake_later(cx: &mut Context<Self>) {
-        cx.spawn(async move |presence, cx| {
-            cx.background_executor().timer(WAKE_RETRY_DELAY).await;
-            let retry = |presence: &mut Self, cx: &mut Context<Self>| {
-                presence.display_event(Event::WakeRetryDue, cx);
-            };
-            presence.update(cx, retry).ok();
-        })
-        .detach();
     }
 
     /// Stops camera sleep before the app quits, and wakes the display if a sleep reached it

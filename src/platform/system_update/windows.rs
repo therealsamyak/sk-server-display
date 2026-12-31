@@ -5,8 +5,8 @@ use gpui::App;
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, LUID, RPC_E_CHANGED_MODE,
-            VARIANT_FALSE, WIN32_ERROR,
+            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, LUID, VARIANT_FALSE,
+            WIN32_ERROR,
         },
         Security::{
             AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
@@ -14,10 +14,7 @@ use windows::{
             TOKEN_QUERY,
         },
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            },
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage},
             Shutdown::{
                 InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OPERATINGSYSTEM,
                 SHTDN_REASON_MINOR_UPGRADE, SHUTDOWN_ARSO, SHUTDOWN_INSTALL_UPDATES,
@@ -54,8 +51,7 @@ const UNINSTALLED_SOFTWARE: &str = "IsInstalled=0 and IsHidden=0 and Type='Softw
 
 pub(super) async fn read_waiting_restart() -> Result<Option<SystemUpdateNotice>> {
     let waits = servicing_restart_pending()? || {
-        // Declared first, so COM closes after the objects are released.
-        let _com = ComApartment::enter()?;
+        start_com()?;
         update_restart_required().context("could not read the Windows Update restart state")?
     };
     Ok(waits.then_some(SystemUpdateNotice::RestartWaiting { installs: true }))
@@ -63,7 +59,7 @@ pub(super) async fn read_waiting_restart() -> Result<Option<SystemUpdateNotice>>
 
 /// Finds updates for Windows itself among those that Windows already knows.
 pub(super) async fn find_available_update() -> Result<Option<SystemUpdateNotice>> {
-    let _com = ComApartment::enter()?;
+    start_com()?;
     find_uninstalled_updates()
         .context("could not search the known Windows updates")
         .map(windows_update_notice)
@@ -109,37 +105,15 @@ fn servicing_restart_pending() -> Result<bool> {
     }
 }
 
-/// COM on the current thread until drop.
-struct ComApartment {
-    /// Another library can own the COM mode of a pool thread. Do not end it then.
-    entered: bool,
+/// Starts COM for the threads that did not start it themselves, until the app ends.
+#[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
+fn start_com() -> Result<()> {
+    // SAFETY: the call has no arguments, and nothing has to balance it.
+    unsafe { CoIncrementMTAUsage() }.context("could not start COM")?;
+    Ok(())
 }
 
-impl ComApartment {
-    #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
-    fn enter() -> Result<Self> {
-        // SAFETY: the call has no pointer arguments. Drop balances each success.
-        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        if result == RPC_E_CHANGED_MODE {
-            return Ok(Self { entered: false });
-        }
-        result.ok().context("could not start COM")?;
-        Ok(Self { entered: true })
-    }
-}
-
-impl Drop for ComApartment {
-    #[expect(unsafe_code, reason = "Win32 requires balancing CoInitializeEx")]
-    fn drop(&mut self) {
-        if self.entered {
-            // SAFETY: `enter` initialized COM on this thread, and its caller
-            // drops every COM object before this value.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-/// The caller holds a [`ComApartment`].
+/// The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn update_restart_required() -> windows::core::Result<bool> {
     // SAFETY: COM runs on this thread. The class implements the requested
@@ -151,7 +125,7 @@ fn update_restart_required() -> windows::core::Result<bool> {
     }
 }
 
-/// Searches the local results of the last Windows check. The caller holds a [`ComApartment`].
+/// Searches the local results of the last Windows check. The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn find_uninstalled_updates() -> Result<Vec<UninstalledUpdate>> {
     // SAFETY: COM runs on this thread. Every object comes from a successful
@@ -175,7 +149,7 @@ fn find_uninstalled_updates() -> Result<Vec<UninstalledUpdate>> {
     }
 }
 
-/// The caller holds a [`ComApartment`].
+/// The caller started COM.
 #[expect(unsafe_code, reason = "Windows Update has only a COM interface")]
 fn read_uninstalled_update(update: &IUpdate) -> windows::core::Result<UninstalledUpdate> {
     // SAFETY: `update` is a live object, the objects from it release

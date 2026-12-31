@@ -61,7 +61,7 @@ fn fixture_cameras(names: &str) -> Vec<PresenceCameraChoice> {
 /// Windows and macOS give each camera a stable ID in `misc`.
 #[cfg(not(target_os = "linux"))]
 #[expect(clippy::unnecessary_wraps, reason = "Linux skips some video nodes")]
-fn camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
+pub(super) fn camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     let misc = info.misc();
     Some(PresenceCameraChoice {
         id: if misc.is_empty() {
@@ -81,7 +81,7 @@ fn camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
 /// udev builds it from the vendor and model if a camera has no serial number, so two such
 /// cameras can share one. Their ID is the device path, which names the port, and the name.
 #[cfg(target_os = "linux")]
-fn camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
+pub(super) fn camera_choice(info: &CameraInfo) -> Option<PresenceCameraChoice> {
     use std::{fs, path::PathBuf};
     use v4l::capability::Flags;
 

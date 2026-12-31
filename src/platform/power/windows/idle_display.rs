@@ -16,9 +16,8 @@ use windows::{
         Foundation::{HANDLE, HLOCAL},
         System::{
             Power::{
-                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
-                PowerGetActiveScheme, PowerReadACValueIndex, PowerSetActiveScheme,
-                PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
+                DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING, PowerGetActiveScheme,
+                PowerReadACValueIndex, PowerSetActiveScheme, PowerSettingRegisterNotification,
                 PowerWriteACValueIndex,
             },
             SystemServices::{
@@ -47,7 +46,7 @@ static DISPLAY_STATE: AtomicU32 = AtomicU32::new(DISPLAY_STATE_UNKNOWN);
 /// so the computer stays awake. Camera sleep needs mains power here, so only its timeouts
 /// change.
 pub(super) fn turn_display_off_when_idle() -> Result<()> {
-    let _watch = DisplayStateWatch::start()?;
+    watch_display_state()?;
     let is_off = |state| state == DISPLAY_OFF;
     if is_off(DISPLAY_STATE.load(Ordering::Acquire)) {
         return Ok(());
@@ -69,7 +68,7 @@ pub(super) fn turn_display_off_when_idle() -> Result<()> {
 
 /// Checks that the display turns on after input.
 pub(super) fn ensure_display_turns_on() -> Result<()> {
-    let _watch = DisplayStateWatch::start()?;
+    watch_display_state()?;
     let on = wait_for_display_state(DISPLAY_ON_DEADLINE, |state| state != DISPLAY_OFF);
     ensure!(on, "the display stayed off");
     Ok(())
@@ -159,61 +158,45 @@ impl PowerScheme {
     }
 }
 
-/// Keeps [`DISPLAY_STATE`] current.
-struct DisplayStateWatch(HPOWERNOTIFY);
-
+/// Keeps [`DISPLAY_STATE`] current until the app ends, and waits for the first state.
 #[expect(unsafe_code, reason = "GPUI does not report the display state")]
-impl DisplayStateWatch {
-    /// Waits for the current state, which Windows reports from another thread.
-    fn start() -> Result<Self> {
-        unsafe extern "system" fn store_state(
-            _: *const core::ffi::c_void,
-            _: u32,
-            setting: *const core::ffi::c_void,
-        ) -> u32 {
-            // SAFETY: Windows passes a POWERBROADCAST_SETTING with a u32 for this setting.
-            let state = unsafe {
-                let data = &raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data;
-                data.cast::<u32>().read_unaligned()
-            };
-            DISPLAY_STATE.store(state, Ordering::Release);
-            0
-        }
-        let mut callback = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-            Callback: Some(store_state),
-            Context: std::ptr::null_mut(),
+fn watch_display_state() -> Result<()> {
+    unsafe extern "system" fn store_state(
+        _: *const core::ffi::c_void,
+        _: u32,
+        setting: *const core::ffi::c_void,
+    ) -> u32 {
+        // SAFETY: Windows passes a POWERBROADCAST_SETTING with a u32 for this setting.
+        let state = unsafe {
+            let data = &raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data;
+            data.cast::<u32>().read_unaligned()
         };
-        // The state from an earlier watch can be wrong now.
-        DISPLAY_STATE.store(DISPLAY_STATE_UNKNOWN, Ordering::Release);
-        let mut handle = std::ptr::null_mut();
-        // SAFETY: Windows copies the parameters. The callback is a static function.
-        unsafe {
-            PowerSettingRegisterNotification(
-                &GUID_CONSOLE_DISPLAY_STATE,
-                DEVICE_NOTIFY_CALLBACK,
-                HANDLE((&raw mut callback).cast()),
-                &mut handle,
-            )
-        }
-        .ok()
-        .context("could not watch the display state")?;
-        let watch = Self(HPOWERNOTIFY(handle as isize));
-        ensure!(
-            wait_for_display_state(FIRST_STATE_DEADLINE, |state| state != DISPLAY_STATE_UNKNOWN),
-            "Windows did not report the display state"
-        );
-        Ok(watch)
+        DISPLAY_STATE.store(state, Ordering::Release);
+        0
     }
-}
-
-#[expect(unsafe_code, reason = "Win32 needs each registration removed")]
-impl Drop for DisplayStateWatch {
-    fn drop(&mut self) {
-        // SAFETY: this registration is removed once.
-        if let Err(error) = unsafe { PowerSettingUnregisterNotification(self.0) }.ok() {
-            log::warn!("could not stop watching the display state: {error}");
-        }
+    if DISPLAY_STATE.load(Ordering::Acquire) != DISPLAY_STATE_UNKNOWN {
+        return Ok(());
     }
+    let mut callback = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(store_state),
+        Context: std::ptr::null_mut(),
+    };
+    let mut registration = std::ptr::null_mut();
+    // SAFETY: Windows copies the parameters. The callback is a static function.
+    unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&raw mut callback).cast()),
+            &mut registration,
+        )
+    }
+    .ok()
+    .context("could not watch the display state")?;
+    let known =
+        wait_for_display_state(FIRST_STATE_DEADLINE, |state| state != DISPLAY_STATE_UNKNOWN);
+    ensure!(known, "Windows did not report the display state");
+    Ok(())
 }
 
 /// Polls [`DISPLAY_STATE`]. Returns whether the state arrived in time.

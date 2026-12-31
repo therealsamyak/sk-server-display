@@ -28,6 +28,7 @@ use empty_scene::EmptySceneGate;
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Shorter, so the display wakes soon after a person returns.
 const DISPLAY_OFF_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const CAMERA_MISSING_TEXT: &str = "The selected camera is not connected.";
 const PREVIEW_WIDTH: u32 = 240;
 /// Longest wait for the previous worker, longer than one camera check can block.
 const PREVIOUS_WORKER_DEADLINE: Duration = Duration::from_secs(8);
@@ -178,7 +179,7 @@ fn select_camera(
     cameras
         .into_iter()
         .find(|camera| saved.is_none_or(|saved| camera.id == saved))
-        .ok_or_else(|| anyhow!("The selected camera is not connected."))
+        .ok_or_else(|| anyhow!(CAMERA_MISSING_TEXT))
 }
 
 #[cfg(test)]

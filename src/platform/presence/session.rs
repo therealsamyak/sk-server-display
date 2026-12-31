@@ -7,6 +7,7 @@ use futures_lite::future::race;
 use gpui::{BackgroundExecutor, Context};
 use image::RgbImage;
 
+use super::super::power::display_sleep_power_limit;
 use super::camera::{CameraSignal, camera_error, list_presence_cameras, run_presence_camera};
 use super::{CameraState, Event, StatusPresence};
 
@@ -42,19 +43,14 @@ impl StatusPresence {
         let (sender, list) = async_channel::bounded(1);
         std::thread::spawn(move || sender.send_blocking(list_presence_cameras()));
         self.camera_list = Some(cx.spawn(async move |presence, cx| {
-            let cameras = match list.recv().await {
-                Ok(Ok(cameras)) => cameras,
-                Ok(Err(error)) => {
-                    log::debug!("could not list cameras: {error}");
-                    Vec::new()
-                }
-                Err(_) => Vec::new(),
-            };
-            let show = |presence: &mut Self, cx: &mut Context<Self>| {
-                presence.cameras = cameras;
-                cx.notify();
-            };
-            presence.update(cx, show).ok();
+            let cameras = list.recv().await.ok().and_then(Result::ok);
+            let cameras = cameras.unwrap_or_default();
+            presence
+                .update(cx, |presence, cx| {
+                    presence.cameras = cameras;
+                    cx.notify();
+                })
+                .ok();
         }));
     }
 
@@ -92,10 +88,9 @@ impl StatusPresence {
             while let Ok(signals) = presence.update(cx, Self::start_camera_worker) {
                 loop {
                     let signal = next_camera_signal(&signals, cx.background_executor()).await;
-                    let handle = |presence: &mut Self, cx: &mut Context<Self>| {
-                        presence.handle_camera_signal(signal, cx)
-                    };
-                    if !presence.update(cx, handle).unwrap_or(false) {
+                    let watching = presence
+                        .update(cx, |presence, cx| presence.handle_camera_signal(signal, cx));
+                    if !watching.unwrap_or(false) {
                         break;
                     }
                 }
@@ -158,10 +153,15 @@ impl StatusPresence {
     fn check_absence(&mut self, person: bool, cx: &mut Context<Self>) {
         // Active hours count as a person in view.
         let person = person || self.always_on;
+        let left = self.display.time_until_sleep(self.started.elapsed());
         let limit = if person {
             None
+        } else if left == Some(Duration::ZERO) {
+            Self::display_sleep_limit(cx)
+        } else if self.display.no_one_in_view() {
+            display_sleep_power_limit()
         } else {
-            self.display_sleep_limit(cx)
+            None
         };
         let sleep_blocked = limit.is_some();
         if let Some(limit) = limit {

@@ -37,8 +37,8 @@ use crate::platform::display_windows::active_display_target_count;
 mod idle_display;
 mod sign_in_delay;
 
+use sign_in_delay::SignInDelay;
 pub(crate) use sign_in_delay::sign_in_delay_suspended;
-use sign_in_delay::{restore_sign_in_delay, suspend_sign_in_delay};
 
 /// Windows reports charge against the current full capacity, even on worn batteries.
 pub(super) async fn read_battery_status() -> Option<BatteryReading> {
@@ -180,25 +180,29 @@ pub(crate) fn set_display_power(
 ) -> Task<Result<(), DisplayPowerError>> {
     let window = status_window(cx);
     cx.background_spawn(async move {
+        let restore_lock = || SignInDelay::of_user()?.restore();
         if on {
             // Only input wakes a dark display, also while the session is locked.
             let woke = send_wake_input().and_then(|()| idle_display::ensure_display_turns_on());
             // Also after a failed wake, so a dark computer can lock.
-            return restore_sign_in_delay().and(woke).map_err(Failed);
+            return restore_lock().and(woke).map_err(Failed);
         }
-        if stay_signed_in && stay_signed_in_supported() {
-            suspend_sign_in_delay().map_err(Refused)?;
-        } else {
-            restore_sign_in_delay().map_err(Refused)?;
-        }
-        // The monitor command would start Modern Standby, which pauses the app.
-        let slept = if modern_standby_present() {
-            idle_display::turn_display_off_when_idle()
-        } else {
-            turn_monitors_off(window)
+        let modern_standby = modern_standby_present();
+        let sleep = || {
+            if stay_signed_in && modern_standby {
+                SignInDelay::of_user()?.suspend()?;
+            } else {
+                restore_lock()?;
+            }
+            // The monitor command would start Modern Standby, which pauses the app.
+            if modern_standby {
+                idle_display::turn_display_off_when_idle()
+            } else {
+                turn_monitors_off(window)
+            }
         };
-        slept.map_err(|error| {
-            if let Err(error) = restore_sign_in_delay() {
+        sleep().map_err(|error| {
+            if let Err(error) = restore_lock() {
                 log::warn!("{error:#}");
             }
             Refused(error)
