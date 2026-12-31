@@ -299,12 +299,33 @@ mod tests {
         assert!(error.to_string().contains("timed out"));
     }
 
-    #[cfg(unix)]
+    /// Windows has no process signals, so this checks only the end of the wait.
+    #[cfg(windows)]
+    #[test]
+    fn stalled_status_command_is_terminated() {
+        let mut command = Command::new("ping");
+        command.args(["-n", "30", "127.0.0.1"]);
+        let started = Instant::now();
+        let error = run_status_command(&mut command, Duration::from_secs(1))
+            .err()
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(20), "waited {elapsed:?}");
+        assert!(error.to_string().contains("timed out"));
+    }
+
     #[test]
     fn failed_status_command_reports_output_cut_inside_a_character() {
         // The last character of the message straddles the 4096-byte limit.
-        let mut command = Command::new("sh");
-        command.args(["-c", r"printf '%04095d\303\251' 0 >&2; exit 1"]);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("message"), format!("{:04095}é", 0)).unwrap();
+        let (shell, option, script) = if cfg!(windows) {
+            ("cmd", "/c", "type message 1>&2 & exit 1")
+        } else {
+            ("sh", "-c", "cat message >&2; exit 1")
+        };
+        let mut command = Command::new(shell);
+        command.args([option, script]).current_dir(folder.path());
         let error = run_status_command(&mut command, Duration::from_secs(10))
             .err()
             .unwrap();

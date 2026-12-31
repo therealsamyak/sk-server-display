@@ -24,6 +24,11 @@ pub(super) fn request_camera_permission(
     stop: &Receiver<()>,
     send: &mut impl FnMut(PresenceSignal) -> bool,
 ) -> Result<(), WorkerExit> {
+    // Fake cameras for desktop QA need no access.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("STATUS_DISPLAY_CAMERA_FIXTURE").is_some() {
+        return Ok(());
+    }
     if nokhwa::nokhwa_check() {
         return Ok(());
     }

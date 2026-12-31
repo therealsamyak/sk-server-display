@@ -14,13 +14,13 @@ import sys
 import time
 import tomllib
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 from agents import check_agent_usage
-from session import DesktopSession, QaSession, stop_process, start_app, start_qa_session
+from session import DesktopSession, LocalServer, QaSession, stop_process, start_app, start_qa_session
 from driver import (
     GALLERY_REGION,
     PICKER_REGION,
@@ -415,7 +415,7 @@ def github_releases():
         def log_message(self, *args):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:

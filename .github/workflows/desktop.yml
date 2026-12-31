@@ -21,15 +21,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  desktop:
-    name: Desktop on ${{ matrix.name }}
+  build:
+    name: Build for ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The checks need the input emulation of KWin 6.
           - name: Linux
             os: ubuntu-26.04
           - name: Windows
@@ -42,27 +40,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install the Linux tools
+      - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libegl1-mesa-dev \
-            kwin-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
-            qt6-base-dev kwayland-dev libei-dev pkg-config python3-gi gir1.2-glib-2.0 \
-            imagemagick tesseract-ocr
-
-      - name: Install the Windows tools
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install --no-progress -y tesseract imagemagick
-          "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
-          (Get-Item "C:\Program Files\ImageMagick-*").FullName >> $env:GITHUB_PATH
-
-      - name: Install the macOS tools
-        if: runner.os == 'macOS'
-        run: brew install imagemagick tesseract
+          sudo apt-get install -y clang libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libegl1-mesa-dev
 
       - name: Cache the build
         uses: actions/cache@v6.1.0
@@ -77,18 +59,82 @@ jobs:
       - name: Build the app
         run: cargo build --locked
 
+      - name: Upload the app
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: app-${{ matrix.name }}
+          path: |
+            target/debug/server-status-display
+            target/debug/server-status-display.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop:
+    name: ${{ matrix.system.name }} desktop, ${{ matrix.suites }}
+    needs: build
+    runs-on: ${{ matrix.system.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          # The checks need the input emulation of KWin 6.
+          - name: Linux
+            os: ubuntu-26.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+        suites:
+          - dashboard
+          - config_edits overflow
+          - services
+          - usage_corners system_update
+          - screen_sizes camera_sleep
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Linux tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            kwin-wayland qt6-wayland kde-spectacle libkscreen-bin dbus-daemon mesa-vulkan-drivers \
+            qt6-base-dev kwayland-dev libei-dev libwayland-dev pkg-config g++ python3-gi gir1.2-glib-2.0 \
+            imagemagick tesseract-ocr
+
+      - name: Install the Windows tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install --no-progress -y tesseract imagemagick
+          "C:\Program Files\Tesseract-OCR" >> $env:GITHUB_PATH
+          (Get-Item "C:\Program Files\ImageMagick-*").FullName >> $env:GITHUB_PATH
+
+      - name: Install the macOS tools
+        if: runner.os == 'macOS'
+        run: brew install imagemagick tesseract
+
+      - name: Download the app
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: app-${{ matrix.system.name }}
+          path: target/debug
+
       - name: Run the desktop checks
         shell: bash
         run: |
-          python3 --version
-          exe=""
-          if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
-          python3 tests/qa/run.py --app "target/debug/server-status-display$exe" --out desktop-screenshots
+          app=target/debug/server-status-display
+          if [[ "$RUNNER_OS" == Windows ]]; then app+=.exe; else chmod +x "$app"; fi
+          python3 tests/qa/run.py --app "$app" --out desktop-screenshots ${{ matrix.suites }}
 
-      - name: Keep the screenshots of a failed check
+      - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: desktop-screenshots-${{ matrix.name }}
+          name: screenshots-${{ matrix.system.name }}-${{ strategy.job-index }}
           path: desktop-screenshots
           if-no-files-found: ignore

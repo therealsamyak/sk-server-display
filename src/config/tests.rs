@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{cell::Cell, fs, path::Path};
 
 use super::*;
@@ -901,19 +903,37 @@ fn a_change_that_does_not_work_is_not_saved() {
     assert_eq!(fs::read_to_string(&path).unwrap(), FULL);
 }
 
-#[cfg(unix)]
+/// Links `link` to the file `target`. Gives `false` on Windows without the
+/// right to create links, which needs Developer Mode or an administrator.
+pub(super) fn link_to_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(target, link) {
+        const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+        assert_eq!(
+            error.raw_os_error(),
+            Some(ERROR_PRIVILEGE_NOT_HELD),
+            "{error}"
+        );
+        return false;
+    }
+    true
+}
+
 #[test]
 fn a_save_follows_a_link_and_keeps_the_permissions() {
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-
     let folder = tempfile::tempdir().unwrap();
     let dotfiles = folder.path().join("dotfiles");
     fs::create_dir(&dotfiles).unwrap();
     let target = dotfiles.join("display.toml");
     fs::write(&target, "# linked\n").unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&target, PermissionsExt::from_mode(0o640)).unwrap();
     let link = folder.path().join("config.toml");
-    symlink("dotfiles/display.toml", &link).unwrap();
+    if !link_to_file(&Path::new("dotfiles").join("display.toml"), &link) {
+        return;
+    }
 
     let keep_awake = |config: &mut StatusConfig| {
         config.power.keep_awake = true;
@@ -927,10 +947,13 @@ fn a_save_follows_a_link_and_keeps_the_permissions() {
         saved.contains("# linked") && saved.contains("keep_awake = true"),
         "{saved}"
     );
-    let mode = fs::metadata(&target).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o640);
+    let writable = fs::metadata(&target).unwrap().permissions();
+    #[cfg(unix)]
+    assert_eq!(writable.mode() & 0o777, 0o640);
 
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o440)).unwrap();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&target, read_only).unwrap();
     let error = file
         .change_status_config(&|config| {
             config.power.keep_awake = false;
@@ -939,6 +962,7 @@ fn a_save_follows_a_link_and_keeps_the_permissions() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("read-only"), "{error:#}");
 
+    fs::set_permissions(&target, writable).unwrap();
     fs::remove_file(&target).unwrap();
     let mut file = StatusConfigFile::at_default_path(link.clone());
     assert!(file.change_status_config(&keep_awake).is_err());

@@ -14,9 +14,18 @@ import sys
 from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Protocol
+
+
+class LocalServer(ThreadingHTTPServer):
+    """An HTTP server that does not look up its own name, which makes macOS ask for local network access."""
+
+    def server_bind(self) -> None:
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class ScreenUnavailable(Exception):
@@ -110,7 +119,7 @@ def t3_code_home() -> str:
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = LocalServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
     folder = TemporaryDirectory(prefix="qa-t3-code-", ignore_cleanup_errors=True)
     atexit.register(folder.cleanup)

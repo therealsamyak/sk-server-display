@@ -11,14 +11,14 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 
 from agents import usage_proxy
 from driver import DashboardCheckFailed, read_qa_frame
-from session import QaSession, start_app, start_qa_session, stop_process
+from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -95,7 +95,7 @@ def kuma_server():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:

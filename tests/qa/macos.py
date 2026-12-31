@@ -107,6 +107,8 @@ class MacSession:
 
     def capture(self, screenshot: Path) -> None:
         subprocess.run(["screencapture", "-x", "-m", "-t", "png", str(screenshot)], check=True, timeout=10)
+        # The image has an alpha channel, which hides inverted text from the text recognition.
+        subprocess.run(["magick", str(screenshot), "-alpha", "off", str(screenshot)], check=True, timeout=20)
 
     def send_input(self, *arguments: str) -> None:
         action, *values = arguments

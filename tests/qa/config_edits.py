@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -23,7 +23,7 @@ from driver import (
 )
 from overflow import GLANCES, enter_window, wait_for_open_window
 from services import kuma_server
-from session import QaSession, start_app, start_qa_session, stop_process
+from session import LocalServer, QaSession, start_app, start_qa_session, stop_process
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -63,7 +63,7 @@ def glances_hosts():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:

@@ -60,14 +60,12 @@ class KWinSession:
         subprocess.run([str(input_helper()), *arguments], env=self.session_env(), check=True, timeout=5)
 
     def capture(self, screenshot: Path) -> None:
-        subprocess.run(
+        shot = subprocess.run(
             ["spectacle", "-b", "-n", "-f", "-o", str(screenshot)],
-            env=self.session_env(),
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
+            env=self.session_env(), check=False, capture_output=True, text=True, timeout=10,
         )
+        if shot.returncode or not screenshot.exists():
+            raise RuntimeError(f"Spectacle failed with {shot.returncode}: {shot.stderr}")
 
     def app_started(self, process: subprocess.Popen) -> None:
         pass
@@ -130,6 +128,8 @@ def start_kwin_session(socket: str, width: int, height: int) -> KWinSession:
         # KWin saves display settings. Keep them out of the tester's own desktop.
         kwin_config = TemporaryDirectory(prefix="qa-kwin-config-", ignore_cleanup_errors=True)
         env["XDG_CONFIG_HOME"] = kwin_config.name
+        # Some distributions let only installed programs send input and take screenshots.
+        env["KWIN_WAYLAND_NO_PERMISSION_CHECKS"] = env["KWIN_SCREENSHOT_NO_PERMISSION_CHECKS"] = "1"
         kwin = subprocess.Popen(
             ["kwin_wayland", "--virtual", "--no-lockscreen", "--socket", socket,
              "--width", str(width), "--height", str(height)],

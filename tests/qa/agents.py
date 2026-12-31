@@ -1,12 +1,12 @@
 """Exercise the usage card with synthetic transcripts and a usage proxy that denies a repeated weekly request."""
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from threading import Event, Thread
 import json
 from pathlib import Path
 
-from session import QaSession, stop_process, start_app
+from session import LocalServer, QaSession, stop_process, start_app
 from driver import click_qa_word, read_qa_frame, wait_for_qa_frame
 
 
@@ -97,7 +97,7 @@ def usage_proxy(now, *, deny_repeated_week=True, widest_totals=False):
         def log_message(self, *args):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with LocalServer(("127.0.0.1", 0), Handler) as server:
         worker = Thread(target=server.serve_forever)
         worker.start()
         try:
