@@ -147,6 +147,10 @@ impl StatusDisplayApp {
         let can_relaunch =
             !(self.settings.inherited_wayland_socket && cx.compositor_name() == "Wayland");
         let hide_app_icon = CAN_HIDE_APP_ICON && carousel.read(cx).config.window.hide_app_icon;
+        #[cfg(target_os = "macos")]
+        if hide_app_icon && std::env::var("QA_STRATEGY").as_deref() == Ok("E") {
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        }
         cx.open_window(options, move |window, cx| {
             if hide_app_icon {
                 // The taskbar adds its button after the window shows, so wait one frame.

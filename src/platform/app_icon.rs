@@ -9,27 +9,42 @@ use gpui::{App, Window};
 /// Whether the platform can hide the app icon.
 pub(crate) const CAN_HIDE_APP_ICON: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-/// Shows or hides the Dock icon and menu bar.
+/// Probe.
 #[cfg(target_os = "macos")]
 pub(crate) fn set_app_icon_hidden(hidden: bool, window: &Window, cx: &mut App) {
+    use std::time::Duration;
     let handle = window.window_handle();
-    cx.set_activation_policy(if hidden {
-        gpui::ActivationPolicy::Accessory
-    } else {
-        gpui::ActivationPolicy::Regular
-    });
-    // macOS moves the app to the background shortly after this call returns.
-    // Then the Dock covers a fullscreen dashboard, so bring it back to the front.
-    cx.activate(true);
+    let policy = if hidden { gpui::ActivationPolicy::Accessory } else { gpui::ActivationPolicy::Regular };
     let strategy = std::env::var("QA_STRATEGY").unwrap_or_default();
+    log::info!("probe {strategy} hidden {hidden} fullscreen {}", window.is_fullscreen());
+    if strategy == "C" {
+        window.toggle_fullscreen();
+    } else {
+        cx.set_activation_policy(policy);
+        cx.activate(true);
+    }
     cx.spawn(async move |cx| {
-        let wait = |ms| cx.background_executor().timer(std::time::Duration::from_millis(ms));
+        let wait = |ms| cx.background_executor().timer(Duration::from_millis(ms));
         match strategy.as_str() {
-            "1" => for ms in [100, 200, 300, 400, 500, 1000] { wait(ms).await; cx.update(|cx| cx.activate(true)); },
-            "2" => { wait(500).await; cx.update(|cx| cx.hide()); wait(200).await; cx.update(|cx| cx.activate(true)); },
-            "3" => { wait(500).await; let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.activate_window(); }); },
-            "4" => { wait(1500).await; cx.update(|cx| cx.activate(true)); },
-            _ => { wait(500).await; cx.update(|cx| cx.activate(true)); },
+            "A" => {
+                wait(300).await;
+                let _ = handle.update(cx, |_, window, _| window.toggle_fullscreen());
+                wait(1500).await;
+                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.toggle_fullscreen(); });
+            }
+            "C" => {
+                wait(1500).await;
+                cx.update(|cx| { cx.set_activation_policy(policy); cx.activate(true); });
+                wait(300).await;
+                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); window.toggle_fullscreen(); });
+            }
+            "F" => {
+                wait(300).await;
+                let _ = handle.update(cx, |_, window, _| if window.is_fullscreen() { window.toggle_fullscreen() });
+                wait(1500).await;
+                let _ = handle.update(cx, |_, window, cx| { cx.activate(true); if !window.is_simple_fullscreen() { window.toggle_simple_fullscreen(); } });
+            }
+            _ => { wait(500).await; cx.update(|cx| cx.activate(true)); }
         }
     })
     .detach();

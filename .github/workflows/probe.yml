@@ -6,24 +6,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: app-Windows
-          path: target/debug
-          run-id: 52891196305
-          github-token: ${{ github.token }}
-      - shell: bash
-        run: |
-          folder="$(cat target/debug/shaders/folder)"; mkdir -p "$folder"; cp target/debug/shaders/*.hlsl "$folder/"
-          python3 tests/qa/probe_win.py
-      - if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with: { name: win, path: desktop-screenshots }
   macos:
     runs-on: macos-latest
     timeout-minutes: 25
