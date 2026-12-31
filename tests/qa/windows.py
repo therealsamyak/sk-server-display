@@ -22,6 +22,7 @@ VK_CONTROL = 0x11
 KEY_UP = 0x0002
 MOUSE_MOVE, MOUSE_LEFT_DOWN, MOUSE_LEFT_UP, MOUSE_WHEEL, MOUSE_ABSOLUTE = 0x0001, 0x0002, 0x0004, 0x0800, 0x8000
 WHEEL_STEP = 120
+GET_FOREGROUND_LOCK_TIMEOUT, SET_FOREGROUND_LOCK_TIMEOUT = 0x2000, 0x2001
 
 
 class MouseInput(ctypes.Structure):
@@ -73,6 +74,7 @@ user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
 user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DeviceMode)]
 user32.ChangeDisplaySettingsW.argtypes = [ctypes.POINTER(DeviceMode), wintypes.DWORD]
+user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
 user32.EnumWindows.argtypes = [WindowCallback, wintypes.LPARAM]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.IsWindowVisible.argtypes = user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -142,6 +144,10 @@ class WindowsSession:
         # Pixels, not units of the display scale.
         per_monitor_v2 = ctypes.c_void_p(-4)
         user32.SetProcessDpiAwarenessContext(per_monitor_v2)
+        if (scale := user32.GetDpiForSystem()) != 96:
+            raise SystemExit(f"Set the display scale to 100 %, not {scale * 100 // 96} %, and sign in again.")
+        if time.timezone or time.daylight:
+            raise SystemExit("Set the time zone to UTC (`tzutil /s UTC`). Windows apps cannot have another one.")
         modes = display_modes()
         self.width, self.height = smallest_mode(set(modes), width, height)
         # A temporary mode. Windows also ends it when this process ends.
@@ -149,20 +155,16 @@ class WindowsSession:
         if user32.ChangeDisplaySettingsW(ctypes.byref(modes[self.width, self.height]), temporary) != 0:
             raise OSError(f"Windows refused the display mode {self.width}x{self.height}")
         time.sleep(1)
-        if (scale := user32.GetDpiForSystem()) != 96:
-            self.stop()
-            raise SystemExit(f"Set the display scale to 100 %, not {scale * 100 // 96} %, and sign in again.")
-        if time.timezone or time.daylight:
-            self.stop()
-            raise SystemExit("Set the time zone to UTC (`tzutil /s UTC`). Windows apps cannot have another one.")
         # Let a new app take the focus from this terminal.
-        set_foreground_lock_timeout = 0x2001
-        user32.SystemParametersInfoW(set_foreground_lock_timeout, 0, None, 0)
+        self.focus_lock = wintypes.DWORD()
+        user32.SystemParametersInfoW(GET_FOREGROUND_LOCK_TIMEOUT, 0, ctypes.byref(self.focus_lock), 0)
+        user32.SystemParametersInfoW(SET_FOREGROUND_LOCK_TIMEOUT, 0, None, 0)
 
     def session_env(self) -> dict[str, str]:
         return dict(os.environ)
 
     def stop(self) -> None:
+        user32.SystemParametersInfoW(SET_FOREGROUND_LOCK_TIMEOUT, 0, ctypes.c_void_p(self.focus_lock.value), 0)
         user32.ChangeDisplaySettingsW(None, 0)
 
     def app_started(self, process: subprocess.Popen) -> None:
@@ -176,7 +178,9 @@ class WindowsSession:
 
     def awake_requests(self, process: subprocess.Popen) -> set[str]:
         """Read the requests of the app from `powercfg`, which needs an administrator."""
-        program = Path(str(process.args[0])).name.lower()
+        # The report has a device name in place of the drive letter.
+        path = Path(str(process.args[0])).resolve()
+        program = str(path).removeprefix(path.drive).lower()
         report = subprocess.run(["powercfg", "/requests"], check=False, capture_output=True, text=True, timeout=10)
         if report.returncode:
             raise PermissionError(f"powercfg /requests failed: {report.stdout}{report.stderr}")
