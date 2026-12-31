@@ -3,6 +3,7 @@
 
 mod apply_config;
 mod display;
+mod display_sleep;
 mod setup;
 #[cfg(target_os = "linux")]
 mod touch_input;
@@ -17,7 +18,7 @@ use crate::platform::wayland::WaylandOutputLayout;
 use crate::{
     config::ConfigWatch,
     dashboard::{
-        format::DisplayFormats, release_check::StatusReleaseCheck,
+        format::DisplayFormats, redraw::StatusRedrawPause, release_check::StatusReleaseCheck,
         system_update_check::StatusSystemUpdateCheck, view::StatusView,
     },
     metrics::StatusBoard,
@@ -51,6 +52,8 @@ pub struct StatusDisplayApp {
     power: Entity<StatusPower>,
     /// Camera sleep. It outlives each window.
     presence: Entity<StatusPresence>,
+    /// Polls and redraws wait, because camera sleep has the display off.
+    display_asleep: bool,
     window: Option<WindowHandle<StatusView>>,
     display: Option<DisplayChoice>,
     reconcile_task: Option<Task<()>>,
@@ -60,6 +63,7 @@ pub struct StatusDisplayApp {
     _config_watch_task: Task<()>,
     wallpaper_browse_task: Option<Task<()>>,
     _display_subscription: Subscription,
+    _presence_subscription: Subscription,
     #[cfg(target_os = "linux")]
     wayland_layout: Option<WaylandOutputLayout>,
     #[cfg(target_os = "linux")]
@@ -154,8 +158,12 @@ impl StatusDisplayApp {
         power.update(cx, |power, cx| power.set_keep_awake(keep_awake, cx));
         cx.set_global(super::StatusExitPresence(presence.downgrade()));
         cx.set_global(DisplayFormats::from(&config));
+        cx.set_global(StatusRedrawPause(false));
         let app = cx.new(|cx| {
             let display_subscription = Self::observe_display_changes(cx);
+            let presence_subscription = cx.observe(&presence, |app: &mut Self, _, cx| {
+                app.follow_display_sleep(cx)
+            });
             #[cfg(target_os = "linux")]
             let wayland_output_task = Self::observe_wayland_layout(&settings, cx);
             Self {
@@ -169,6 +177,7 @@ impl StatusDisplayApp {
                 layer_fullscreen: false,
                 power,
                 presence,
+                display_asleep: false,
                 settings,
                 window: None,
                 display: None,
@@ -179,6 +188,7 @@ impl StatusDisplayApp {
                 _config_watch_task: Self::watch_config_file(cx),
                 wallpaper_browse_task: None,
                 _display_subscription: display_subscription,
+                _presence_subscription: presence_subscription,
                 #[cfg(target_os = "linux")]
                 wayland_layout: None,
                 #[cfg(target_os = "linux")]
@@ -189,6 +199,8 @@ impl StatusDisplayApp {
         });
         app.update(cx, |app, cx| {
             app.reconcile_status_display(cx);
+            // Camera sleep of a replaced dashboard can have the display off now.
+            app.follow_display_sleep(cx);
             app.release_check
                 .update(cx, |check, cx| check.start_release_check(cx));
         });

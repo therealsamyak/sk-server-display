@@ -279,6 +279,11 @@ mod proofs {
                 "dark display with no wake owed"
             );
             assert_eq!(self.running.is_some(), self.sleep.command_running());
+            // The dashboard pauses only behind a dark display with no person.
+            assert!(
+                !self.sleep.display_asleep() || (self.dark && self.tracker_asleep()),
+                "paused dashboard on a display that is on"
+            );
             // While a person counts as present, a dark display is about to wake.
             assert!(
                 !self.dark

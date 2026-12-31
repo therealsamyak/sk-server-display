@@ -82,6 +82,7 @@ pub(crate) struct StatusPresence {
     exiting: bool,
     _power_watch: Subscription,
     _quit_watch: Subscription,
+    _wake_watch: Subscription,
 }
 
 /// Result of one checked frame.
@@ -101,6 +102,16 @@ impl StatusPresence {
     ) -> Self {
         let power_watch = cx.observe(&power, |presence, _, cx| presence.check_power_hold(cx));
         let quit_watch = cx.on_app_quit(|presence, cx| presence.wake_on_native_quit(cx));
+        let wake_watch = cx.on_system_wake({
+            let presence = cx.weak_entity();
+            move |cx| {
+                if let Err(error) =
+                    presence.update(cx, |presence, cx| presence.display_lit_by_system(cx))
+                {
+                    log::debug!("camera sleep closed: {error}");
+                }
+            }
+        });
         let mut presence = Self {
             settings: CameraSleepConfig::default(),
             last_active_hours: ActiveHours::default(),
@@ -125,6 +136,7 @@ impl StatusPresence {
             exiting: false,
             _power_watch: power_watch,
             _quit_watch: quit_watch,
+            _wake_watch: wake_watch,
         };
         // An earlier run ended while the display was off. This run would not
         // wake it for a person. The wake also restores the sign-in delay.
@@ -134,6 +146,19 @@ impl StatusPresence {
         }
         presence.apply_presence_settings(settings, cx);
         presence
+    }
+
+    /// Whether camera sleep has the display off, so nothing on it needs updates.
+    /// False while the Advanced page shows the camera.
+    pub(crate) fn display_asleep(&self) -> bool {
+        self.display_sleep.display_asleep() && !self.preview_open
+    }
+
+    /// Input or a system wake turned the display on without a person in view.
+    /// It counts as on until the next sleep.
+    pub(crate) fn display_lit_by_system(&mut self, cx: &mut Context<Self>) {
+        self.display_sleep.display_lit_by_system();
+        cx.notify();
     }
 
     /// The settings in use.

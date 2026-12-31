@@ -10,17 +10,21 @@ use crate::{
     metrics::model::{FeedData, HostPresence},
 };
 
-/// A btop window holds a weak reference while it needs process samples.
-/// Cloning a poll worker alone never activates the process list.
+/// Extra host samples that only an open view needs, such as processes for btop.
+/// The view holds a [`DetailWatchGuard`]. Cloning a poll worker alone never
+/// activates the samples.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ProcessWatch(std::sync::Arc<()>);
+pub(crate) struct DetailWatch(std::sync::Arc<()>);
 
-impl ProcessWatch {
+/// Keeps the samples of a [`DetailWatch`] active until it drops.
+pub(crate) type DetailWatchGuard = std::sync::Weak<()>;
+
+impl DetailWatch {
     pub fn active(&self) -> bool {
         std::sync::Arc::weak_count(&self.0) != 0
     }
 
-    pub fn subscribe(&self) -> std::sync::Weak<()> {
+    pub fn subscribe(&self) -> DetailWatchGuard {
         std::sync::Arc::downgrade(&self.0)
     }
 }
@@ -61,11 +65,21 @@ impl StatusCollector {
         self.process_watch().is_some()
     }
 
-    pub fn watch_processes(&self) -> Option<std::sync::Weak<()>> {
-        self.process_watch().map(ProcessWatch::subscribe)
+    /// Reads the processes of the host until the guard drops.
+    pub fn watch_processes(&self) -> Option<DetailWatchGuard> {
+        self.process_watch().map(DetailWatch::subscribe)
     }
 
-    fn process_watch(&self) -> Option<&ProcessWatch> {
+    /// Core usage of a host that needs one more request for it. This machine
+    /// always reads its cores.
+    pub fn core_watch(&self) -> Option<&DetailWatch> {
+        match self {
+            Self::Glances(host) => Some(&host.cores),
+            _ => None,
+        }
+    }
+
+    fn process_watch(&self) -> Option<&DetailWatch> {
         match self {
             Self::Local(host) if host.show_btop => Some(&host.processes),
             Self::Glances(host) if host.show_btop => Some(&host.processes),

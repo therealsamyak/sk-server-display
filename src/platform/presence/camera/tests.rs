@@ -50,14 +50,14 @@ fn fixture_frames_report_presence_until_the_camera_disconnects() {
         Ok(empty.clone()),
         Ok(person),
     ]));
-    let detector = PersonDetector::new().unwrap();
+    let mut detector = PersonDetector::new().unwrap();
     let preview = PresencePreview::default();
     preview.set_preview_wanted(true);
     let (_stop_sender, stop) = mpsc::channel();
     let mut signals = Vec::new();
     run_presence_loop(
         &mut camera,
-        &detector,
+        &mut |frame| detector.person_score(frame),
         &preview,
         &AtomicBool::new(false),
         &stop,
@@ -96,14 +96,14 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
         Ok(RgbImage::new(64, 48)),
         Ok(RgbImage::new(64, 48)),
     ]));
-    let detector = PersonDetector::new().unwrap();
+    let mut detector = PersonDetector::new().unwrap();
     let preview = PresencePreview::default();
     let (stop_sender, stop) = mpsc::channel::<()>();
     drop(stop_sender);
     let mut signals = Vec::new();
     run_presence_loop(
         &mut camera,
-        &detector,
+        &mut |frame| detector.person_score(frame),
         &preview,
         &AtomicBool::new(false),
         &stop,
@@ -128,7 +128,7 @@ fn dropped_stop_sender_ends_the_loop_after_one_frame() {
 fn a_dark_display_needs_a_person_in_two_frames() {
     let person = fixture_frame(include_bytes!("../fixtures/person-silhouette.jpg"));
     let empty = fixture_frame(include_bytes!("../fixtures/empty-room.jpg"));
-    let detector = PersonDetector::new().unwrap();
+    let mut detector = PersonDetector::new().unwrap();
     for (display_off, expected) in [
         (true, vec![false, true]),
         (false, vec![true, false, true, true]),
@@ -140,7 +140,7 @@ fn a_dark_display_needs_a_person_in_two_frames() {
         let mut people = Vec::new();
         run_presence_loop(
             &mut camera,
-            &detector,
+            &mut |frame| detector.person_score(frame),
             &PresencePreview::default(),
             &AtomicBool::new(display_off),
             &stop,
@@ -156,16 +156,80 @@ fn a_dark_display_needs_a_person_in_two_frames() {
     }
 }
 
+/// Runs the loop over `frames` with a detector that sees a person in each frame
+/// brighter than 100. Returns the results and the number of detector runs.
+fn check_flat_frames(frames: &[u8], display_off: bool) -> (Vec<bool>, usize) {
+    let mut camera = FixtureCamera(
+        frames
+            .iter()
+            .map(|&level| Ok(RgbImage::from_pixel(64, 48, image::Rgb([level; 3]))))
+            .collect(),
+    );
+    let (_stop_sender, stop) = mpsc::channel();
+    let (mut people, mut detector_runs) = (Vec::new(), 0);
+    run_presence_loop(
+        &mut camera,
+        &mut |frame| {
+            detector_runs += 1;
+            Ok(if frame.get_pixel(0, 0)[0] > 100 {
+                0.9
+            } else {
+                0.1
+            })
+        },
+        &PresencePreview::default(),
+        &AtomicBool::new(display_off),
+        &stop,
+        same_interval(Duration::ZERO),
+        &mut |signal| {
+            if let PresenceSignal::FrameChecked { person, .. } = signal {
+                people.push(person);
+            }
+            true
+        },
+    );
+    (people, detector_runs)
+}
+
+#[test]
+fn a_static_empty_scene_reports_each_frame_with_one_detector_run() {
+    for display_off in [true, false] {
+        let (people, detector_runs) = check_flat_frames(&[20; 50], display_off);
+        assert_eq!(people, [false; 50], "display off: {display_off}");
+        assert_eq!(detector_runs, 1, "display off: {display_off}");
+    }
+}
+
+#[test]
+fn a_person_in_a_static_scene_is_found_in_the_first_changed_frame() {
+    // The dark display uses the second person frame to confirm the first.
+    let (people, detector_runs) = check_flat_frames(&[20, 20, 20, 200, 200], true);
+    assert_eq!(people, [false, false, false, true]);
+    assert_eq!(detector_runs, 3);
+    let (people, _) = check_flat_frames(&[20, 20, 20, 200, 200], false);
+    assert_eq!(people, [false, false, false, true, true]);
+    // One bright frame does not wake a dark display.
+    let (people, _) = check_flat_frames(&[20, 20, 200, 20, 20], true);
+    assert_eq!(people, [false; 4]);
+}
+
+#[test]
+fn a_visible_person_is_checked_in_each_frame() {
+    let (people, detector_runs) = check_flat_frames(&[200; 10], false);
+    assert_eq!(people, [true; 10]);
+    assert_eq!(detector_runs, 10);
+}
+
 #[test]
 fn closed_controller_ends_the_loop() {
     let mut camera = FixtureCamera(VecDeque::from([Ok(RgbImage::new(64, 48))]));
-    let detector = PersonDetector::new().unwrap();
+    let mut detector = PersonDetector::new().unwrap();
     let (_stop_sender, stop) = mpsc::channel();
     let mut sent = 0;
     let preview = PresencePreview::default();
     run_presence_loop(
         &mut camera,
-        &detector,
+        &mut |frame| detector.person_score(frame),
         &preview,
         &AtomicBool::new(false),
         &stop,

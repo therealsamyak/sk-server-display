@@ -3,14 +3,15 @@
 //! GPUI draws a view again only after `cx.notify()`. Clock text, data ages,
 //! and freshness change with time and not with new data. Each view records
 //! the earliest of these changes while it renders, and this timer notifies
-//! the view at that time. Views with no time-based text never wake up.
+//! the view at that time. Views with no time-based text never wake up. No view
+//! wakes up while [`StatusRedrawPause`] is on.
 
 use std::{
     cell::Cell,
     time::{Duration, Instant},
 };
 
-use gpui::{Context, Task};
+use gpui::{Context, Global, Task};
 
 use time::OffsetDateTime;
 
@@ -19,6 +20,13 @@ use crate::dashboard::format::{format_status_age, status_age_text_valid_for, tim
 /// Extra wait after a text change, so the redraw sees the new text and not
 /// the last moment of the old text.
 const STATUS_REDRAW_MARGIN: Duration = Duration::from_millis(5);
+
+/// Whether redraw timers wait, because no one can see the display. Refresh the
+/// windows after a change to `false`, so each view starts its timer again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusRedrawPause(pub bool);
+
+impl Global for StatusRedrawPause {}
 
 /// Redraw timer of one view.
 #[derive(Default)]
@@ -53,9 +61,11 @@ impl StatusRedrawTimer {
     /// same deadline when unrelated content redraws.
     pub fn schedule_status_redraw<V: 'static>(&mut self, cx: &mut Context<V>) {
         let now = Instant::now();
+        let paused = *cx.global::<StatusRedrawPause>() == StatusRedrawPause(true);
         let deadline = self
             .next_in
             .take()
+            .filter(|_| !paused)
             .map(|delay| now + delay + STATUS_REDRAW_MARGIN);
         if let (Some(deadline), Some((previous, _))) = (deadline, &self.task)
             && *previous > now

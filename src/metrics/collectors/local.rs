@@ -11,7 +11,7 @@ use sysinfo::{
 };
 
 use crate::metrics::{
-    collector::{ProcessWatch, is_virtual_network_interface},
+    collector::{DetailWatch, is_virtual_network_interface},
     model::{HOST_PROCESS_LIMIT, HostMetrics, HostProcess},
 };
 
@@ -32,7 +32,7 @@ pub struct LocalCollector {
     /// Show the in-app btop window for this host.
     pub show_btop: bool,
     sampler: Arc<Mutex<Option<LocalSampler>>>,
-    pub processes: ProcessWatch,
+    pub processes: DetailWatch,
 }
 
 impl std::fmt::Debug for LocalCollector {
@@ -62,7 +62,7 @@ impl LocalCollector {
         Self {
             show_btop,
             sampler: Arc::default(),
-            processes: ProcessWatch::default(),
+            processes: DetailWatch::default(),
         }
     }
 

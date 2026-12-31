@@ -9,7 +9,8 @@ use crate::dashboard::format::DisplayFormats;
 use crate::dashboard::redraw::StatusRedrawTimer;
 use crate::dashboard::theme::{Scale, StatusLayout};
 use crate::metrics::{
-    FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed, StatusFeedUpdated,
+    DetailWatchGuard, FeedData, FeedFreshness, FeedId, StatusBoard, StatusCollector, StatusFeed,
+    StatusFeedUpdated,
 };
 use crate::platform::{BatteryLabelChanged, LocalBatteryStatus};
 use crate::wallpaper::StatusStyle;
@@ -57,6 +58,8 @@ pub struct FeedPanelView {
     redraw: StatusRedrawTimer,
     _subscription: Subscription,
     _battery_subscription: Option<Subscription>,
+    /// Core usage of the expanded host card.
+    _cores: Option<DetailWatchGuard>,
 }
 
 impl FeedPanelView {
@@ -98,6 +101,7 @@ impl FeedPanelView {
             redraw: StatusRedrawTimer::default(),
             _subscription: subscription,
             _battery_subscription: battery_subscription,
+            _cores: None,
         }
     }
 
@@ -123,7 +127,9 @@ impl FeedPanelView {
         battery: Option<Entity<LocalBatteryStatus>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let cores = board.update(cx, |board, cx| board.watch_cores(feed, cx));
         let mut panel = Self::new(board, feed, style, None, cx);
+        panel._cores = cores;
         panel.detail_scroll = Some(ScrollHandle::new());
         panel._battery_subscription = battery
             .as_ref()

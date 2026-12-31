@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    metrics::collector::{DetailWatch, DetailWatchGuard},
     metrics::feed::{FeedId, StatusFeed},
     metrics::feed_spec::StatusFeedSpec,
     metrics::freshness::FeedFreshness,
@@ -37,6 +38,8 @@ pub struct StatusBoard {
     feeds: Vec<StatusFeed>,
     polls: HashMap<FeedId, FeedPoll>,
     poll_timer: Option<(Instant, Task<()>)>,
+    /// When polls paused, while no one can see the display.
+    paused_at: Option<Instant>,
     _wake_subscription: Subscription,
 }
 
@@ -60,6 +63,7 @@ impl StatusBoard {
                 feeds: Vec::new(),
                 polls: HashMap::new(),
                 poll_timer: None,
+                paused_at: None,
                 _wake_subscription: wake_subscription,
             }
         });
@@ -127,15 +131,51 @@ impl StatusBoard {
         true
     }
 
-    /// Fetch the first process sample on opening btop, without polling other hosts.
-    pub fn watch_processes(
+    /// Reads the processes and the core usage of a host while btop is open. The
+    /// first sample comes from a poll now, without polling other hosts.
+    pub fn watch_btop_samples(
         &mut self,
         id: FeedId,
         cx: &mut Context<Self>,
-    ) -> Option<std::sync::Weak<()>> {
-        let watch = self.status_feed(id)?.spec.collector.watch_processes()?;
+    ) -> Vec<DetailWatchGuard> {
+        let Some(feed) = self.status_feed(id) else {
+            return Vec::new();
+        };
+        let collector = &feed.spec.collector;
+        let cores = collector.core_watch().map(DetailWatch::subscribe);
+        let watches = collector.watch_processes().into_iter().chain(cores);
+        let watches = watches.collect();
         self.refresh_feed(id, cx);
+        watches
+    }
+
+    /// Reads the core usage of a host while a view shows it. The first view gets
+    /// a poll now.
+    pub fn watch_cores(&mut self, id: FeedId, cx: &mut Context<Self>) -> Option<DetailWatchGuard> {
+        let cores = self.status_feed(id)?.spec.collector.core_watch()?;
+        let first = !cores.active();
+        let watch = cores.subscribe();
+        if first {
+            self.refresh_feed(id, cx);
+        }
         Some(watch)
+    }
+
+    /// Stops the polls while no one can see the display. When they continue, each
+    /// feed polls at once. A poll that already runs still ends.
+    pub fn set_polls_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if paused == self.paused_at.is_some() {
+            return;
+        }
+        if paused {
+            self.paused_at = Some(Instant::now());
+            self.poll_timer = None;
+        } else if let Some(paused_at) = self.paused_at.take() {
+            for feed in &mut self.feeds {
+                feed.resume_feed_polls(paused_at);
+            }
+            self.refresh_all_feeds(cx);
+        }
     }
 
     fn refresh_feed(&mut self, id: FeedId, cx: &mut Context<Self>) {
@@ -143,12 +183,16 @@ impl StatusBoard {
         self.schedule_next_poll(cx);
     }
 
-    /// Starts a poll of every feed now, unless one is already running.
+    /// Starts a poll of every feed now, unless one is already running. While
+    /// polls are paused, the feeds poll when they continue.
     pub fn refresh_all_feeds(&mut self, cx: &mut Context<Self>) {
         self.poll_feeds(true, cx);
     }
 
     fn poll_feeds(&mut self, refresh_all: bool, cx: &mut Context<Self>) {
+        if self.paused_at.is_some() {
+            return;
+        }
         let now = Instant::now();
         let due: Vec<_> = self
             .polls
@@ -163,6 +207,9 @@ impl StatusBoard {
     }
 
     fn schedule_next_poll(&mut self, cx: &mut Context<Self>) {
+        if self.paused_at.is_some() {
+            return;
+        }
         let due = self
             .polls
             .values()

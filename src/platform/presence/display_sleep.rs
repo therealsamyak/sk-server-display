@@ -72,11 +72,16 @@ pub(super) struct DisplaySleep {
     wake_owed: bool,
     /// The display sleeps once the system hold keeps the computer awake.
     sleep_pending: bool,
+    /// The last sleep succeeded, and nothing turned the display on after it.
+    display_asleep: bool,
 }
 
 impl DisplaySleep {
     /// Records a request. Returns the command to start now, if none runs.
     pub(super) fn request_display_power(&mut self, on: bool) -> Option<bool> {
+        if on {
+            self.display_asleep = false;
+        }
         self.queue.request_display_power(on)
     }
 
@@ -107,6 +112,11 @@ impl DisplaySleep {
         wake_was_owed: bool,
         result: DisplayPowerResult,
     ) -> Option<bool> {
+        if !on {
+            // A wake that waits for this sleep already counts.
+            self.display_asleep =
+                result == DisplayPowerResult::Done && self.queue.desired == Some(false);
+        }
         match result {
             DisplayPowerResult::Refused if !on => {
                 // The sleep did not run, so the display stays on and a queued
@@ -125,6 +135,17 @@ impl DisplaySleep {
             _ => {}
         }
         self.queue.finish_display_power(on)
+    }
+
+    /// Whether no one can see the display. False as soon as a wake is requested.
+    pub(super) fn display_asleep(&self) -> bool {
+        self.display_asleep
+    }
+
+    /// Input or the system turned the display on. The next sleep can turn it
+    /// off again.
+    pub(super) fn display_lit_by_system(&mut self) {
+        self.display_asleep = false;
     }
 
     pub(super) fn wake_owed(&self) -> bool {
@@ -164,6 +185,7 @@ impl DisplaySleep {
         // A sleep that waits for the system hold never reached the display,
         // but an earlier sleep may still owe a wake.
         let sleep_reached_queue = !self.sleep_pending;
+        self.display_asleep = false;
         self.withdraw_waiting_sleep();
         sleep_reached_queue || self.wake_owed
     }
@@ -183,6 +205,7 @@ impl DisplaySleep {
     pub(super) fn stop_display_sleep(&mut self) -> bool {
         // A waiting sleep never ran, but an earlier sleep can still leave the
         // display dark after a failed wake.
+        self.display_asleep = false;
         self.withdraw_waiting_sleep();
         self.wake_owed
     }
@@ -318,6 +341,63 @@ mod tests {
             Some(true)
         );
         assert!(sleep.wake_owed());
+    }
+
+    /// Runs one sleep, and returns whether the display then counts as asleep.
+    fn sleep_ends_with(sleep: &mut DisplaySleep, result: DisplayPowerResult) -> bool {
+        assert_eq!(sleep.request_display_power(false), Some(false));
+        let owed = run(sleep, false);
+        sleep.finish_display_power(false, owed, result);
+        sleep.display_asleep()
+    }
+
+    #[test]
+    fn display_is_asleep_from_a_finished_sleep_to_the_next_wake_request() {
+        use DisplayPowerResult::{Done, Failed, Refused};
+        for (result, asleep) in [(Done, true), (Refused, false), (Failed, false)] {
+            let mut sleep = DisplaySleep::default();
+            assert_eq!(sleep_ends_with(&mut sleep, result), asleep, "{result:?}");
+        }
+        let wakes: [fn(&mut DisplaySleep); 4] = [
+            |sleep| assert!(sleep.person_returned()),
+            |sleep| assert!(sleep.stop_display_sleep()),
+            // Active hours start.
+            |sleep| assert_eq!(sleep.request_display_power(true), Some(true)),
+            DisplaySleep::display_lit_by_system,
+        ];
+        for wake in wakes {
+            let mut sleep = DisplaySleep::default();
+            assert!(sleep_ends_with(&mut sleep, Done));
+            wake(&mut sleep);
+            assert!(!sleep.display_asleep());
+        }
+    }
+
+    #[test]
+    fn repeated_sleep_keeps_the_display_asleep() {
+        let mut sleep = DisplaySleep::default();
+        assert!(sleep_ends_with(&mut sleep, DisplayPowerResult::Done));
+        assert_eq!(sleep.request_display_power(false), Some(false));
+        let owed = run(&mut sleep, false);
+        assert!(sleep.display_asleep());
+        sleep.finish_display_power(false, owed, DisplayPowerResult::Done);
+        assert!(sleep.display_asleep());
+        // Input lights the display, and the next repeated sleep turns it off.
+        sleep.display_lit_by_system();
+        assert!(!sleep.display_asleep());
+        assert!(sleep_ends_with(&mut sleep, DisplayPowerResult::Done));
+    }
+
+    #[test]
+    fn a_wake_during_a_running_sleep_keeps_the_display_awake() {
+        let mut sleep = DisplaySleep::default();
+        assert_eq!(sleep.request_display_power(false), Some(false));
+        let owed = run(&mut sleep, false);
+        assert!(sleep.person_returned());
+        assert_eq!(sleep.request_display_power(true), None);
+        let next = sleep.finish_display_power(false, owed, DisplayPowerResult::Done);
+        assert_eq!(next, Some(true));
+        assert!(!sleep.display_asleep());
     }
 
     #[test]

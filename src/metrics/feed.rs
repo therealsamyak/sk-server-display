@@ -71,6 +71,8 @@ pub struct StatusFeed {
     history: HostHistory,
     service_summary: OnceCell<[ServiceState; HISTORY_SLOTS]>,
     last_success_at: Option<Instant>,
+    /// When polls continued after a pause, unless the feed was offline before it.
+    resumed_at: Option<Instant>,
     last_error: Option<String>,
 }
 
@@ -86,6 +88,7 @@ impl StatusFeed {
             history: HostHistory::default(),
             service_summary: OnceCell::new(),
             last_success_at: None,
+            resumed_at: None,
             last_error: None,
         }
     }
@@ -166,6 +169,23 @@ impl StatusFeed {
         self.last_success_at.map(|at| at.elapsed())
     }
 
+    /// Continues after polls paused at `paused_at`. The missed polls do not make
+    /// the feed offline: an old reading shows as stale until the next poll
+    /// answers, or until polls fail for the usual time.
+    pub fn resume_feed_polls(&mut self, paused_at: Instant) {
+        let now = Instant::now();
+        let paused_for = now.saturating_duration_since(paused_at);
+        let running_before = paused_at.saturating_duration_since(self.created_at);
+        if self.feed_freshness_at(paused_at, running_before).0 == FeedFreshness::Offline {
+            return;
+        }
+        self.resumed_at = Some(now);
+        // The graphs have no time axis. Do not join samples across a long gap.
+        if paused_for >= self.spec.poll_interval * HOST_HISTORY_SAMPLES as u32 {
+            self.history = HostHistory::default();
+        }
+    }
+
     /// Error text of the last failed poll, cleared by the next success.
     pub fn last_poll_error(&self) -> Option<&str> {
         self.last_error.as_deref()
@@ -175,7 +195,23 @@ impl StatusFeed {
     /// `running_for` is the time since the feed was created, so a feed that
     /// never answers becomes offline.
     pub fn feed_freshness(&self, running_for: Duration) -> (FeedFreshness, Option<Duration>) {
-        feed_freshness(&self.policy, self.last_success_age(), running_for)
+        self.feed_freshness_at(Instant::now(), running_for)
+    }
+
+    fn feed_freshness_at(
+        &self,
+        now: Instant,
+        mut running_for: Duration,
+    ) -> (FeedFreshness, Option<Duration>) {
+        let mut age = self
+            .last_success_at
+            .map(|at| now.saturating_duration_since(at));
+        if let Some(resumed_at) = self.resumed_at {
+            let resumed_for = now.saturating_duration_since(resumed_at);
+            age = age.map(|age| age.min(self.policy.stale_after + resumed_for));
+            running_for = running_for.min(resumed_for);
+        }
+        feed_freshness(&self.policy, age, running_for)
     }
 }
 
@@ -253,6 +289,63 @@ mod tests {
         let cpu = &feed.host_history().cpu_percent;
         assert_eq!(cpu.len(), HOST_HISTORY_SAMPLES);
         assert_eq!(cpu.front(), Some(&5.0));
+    }
+
+    #[test]
+    fn a_pause_does_not_make_a_feed_offline() {
+        let pause = Duration::from_secs(600);
+        let reading = || {
+            FeedData::Host(HostMetrics {
+                cpu_percent: Some(12.0),
+                ..HostMetrics::default()
+            })
+        };
+        let mut feed = host_feed();
+        feed.record_feed_poll(Ok(reading()));
+        // The feed was live when a pause of ten minutes began.
+        let paused_at = Instant::now() - pause;
+        feed.created_at = paused_at;
+        feed.last_success_at = Some(paused_at);
+        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Offline);
+        feed.resume_feed_polls(paused_at);
+        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Stale);
+        assert!(feed.last_success_age().unwrap() >= pause);
+        assert!(feed.host_history().cpu_percent.is_empty());
+        // The server does not answer after the pause.
+        feed.resumed_at = Some(Instant::now() - feed.policy.offline_after);
+        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Offline);
+        feed.record_feed_poll(Ok(reading()));
+        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Live);
+    }
+
+    #[test]
+    fn a_feed_that_was_offline_before_a_pause_stays_offline() {
+        let pause = Duration::from_secs(600);
+        let mut feed = host_feed();
+        feed.created_at = Instant::now() - pause * 2;
+        feed.resume_feed_polls(Instant::now() - pause);
+        assert_eq!(feed.feed_freshness(pause * 2).0, FeedFreshness::Offline);
+    }
+
+    #[test]
+    fn a_feed_with_no_reading_waits_again_after_a_pause() {
+        let pause = Duration::from_secs(600);
+        let mut feed = host_feed();
+        feed.created_at = Instant::now() - pause;
+        feed.resume_feed_polls(feed.created_at);
+        assert_eq!(feed.feed_freshness(pause).0, FeedFreshness::Waiting);
+    }
+
+    #[test]
+    fn a_short_pause_keeps_a_live_feed_and_its_history() {
+        let mut feed = host_feed();
+        feed.record_feed_poll(Ok(FeedData::Host(HostMetrics {
+            cpu_percent: Some(12.0),
+            ..HostMetrics::default()
+        })));
+        feed.resume_feed_polls(Instant::now());
+        assert_eq!(feed.feed_freshness(Duration::ZERO).0, FeedFreshness::Live);
+        assert_eq!(feed.host_history().cpu_percent, [12.0]);
     }
 
     #[test]

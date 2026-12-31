@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::{RgbImage, imageops::FilterType};
@@ -17,6 +17,7 @@ use nokhwa::NokhwaError;
 
 mod capture;
 mod discovery;
+mod empty_scene;
 mod formats;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ use capture::{open_presence_camera, request_camera_permission};
 use discovery::init_presence_com_thread;
 use discovery::select_presence_camera;
 pub(crate) use discovery::{PresenceCameraChoice, list_presence_cameras};
+use empty_scene::{EmptySceneGate, SceneBrightness};
 
 /// Wait times between two camera checks.
 #[derive(Clone, Copy, Debug)]
@@ -102,7 +104,8 @@ pub(crate) enum PresenceSignal {
     WaitingForPermission,
     /// The camera streams frames.
     CameraReady { name: String },
-    /// The detector checked one frame. `score` is the person score in percent.
+    /// The worker checked one frame. `score` is the person score in percent. A
+    /// frame that did not change since an empty one has the score of that one.
     FrameChecked { person: bool, score: u8 },
     /// Detection stopped. The controller retries later.
     Failed(PresenceFailure),
@@ -171,24 +174,34 @@ fn presence_stopped(stop: &Receiver<()>) -> bool {
 
 /// Reads, checks, and drops one frame per interval until a stop or a failure.
 ///
+/// The detector does not run while the scene stays as empty as it was at its
+/// last run. Any movement starts it in the same check.
+///
 /// While `display_off` is set, checks run more often. A person must then also be
 /// in a second frame, so the extra checks do not cause more false wakes.
+/// `person_score` gives the highest person score of a frame, from 0 to 1.
 /// `send` returns false when the controller no longer listens.
 pub(super) fn run_presence_loop(
     source: &mut impl PresenceFrameSource,
-    detector: &PersonDetector,
+    person_score: &mut impl FnMut(&RgbImage) -> Result<f32, String>,
     preview: &PresencePreview,
     display_off: &AtomicBool,
     stop: &Receiver<()>,
     intervals: PresenceCheckIntervals,
     send: &mut impl FnMut(PresenceSignal) -> bool,
 ) {
+    let mut empty_scene = EmptySceneGate::default();
     let mut check_frame = || {
         let frame = source.read_presence_frame()?;
         preview.offer_preview_frame(&frame);
-        detector
-            .person_score(&frame)
-            .map_err(PresenceFailure::DetectorError)
+        let brightness = SceneBrightness::measure(&frame);
+        let now = Instant::now();
+        if let Some(score) = empty_scene.unchanged_empty_score(&brightness, now) {
+            return Ok(score);
+        }
+        let score = person_score(&frame).map_err(PresenceFailure::DetectorError)?;
+        empty_scene.record_person_score(brightness, score, now);
+        Ok(score)
     };
     loop {
         let checked = check_frame().and_then(|score| {
@@ -196,6 +209,7 @@ pub(super) fn run_presence_loop(
                 && display_off.load(Ordering::Relaxed)
                 && !presence_stopped(stop)
             {
+                // A score this high always leads to another detector run.
                 return Ok(score.min(check_frame()?));
             }
             Ok(score)
@@ -243,7 +257,8 @@ pub(super) fn run_presence_camera(
     let mut send = |signal| signals.send_blocking(signal).is_ok();
     let result = request_camera_permission(&stop, &mut send).and_then(|()| {
         // Load the detector first, so a detector failure never turns on the camera.
-        let detector = PersonDetector::new().map_err(PresenceFailure::DetectorError)?;
+        let mut detector = PersonDetector::new().map_err(PresenceFailure::DetectorError)?;
+        let mut person_score = |frame: &RgbImage| detector.person_score(frame);
         // Detection can stop while the model loads. Do not open the camera then.
         if presence_stopped(&stop) {
             return Err(WorkerExit::Stopped);
@@ -258,7 +273,7 @@ pub(super) fn run_presence_camera(
             if send(PresenceSignal::CameraReady { name: choice.name }) {
                 run_presence_loop(
                     &mut capture::FixtureFrame(path.into()),
-                    &detector,
+                    &mut person_score,
                     preview,
                     display_off,
                     &stop,
@@ -274,7 +289,7 @@ pub(super) fn run_presence_camera(
         }
         run_presence_loop(
             &mut camera,
-            &detector,
+            &mut person_score,
             preview,
             display_off,
             &stop,
