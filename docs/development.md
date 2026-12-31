@@ -58,18 +58,34 @@ On Windows and macOS, the checks change the display mode and control the pointer
 
 ## Benchmark
 
-The benchmark compares builds of the app. On Windows, run these commands in Git Bash.
+The benchmark runs on Linux, Windows and macOS. Build once with network access first. On Windows, run these commands in Git Bash.
 
 ```sh
-cargo build --release --locked
-cp config.example.toml /tmp/bench.toml
-cargo bench --locked --bench display -- --config /tmp/bench.toml --out /tmp/bench.json \
-  --app current=target/release/server-status-display
+out=$(mktemp -d)
+cargo bench --locked --bench display -- build --out "$out"
+cp config.example.toml "$out/config.toml"
+cargo bench --locked --bench display -- run --config "$out/config.toml" \
+  --app current="$out/target/release/server-status-display" --out "$out"
 ```
 
-Repeat `--app LABEL=BINARY` to compare builds. Linux shows the app in a virtual KWin display with the size of `--width` and `--height`. Windows and macOS use the primary display, so keep the desktop unlocked and do not use it during a run.
+The `run` command shows the app in one of two places:
 
-The results are the startup times that the app logs, `cpu_percent`, `gpu_percent` and `memory_mib`. The systems count memory and GPU time differently. Compare builds on one platform, not one platform with another.
+- Linux uses a nested KWin Wayland session, so it needs KWin. Set its size with `--width` and `--height`.
+- Windows and macOS have no nested compositor, so the app fills the primary display. Keep the desktop unlocked and do not use it during a run.
+
+Each platform writes the same result fields from its own system interfaces.
+
+| Field | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| `cpu_percent` | `/proc` | Process times | `proc_pid_rusage` |
+| `child_cpu_percent` | Reaped children | All children, in a job object | Reaped children |
+| `gpu_percent` | DRM `fdinfo` | GPU Engine performance counters | I/O Registry |
+| `rss_mib_mean`, `rss_mib_max` | Resident set | Working set | Resident size |
+| `footprint_mib_mean` | Proportional set size | Private working set | Physical footprint |
+
+The systems count memory differently. Compare builds on one platform, not one platform with another.
+
+For the screenshot, macOS needs the Screen Recording permission for your terminal.
 
 ## Platform differences
 

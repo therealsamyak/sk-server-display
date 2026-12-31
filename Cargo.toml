@@ -143,9 +143,17 @@ v4l = { version = "0.14", features = ["v4l2-sys"] }
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 uuid = { version = "1", features = ["v5"] }
 
-# GPU time for the benchmark.
+# Process statistics for the runtime benchmark and its test.
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_Performance"] }
+windows = { version = "0.62", features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 
 # GPUI resolves these crates through Zed's workspace patches. Cargo does not
 # apply a dependency's patches, so this crate repeats the ones GPUI needs.
