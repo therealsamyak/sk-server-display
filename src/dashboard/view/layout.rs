@@ -242,8 +242,10 @@ impl StatusView {
         let expandable = feed.spec.collector.feed_expansion_group().is_some();
         let id = feed.id;
         let collapsed_height = || {
-            let (freshness, _) = self.board.read(cx).feed_freshness(feed);
-            side_panel_height(feed, freshness, self.lists_failures(feed), &self.carded)
+            let board = self.board.read(cx);
+            let (freshness, _) = board.feed_freshness(feed);
+            let lists_failures = self.lists_failures(feed);
+            side_panel_height(board.status_feeds(), feed, freshness, lists_failures)
         };
         if band && !expandable {
             let style = StyleRefinement::default().min_w_0();

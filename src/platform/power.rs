@@ -27,7 +27,7 @@ use battery::BatteryPowerState;
 use battery::BatteryReader;
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
 use battery::system_battery_reading;
-pub(crate) use battery::{BatteryLabelChanged, BatteryReading, LocalBatteryStatus};
+pub(crate) use battery::{BatteryReading, LocalBatteryStatus};
 #[cfg(target_os = "macos")]
 use battery::{mac_battery_label, mac_ups_discharging};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

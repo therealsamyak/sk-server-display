@@ -1,6 +1,6 @@
 //! Position and size of a window that floats inside the dashboard.
 
-use gpui::{Pixels, Point, Size, point, px, size};
+use gpui::{Pixels, Point, Size, point};
 
 pub(super) struct FloatingFrame {
     /// Place and size on screen, which always fit the dashboard.
@@ -17,9 +17,8 @@ pub(super) struct FloatingFrame {
 impl FloatingFrame {
     /// Centers a frame that covers `fraction` of each side of the dashboard.
     pub(super) fn centered(fraction: f32, min_size: Size<Pixels>, viewport: Size<Pixels>) -> Self {
-        let size = size(viewport.width * fraction, viewport.height * fraction)
-            .max(&min_size)
-            .min(&viewport);
+        let size = viewport.map(|side| side * fraction).max(&min_size);
+        let size = size.min(&viewport);
         let origin = point(
             (viewport.width - size.width) / 2.,
             (viewport.height - size.height) / 2.,
@@ -38,32 +37,22 @@ impl FloatingFrame {
     }
 
     pub(super) fn grab_to_resize(&mut self, pointer: Point<Pixels>) {
-        self.grab = pointer - (self.origin + point(self.size.width, self.size.height));
+        self.grab = pointer - self.origin - Point::from(self.size);
     }
 
     pub(super) fn move_to(&mut self, pointer: Point<Pixels>, viewport: Size<Pixels>) {
-        let origin = pointer - self.grab;
-        self.origin = point(
-            origin
-                .x
-                .clamp(px(0.), (viewport.width - self.size.width).max(px(0.))),
-            origin
-                .y
-                .clamp(px(0.), (viewport.height - self.size.height).max(px(0.))),
-        );
-        self.chosen = (self.origin, self.size);
+        self.choose(pointer - self.grab, self.size, viewport);
     }
 
     pub(super) fn resize_to(&mut self, pointer: Point<Pixels>, viewport: Size<Pixels>) {
-        let corner = pointer - self.grab;
-        self.size = size(
-            (corner.x - self.origin.x)
-                .max(self.min_size.width)
-                .min((viewport.width - self.origin.x).max(px(0.))),
-            (corner.y - self.origin.y)
-                .max(self.min_size.height)
-                .min((viewport.height - self.origin.y).max(px(0.))),
-        );
+        let corner = (pointer - self.grab).min(&Point::from(viewport));
+        let size = corner - self.origin;
+        self.choose(self.origin, Size::new(size.x, size.y), viewport);
+    }
+
+    fn choose(&mut self, origin: Point<Pixels>, size: Size<Pixels>, viewport: Size<Pixels>) {
+        self.chosen = (origin, size);
+        self.fit(viewport);
         self.chosen = (self.origin, self.size);
     }
 
@@ -71,14 +60,15 @@ impl FloatingFrame {
     pub(super) fn fit(&mut self, viewport: Size<Pixels>) {
         let (origin, size) = self.chosen;
         self.size = size.max(&self.min_size).min(&viewport);
-        self.origin.x = origin.x.min(viewport.width - self.size.width);
-        self.origin.y = origin.y.min(viewport.height - self.size.height);
+        let room = Point::from(viewport) - Point::from(self.size);
+        self.origin = origin.min(&room).max(&Point::default());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{px, size};
 
     #[test]
     fn frame_recovers_its_minimum_size_when_the_dashboard_grows() {

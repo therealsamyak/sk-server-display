@@ -1,7 +1,7 @@
 use super::{BtopSession, FeedDetailsSession, StatusView, ToggleAgentUsage};
 use crate::dashboard::{
     btop::{BtopWindowClosed, BtopWindowView},
-    panel::{CardedTailnetDevices, FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
+    panel::{FeedBtopRequested, FeedDetailsClosed, FeedPanelView},
 };
 use crate::{
     metrics::{FeedId, StatusBoard, StatusCollector, StatusFeedUpdated},
@@ -15,7 +15,6 @@ impl StatusView {
     /// panel, expanded card, and btop window.
     pub(super) fn update_feed_panels(&mut self, cx: &mut Context<Self>) {
         let board = self.board.read(cx);
-        self.carded = CardedTailnetDevices::from_status_feeds(board.status_feeds());
         self.details
             .retain_feed_cards(|feed| board.status_feed(feed).is_some());
         self.btop.take_if(|btop| {
