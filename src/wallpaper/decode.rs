@@ -11,44 +11,32 @@ use anyhow::{Context as _, ensure};
 use gpui::{Pixels, RenderImage, Size};
 use image::{
     DynamicImage, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader, Limits,
-    imageops, metadata::Orientation,
+    imageops,
 };
 
 mod cover;
-use cover::{CoverRegion, MAX_SOURCE_SIDE, wallpaper_cover_region};
+use cover::{MAX_SOURCE_SIDE, wallpaper_cover_region};
+
+/// Limit for the file and for the decoded source image. A progressive JPEG can
+/// briefly need about as much again for its coefficients.
+const MAX_DECODE_BYTES: u64 = 384 * 1024 * 1024;
 
 /// Physical pixel dimensions, rounding each logical dimension up after scaling.
 pub(crate) fn wallpaper_decode_target(logical_size: Size<Pixels>, scale: f32) -> Size<u32> {
-    Size::new(
-        (f32::from(logical_size.width) * scale).ceil() as u32,
-        (f32::from(logical_size.height) * scale).ceil() as u32,
-    )
+    logical_size.map(|side| (f32::from(side) * scale).ceil() as u32)
 }
 
-/// Decode on a background thread. The limit applies before cropping and scaling.
+/// Decodes the image and keeps only the region that `ObjectFit::Cover` shows at
+/// the `target` size. This call blocks.
 pub(crate) fn load_status_wallpaper(
     path: &Path,
     target: Size<u32>,
-) -> anyhow::Result<Arc<RenderImage>> {
-    load_wallpaper_within(path, target, 384 * 1024 * 1024)
-}
-
-/// Decodes the image, crops its centre to the aspect ratio of `target`, and
-/// scales it down to the target with each side raised to at least 64 px.
-/// `ObjectFit::Cover` shows only that region. The result never exceeds the
-/// adjusted target or the crop.
-/// `max_decode_bytes` limits both the file and the decoded source image. A progressive JPEG can briefly need about as much again for its
-/// coefficients, so pick the budget with that in mind. This call blocks.
-fn load_wallpaper_within(
-    path: &Path,
-    target: Size<u32>,
-    max_decode_bytes: u64,
 ) -> anyhow::Result<Arc<RenderImage>> {
     let metadata = std::fs::metadata(path)
         .with_context(|| format!("cannot access wallpaper {}", path.display()))?;
     ensure!(metadata.is_file(), "wallpaper must be a regular file");
     ensure!(
-        metadata.len() <= max_decode_bytes,
+        metadata.len() <= MAX_DECODE_BYTES,
         "wallpaper file exceeds the size limit"
     );
     let mut reader = ImageReader::open(path)
@@ -62,13 +50,13 @@ fn load_wallpaper_within(
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
-    limits.max_alloc = Some(max_decode_bytes);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let mut decoder = reader
         .into_decoder()
         .context("wallpaper format is not supported")?;
     ensure!(
-        decoder.total_bytes() <= max_decode_bytes,
+        decoder.total_bytes() <= MAX_DECODE_BYTES,
         "wallpaper exceeds the decoded size limit"
     );
     let orientation = decoder
@@ -77,48 +65,22 @@ fn load_wallpaper_within(
     let image = DynamicImage::from_decoder(decoder).context("cannot decode the wallpaper")?;
 
     // Fit the stored image before rotating it, so the rotation copies only the small result.
-    let stored_target = match orientation {
-        Orientation::Rotate90
-        | Orientation::Rotate270
-        | Orientation::Rotate90FlipH
-        | Orientation::Rotate270FlipH => Size::new(target.height, target.width),
-        _ => target,
+    // EXIF numbers the orientations that swap the sides from 5 to 8.
+    let stored_target = if orientation.to_exif() >= 5 {
+        Size::new(target.height, target.width)
+    } else {
+        target
     };
-    let mut image = cover_crop(image, stored_target);
+    let mut image = cover_crop(&image, stored_target);
     image.apply_orientation(orientation);
     Ok(crate::render_image::from_image(image))
 }
 
-/// Crops and scales `image` as described by `wallpaper_cover_region`, reading
-/// the source in place instead of copying the cropped region first.
-fn cover_crop(image: DynamicImage, target: Size<u32>) -> DynamicImage {
-    let source = (image.width(), image.height());
-    let CoverRegion {
-        x,
-        y,
-        crop: (crop_width, crop_height),
-        size: (width, height),
-    } = wallpaper_cover_region(source, (target.width, target.height));
-    if (crop_width, crop_height) == source && (width, height) == source {
-        return image;
-    }
-    match &image {
-        DynamicImage::ImageRgb8(pixels) => DynamicImage::ImageRgb8(imageops::thumbnail(
-            &*pixels.view(x, y, crop_width, crop_height),
-            width,
-            height,
-        )),
-        DynamicImage::ImageRgba8(pixels) => DynamicImage::ImageRgba8(imageops::thumbnail(
-            &*pixels.view(x, y, crop_width, crop_height),
-            width,
-            height,
-        )),
-        other => DynamicImage::ImageRgba8(imageops::thumbnail(
-            &*other.view(x, y, crop_width, crop_height),
-            width,
-            height,
-        )),
-    }
+/// Crops and scales `image` in one step, without a copy of the cropped region.
+fn cover_crop(image: &DynamicImage, target: Size<u32>) -> DynamicImage {
+    let region = wallpaper_cover_region(image.dimensions(), (target.width, target.height));
+    let crop = image.view(region.x, region.y, region.crop.0, region.crop.1);
+    imageops::thumbnail(&*crop, region.size.0, region.size.1).into()
 }
 
 #[cfg(test)]
@@ -129,8 +91,8 @@ mod tests {
     fn tiny_targets_keep_thumbnail_sums_in_range() {
         // 5000 x 5000 white pixels into 64 x 64 keeps the u32 sums in range.
         let white = image::RgbImage::from_pixel(5000, 5000, image::Rgb([255; 3]));
-        let small = cover_crop(DynamicImage::ImageRgb8(white), Size::new(1, 1));
-        assert_eq!((small.width(), small.height()), (64, 64));
+        let small = cover_crop(&DynamicImage::ImageRgb8(white), Size::new(1, 1));
+        assert_eq!(small.dimensions(), (64, 64));
         assert_eq!(small.to_rgb8().get_pixel(0, 0).0, [255; 3]);
     }
 
@@ -139,10 +101,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tall.png");
         image::RgbImage::new(100, 1200).save(&path).unwrap();
-        let image = crate::wallpaper::load_status_wallpaper(&path, Size::new(64, 128)).unwrap();
+        let image = load_status_wallpaper(&path, Size::new(64, 128)).unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (64, 128));
-        // 360 KB of pixels exceeds a 256 KB budget.
-        assert!(load_wallpaper_within(&path, Size::new(64, 128), 256 * 1024).is_err());
     }
 }

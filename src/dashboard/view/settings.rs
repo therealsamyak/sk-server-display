@@ -12,7 +12,7 @@ use gpui::{
 
 use super::{StatusView, layout::StatusControls};
 use crate::{
-    config::{ImportedWallpaper, StatusConfig},
+    config::ImportedWallpaper,
     dashboard::{
         elements::centered_row,
         theme::{Scale, StatusTheme},
@@ -67,7 +67,7 @@ impl StatusView {
         let config = carousel.config.clone();
         let presence = self.parts.presence.clone();
         let shown = carousel.current;
-        let picker = cx.new(|cx| StatusPicker::new(shown, presets, &config, presence, window, cx));
+        let picker = cx.new(|cx| StatusPicker::new(shown, presets, config, presence, window, cx));
         self.settings = Some(OpenSettings {
             _events: cx.subscribe_in(&picker, window, Self::handle_picker_event),
             picker,
@@ -95,14 +95,8 @@ impl StatusView {
         cx.notify();
     }
 
-    /// Show an edit of the configuration file in open Settings.
-    pub(super) fn show_config_in_settings(
-        &self,
-        old: &StatusConfig,
-        wallpapers_changed: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Show the settings in use in open Settings.
+    pub(super) fn show_config_in_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = &self.settings else {
             return;
         };
@@ -110,10 +104,7 @@ impl StatusView {
         let (active, presets) = (carousel.current, carousel.presets.clone());
         let config = carousel.config.clone();
         settings.picker.update(cx, |picker, cx| {
-            picker.show_changed_settings(old, &config, window, cx);
-            if wallpapers_changed {
-                picker.show_changed_wallpapers(active, presets, config.wallpapers, window, cx);
-            }
+            picker.show_config(active, presets, config, window, cx);
         });
     }
 
@@ -179,25 +170,11 @@ impl StatusView {
                 saved
             }
         };
-        self.show_save_result(saved, picker, window, cx);
-    }
-
-    /// Shows a failed save, with the settings in use again.
-    fn show_save_result(
-        &self,
-        saved: anyhow::Result<()>,
-        picker: &Entity<StatusPicker>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let config = self.parts.carousel.read(cx).config.clone();
-        picker.update(cx, |picker, cx| {
-            if saved.is_err() {
-                picker.show_changed_settings(&config, &config, window, cx);
-                picker.show_saved_wallpapers(config.wallpapers, cx);
-            }
-            picker.set_save_error(saved.err().map(|error| format!("{error:#}")), cx);
-        });
+        if saved.is_err() {
+            self.show_config_in_settings(window, cx);
+        }
+        let error = saved.err().map(|error| format!("{error:#}"));
+        picker.update(cx, |picker, cx| picker.set_save_error(error, cx));
         cx.notify();
     }
 
@@ -257,9 +234,8 @@ impl StatusView {
             return;
         };
         let (id, draft) = (preview.id, preview.draft.clone());
-        let saved = self.parts.carousel.update(cx, |carousel, _| match draft {
-            Some(draft) => carousel.apply_imported_wallpaper(draft),
-            None => carousel.apply_saved_wallpaper(id),
+        let saved = self.parts.carousel.update(cx, |carousel, _| {
+            carousel.show_wallpaper(id, draft.as_ref())
         });
         match saved {
             Ok(()) => self.close_settings(window, cx),

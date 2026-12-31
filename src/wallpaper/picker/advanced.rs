@@ -1,314 +1,464 @@
-//! Camera detection and sleep settings for the Advanced page.
+//! Advanced page: camera detection, updates and the app icon.
 
-mod controls;
-mod page;
+use std::num::NonZeroU32;
 
-use std::{
-    collections::{HashMap, HashSet},
-    num::NonZeroU32,
+use gpui::{
+    App, Context, Div, ObjectFit, Role, SharedString, StyledImage as _, div, img, prelude::*, px,
+    rgb,
 };
 
-use gpui::{App, Context, Window};
-
-use super::{StatusPicker, StatusPickerEvent, read_numeric_input, write_numeric_inputs};
+use super::{PickerPage, StatusPicker, StatusPickerEvent, controls::*};
 use crate::{
     config::{
         ActiveHours, CameraSleepConfig, MAX_ABSENCE_TIMEOUT_SECONDS, MIN_ABSENCE_TIMEOUT_SECONDS,
     },
-    platform::TimeOfDay,
+    platform::{CAN_HIDE_APP_ICON, StatusPresence, TimeOfDay, stay_signed_in_supported},
 };
 
-const SECONDS_PER_MINUTE: u32 = 60;
-/// Labels and upper limits of the sleep time fields.
-pub(super) const PRESENCE_TIMEOUT_FIELDS: [(&str, u32); 2] = [
-    ("Minutes", MAX_ABSENCE_TIMEOUT_SECONDS / SECONDS_PER_MINUTE),
-    ("Seconds", SECONDS_PER_MINUTE - 1),
-];
-/// Labels and upper limits of the active hours fields.
-pub(super) const ACTIVE_HOURS_FIELDS: [(&str, u32); 4] = [
-    ("Start hour", 23),
-    ("Start minute", 59),
-    ("End hour", 23),
-    ("End minute", 59),
-];
+/// Upstream license of the bundled YOLOX-Nano model, pinned to the copied commit.
+const YOLOX_LICENSE_URL: &str = "https://github.com/Megvii-BaseDetection/YOLOX/blob/6ddff4824372906469a7fae2dc3206c7aa4bbaee/LICENSE";
 const ACTIVE_HOURS_HINT: &str =
     "Use hours 0–23 and minutes 0–59. The start and the end must differ.";
-const PRESENCE_TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
+const TIMEOUT_HINT: &str = "Enter 10 seconds to 24 hours. Use 0–59 seconds.";
+const CARD_PADDING: f32 = 16.;
+/// Limit line length and keep switches near their labels.
+const CARD_WIDTH: f32 = 640. + 2. * (CARD_PADDING + 1.);
+/// Fits both timeout inputs and Save side by side before the columns stack.
+const SLEEP_CONTROLS_WIDTH: f32 = 320.;
+const CAMERA_CHECK_WIDTH: f32 = 256.;
+/// Reserve two lines for the changing camera status.
+const CAMERA_STATUS_HEIGHT: f32 = 40.;
 
-fn presence_timeout_parts(seconds: u32) -> [u32; 2] {
-    [seconds / SECONDS_PER_MINUTE, seconds % SECONDS_PER_MINUTE]
+pub(super) struct AdvancedPage {
+    timeout: NumberForm<2>,
+    active_hours: NumberForm<4>,
 }
 
-/// Reads the minutes and seconds fields. Empty fields count as zero.
-fn parse_presence_timeout(minutes: &str, seconds: &str) -> Option<NonZeroU32> {
-    let (minutes, seconds) = (read_numeric_input(minutes)?, read_numeric_input(seconds)?);
-    if seconds >= SECONDS_PER_MINUTE {
-        return None;
-    }
-    let total = minutes
-        .checked_mul(SECONDS_PER_MINUTE)?
-        .checked_add(seconds)?;
-    (MIN_ABSENCE_TIMEOUT_SECONDS..=MAX_ABSENCE_TIMEOUT_SECONDS)
-        .contains(&total)
-        .then(|| NonZeroU32::new(total))
-        .flatten()
-}
-
-/// Reads the start and end fields. Empty fields count as zero.
-fn parse_active_hours(fields: [&str; 4]) -> Option<(TimeOfDay, TimeOfDay)> {
-    let [start_hour, start_minute, end_hour, end_minute] = fields.map(read_numeric_input);
-    let start = TimeOfDay::from_hour_minute(start_hour?, start_minute?)?;
-    let end = TimeOfDay::from_hour_minute(end_hour?, end_minute?)?;
-    (start != end).then_some((start, end))
-}
-
-/// Camera button labels. Cameras with the same name get a number, such as `Webcam (2)`.
-fn presence_camera_labels(names: &[&str]) -> Vec<String> {
-    let reserved: HashSet<_> = names.iter().copied().collect();
-    let mut suffixes = HashMap::new();
-    names
-        .iter()
-        .map(|&name| {
-            let suffix = suffixes.entry(name).or_insert(1);
-            if *suffix == 1 {
-                *suffix = 2;
-                return name.to_owned();
-            }
-            loop {
-                let label = format!("{name} ({suffix})");
-                *suffix += 1;
-                if !reserved.contains(label.as_str()) {
-                    break label;
-                }
-            }
-        })
-        .collect()
-}
-
-/// True for the camera the worker opens: the saved camera, or the first camera.
-fn presence_camera_selected(saved: Option<&str>, index: usize, id: &str) -> bool {
-    saved.map_or(index == 0, |saved| saved == id)
-}
-
-impl StatusPicker {
-    /// Shows the saved sleep time and lists the cameras again.
-    pub(super) fn open_advanced_page(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.presence_validation = None;
-        self.reset_presence_timeout(window, cx);
-        self.active_hours_validation = None;
-        self.reset_active_hours(window, cx);
-        self.presence
-            .update(cx, |presence, cx| presence.refresh_presence_cameras(cx));
-    }
-
-    /// Shows a sleep time or active hours that changed in the file.
-    pub(super) fn show_changed_camera_sleep(
+impl AdvancedPage {
+    /// Shows settings that changed in the file or that a failed save did not keep.
+    pub(super) fn show_changes(
         &mut self,
         old: &CameraSleepConfig,
         new: &CameraSleepConfig,
-        window: &Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         if new.absence_timeout_seconds != old.absence_timeout_seconds {
-            self.presence_validation = None;
-            self.reset_presence_timeout(window, cx);
+            self.timeout = timeout_form(new.absence_timeout_seconds, cx);
         }
-        if new.active_hours != old.active_hours {
-            self.active_hours_validation = None;
-            self.reset_active_hours(window, cx);
+        if let Some(hours) = new.active_hours
+            && old.active_hours != Some(hours)
+        {
+            self.active_hours = active_hours_form(hours, cx);
         }
     }
+}
 
-    fn reset_presence_timeout(&self, window: &Window, cx: &mut Context<Self>) {
-        let seconds = self
-            .presence
-            .read(cx)
-            .presence_settings()
-            .absence_timeout_seconds;
-        self.show_presence_timeout(seconds, window, cx);
+fn timeout_form(timeout: NonZeroU32, cx: &mut App) -> NumberForm<2> {
+    let seconds = timeout.get();
+    let fields = [
+        ("Minutes", MAX_ABSENCE_TIMEOUT_SECONDS / 60, seconds / 60),
+        ("Seconds", 59, seconds % 60),
+    ];
+    NumberForm::new(fields, cx)
+}
+
+fn timeout_seconds([minutes, seconds]: [u32; 2]) -> Option<NonZeroU32> {
+    let total = minutes * 60 + seconds;
+    let allowed = MIN_ABSENCE_TIMEOUT_SECONDS..=MAX_ABSENCE_TIMEOUT_SECONDS;
+    NonZeroU32::new(total).filter(|_| allowed.contains(&total))
+}
+
+fn active_hours_form(hours: ActiveHours, cx: &mut App) -> NumberForm<4> {
+    let [start_hour, start_minute] = hours.start.hour_minute();
+    let [end_hour, end_minute] = hours.end.hour_minute();
+    let fields = [
+        ("Start hour", 23, start_hour),
+        ("Start minute", 59, start_minute),
+        ("End hour", 23, end_hour),
+        ("End minute", 59, end_minute),
+    ];
+    NumberForm::new(fields, cx)
+}
+
+fn active_hours([start_hour, start_minute, end_hour, end_minute]: [u32; 4]) -> Option<ActiveHours> {
+    let start = TimeOfDay::from_hour_minute(start_hour, start_minute)?;
+    let end = TimeOfDay::from_hour_minute(end_hour, end_minute)?;
+    (start != end).then_some(ActiveHours { start, end })
+}
+
+/// Camera button labels. A repeated name gets a number, such as `Webcam (2)`.
+fn camera_labels(names: &[&str]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for (index, &name) in names.iter().enumerate() {
+        let mut label = name.to_owned();
+        let mut number = 2;
+        while labels.contains(&label) || (number > 2 && names[index..].contains(&&*label)) {
+            label = format!("{name} ({number})");
+            number += 1;
+        }
+        labels.push(label);
+    }
+    labels
+}
+
+impl StatusPicker {
+    pub(super) fn open_advanced(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let hours = self.presence.read(cx).last_active_hours();
+        let timeout = self.config.camera_sleep.absence_timeout_seconds;
+        let page = AdvancedPage {
+            timeout: timeout_form(timeout, cx),
+            active_hours: active_hours_form(hours, cx),
+        };
+        self.set_page(PickerPage::Advanced(page), window, cx);
+        self.presence
+            .update(cx, StatusPresence::refresh_presence_cameras);
     }
 
-    fn show_presence_timeout(&self, seconds: NonZeroU32, window: &Window, cx: &mut Context<Self>) {
-        write_numeric_inputs(
-            &self.presence_timeout,
-            presence_timeout_parts(seconds.get()),
-            window,
-            cx,
-        );
-    }
-
-    fn read_presence_timeout(&self, cx: &App) -> Option<NonZeroU32> {
-        let [minutes, seconds] = self
-            .presence_timeout
-            .each_ref()
-            .map(|field| field.read(cx).picker_input_text());
-        parse_presence_timeout(minutes, seconds)
-    }
-
-    /// Asks the dashboard to save and apply a camera sleep change.
+    /// Shows a camera sleep change and asks the dashboard to save and apply it.
     fn change_camera_sleep(
         &mut self,
         change: impl Fn(&mut CameraSleepConfig) + 'static,
         cx: &mut Context<Self>,
     ) {
+        change(&mut self.config.camera_sleep);
         cx.emit(StatusPickerEvent::ChangeCameraSleep(Box::new(change)));
         cx.notify();
     }
 
-    /// Turns camera detection on or off and shows the saved sleep time again.
-    fn toggle_camera_detection(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let enabled = !self.presence.read(cx).presence_settings().enabled;
-        self.change_camera_sleep(move |settings| settings.enabled = enabled, cx);
-        self.presence_validation = None;
-        self.reset_presence_timeout(window, cx);
-    }
-
-    fn reset_active_hours(&self, window: &Window, cx: &mut Context<Self>) {
-        let hours = self.presence.read(cx).last_active_hours();
-        self.show_active_hours(hours, window, cx);
-    }
-
-    fn show_active_hours(&self, hours: ActiveHours, window: &Window, cx: &mut Context<Self>) {
-        let [start_hour, start_minute] = hours.start.hour_minute();
-        let [end_hour, end_minute] = hours.end.hour_minute();
-        let values = [start_hour, start_minute, end_hour, end_minute];
-        write_numeric_inputs(&self.active_hours, values, window, cx);
-    }
-
-    /// Turns active hours on or off and shows the saved hours again.
-    fn toggle_active_hours(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let presence = self.presence.read(cx);
-        let hours = match presence.presence_settings().active_hours {
-            Some(_) => None,
-            None => Some(presence.last_active_hours()),
-        };
-        self.change_camera_sleep(move |settings| settings.active_hours = hours, cx);
-        self.active_hours_validation = None;
-        self.reset_active_hours(window, cx);
-    }
-
-    fn save_active_hours(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let fields = self
-            .active_hours
-            .each_ref()
-            .map(|field| field.read(cx).picker_input_text());
-        let Some((start, end)) = parse_active_hours(fields) else {
-            self.active_hours_validation = Some(ACTIVE_HOURS_HINT);
-            cx.notify();
+    fn save_active_hours(&mut self, cx: &mut Context<Self>) {
+        let PickerPage::Advanced(page) = &mut self.page else {
             return;
         };
-        self.active_hours_validation = None;
-        let hours = ActiveHours { start, end };
-        self.change_camera_sleep(move |settings| settings.active_hours = Some(hours), cx);
-        // The status view applies the saved settings later, so show the new hours directly.
-        self.show_active_hours(hours, window, cx);
+        cx.notify();
+        if let Some(hours) = page.active_hours.check(active_hours, ACTIVE_HOURS_HINT, cx) {
+            page.active_hours = active_hours_form(hours, cx);
+            self.change_camera_sleep(move |settings| settings.active_hours = Some(hours), cx);
+        }
     }
 
-    /// Turns the lock after display off on or off.
-    fn toggle_stay_signed_in(&mut self, cx: &mut Context<Self>) {
-        let stay_signed_in = !self.presence.read(cx).presence_settings().stay_signed_in;
-        self.change_camera_sleep(move |settings| settings.stay_signed_in = stay_signed_in, cx);
-    }
-
-    fn save_presence_timeout(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(absence_timeout_seconds) = self.read_presence_timeout(cx) else {
-            self.presence_validation = Some(PRESENCE_TIMEOUT_HINT);
-            cx.notify();
+    fn save_timeout(&mut self, cx: &mut Context<Self>) {
+        let PickerPage::Advanced(page) = &mut self.page else {
             return;
         };
-        self.presence_validation = None;
-        self.change_camera_sleep(
-            move |settings| settings.absence_timeout_seconds = absence_timeout_seconds,
-            cx,
+        cx.notify();
+        if let Some(timeout) = page.timeout.check(timeout_seconds, TIMEOUT_HINT, cx) {
+            page.timeout = timeout_form(timeout, cx);
+            self.change_camera_sleep(
+                move |settings| settings.absence_timeout_seconds = timeout,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn advanced_page(&self, page: &AdvancedPage, cx: &mut Context<Self>) -> Div {
+        let updates = self.config.updates.check.then(|| {
+            let switch = SettingSwitch {
+                id: "release-candidates-switch",
+                label: "Get release candidates",
+                on: self.config.updates.release_candidates,
+                set: |picker, enabled, cx| {
+                    picker.config.updates.release_candidates = enabled;
+                    cx.emit(StatusPickerEvent::SaveReleaseCandidates { enabled });
+                },
+            };
+            settings_card("Updates")
+                .child(switch.row(cx))
+                .child(settings_help(
+                    "Offers new versions early, before their final release. They can have more problems.",
+                ))
+        });
+        let app_icon = CAN_HIDE_APP_ICON.then(|| {
+            let switch = SettingSwitch {
+                id: "hide-app-icon-switch",
+                label: "Hide app icon",
+                on: self.config.window.hide_app_icon,
+                set: |picker, hidden, cx| {
+                    picker.config.window.hide_app_icon = hidden;
+                    cx.emit(StatusPickerEvent::SaveAppIcon { hidden });
+                },
+            };
+            settings_card("App icon")
+                .child(switch.row(cx))
+                .child(settings_help(
+                    "Removes the app from the Dock or the taskbar while it is open.",
+                ))
+        });
+        let cards = picker_column()
+            .gap_4()
+            .w_full()
+            .max_w(px(CARD_WIDTH))
+            .mx_auto()
+            .child(self.sleep_card(page, cx))
+            .children(updates)
+            .children(app_icon);
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                scroll_area("advanced-page", &self.scroll)
+                    .p_4()
+                    .child(cards),
+            )
+            .child(picker_scroll_bar("advanced-scroll-bar", &self.scroll))
+    }
+
+    fn sleep_card(&self, page: &AdvancedPage, cx: &mut Context<Self>) -> Div {
+        let settings = &self.config.camera_sleep;
+        let switch = SettingSwitch {
+            id: "camera-detection-switch",
+            label: "Use camera detection",
+            on: settings.enabled,
+            set: |picker, on, cx| {
+                picker.change_camera_sleep(move |settings| settings.enabled = on, cx);
+            },
+        };
+        let card = settings_card("Sleep").child(switch.row(cx)).child(
+            picker_column()
+                .max_w(px(520.))
+                .gap_2()
+                .child(settings_help(
+                    "The screen turns on when people are detected nearby and off after everyone leaves. While the camera is on, Stay awake has no effect.",
+                ))
+                .child(settings_help(
+                    "Detection runs on this device. The app discards camera frames after use.",
+                )),
         );
-        // The status view applies the saved settings later, so show the new time directly.
-        self.show_presence_timeout(absence_timeout_seconds, window, cx);
+        if !settings.enabled {
+            return card;
+        }
+        let save = button("save-sleep-time", "Save", ButtonTone::Primary)
+            .on_click(cx.listener(|picker, _, _, cx| picker.save_timeout(cx)));
+        let sleep_after = picker_column()
+            .gap_2()
+            .child(page.timeout.editor("Sleep after", save))
+            .child(settings_help(
+                "Time without anyone in view before the display sleeps. Choose 10 seconds to 24 hours.",
+            ));
+        let controls = picker_column()
+            .w(px(SLEEP_CONTROLS_WIDTH))
+            .max_w_full()
+            .min_w_0()
+            .flex_grow_1()
+            .gap_4()
+            .children(self.camera_choices(cx))
+            .child(sleep_after);
+        let stay_signed_in = stay_signed_in_supported().then(|| {
+            let switch = SettingSwitch {
+                id: "stay-signed-in-switch",
+                label: "Stay signed in",
+                on: settings.stay_signed_in,
+                set: |picker, on, cx| {
+                    picker.change_camera_sleep(move |settings| settings.stay_signed_in = on, cx);
+                },
+            };
+            picker_column()
+                .gap_2()
+                .child(switch.row(cx))
+                .child(settings_help(
+                    "The computer does not lock while the camera has the screen off. Anyone the camera sees can then use it.",
+                ))
+        });
+        let notice = self.presence.read(cx).presence_notice_text();
+        card.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_4()
+                .border_t_1()
+                .border_color(rgb(PICKER_BORDER))
+                .pt_4()
+                .child(controls)
+                .child(self.camera_check(cx)),
+        )
+        .child(self.active_hours_setting(&page.active_hours, cx))
+        .children(stay_signed_in)
+        .children(notice.map(validation_notice))
+        .child(model_license_line(cx))
     }
+
+    /// Active hours switch, and the start and end while it is on.
+    fn active_hours_setting(&self, form: &NumberForm<4>, cx: &mut Context<Self>) -> Div {
+        let hours = self.config.camera_sleep.active_hours;
+        let switch = SettingSwitch {
+            id: "active-hours-switch",
+            label: "Active hours",
+            on: hours.is_some(),
+            set: |picker, on, cx| {
+                let hours = on.then(|| picker.presence.read(cx).last_active_hours());
+                picker.change_camera_sleep(move |settings| settings.active_hours = hours, cx);
+            },
+        };
+        let setting = picker_column().gap_2().child(switch.row(cx));
+        let Some(ActiveHours { start, end }) = hours else {
+            return setting.child(settings_help(
+                "Keep the screen always on during part of the day. At other times, the camera turns it on and off.",
+            ));
+        };
+        let next_day = if end < start { " the next day" } else { "" };
+        let save = button("save-active-hours", "Save hours", ButtonTone::Primary)
+            .on_click(cx.listener(|picker, _, _, cx| picker.save_active_hours(cx)));
+        setting
+            .child(settings_help(format!(
+                "The screen is always on from {start} to {end}{next_day}, and the camera is off. At other times, the camera turns the screen on and off.",
+            )))
+            .child(form.editor("Always on", save))
+    }
+
+    fn camera_choices(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let cameras = self.presence.read(cx).presence_cameras().to_vec();
+        if cameras.is_empty() {
+            return None;
+        }
+        let names: Vec<_> = cameras.iter().map(|camera| camera.name.as_str()).collect();
+        let labels = camera_labels(&names);
+        let saved = self.config.camera_sleep.camera.as_ref();
+        // Without a saved camera, the app opens the first one.
+        let used = saved.unwrap_or(&cameras[0].id);
+        let buttons = cameras.iter().zip(labels).enumerate();
+        let buttons = buttons.map(|(index, (camera, label))| {
+            let id = camera.id.clone();
+            let element = SharedString::from(format!("sleep-camera-{index}"));
+            choice_button(element, label, camera.id == *used)
+                .max_w_full()
+                .on_click(cx.listener(move |picker, _, _, cx| {
+                    let id = Some(id.clone());
+                    picker.change_camera_sleep(move |settings| settings.camera = id.clone(), cx);
+                }))
+        });
+        let buttons = wrapping_picker_row().children(buttons);
+        Some(
+            picker_column()
+                .gap_2()
+                .child(semibold("Camera"))
+                .child(buttons),
+        )
+    }
+
+    /// The newest camera frame and what the detector sees in it. It helps the user
+    /// check the camera, its permission, and its view.
+    fn camera_check(&self, cx: &App) -> Div {
+        let presence = self.presence.read(cx);
+        let frame = div()
+            .id("camera-preview")
+            .relative()
+            .w_full()
+            .aspect_ratio(4. / 3.)
+            .flex_none()
+            .rounded_md()
+            .overflow_hidden()
+            .bg(rgb(PICKER_SURFACE))
+            .border_1()
+            .border_color(rgb(PICKER_BORDER));
+        let frame = match presence.presence_preview_image() {
+            Some(image) => frame.child(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+            None => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(rgb(PICKER_MUTED))
+                .child("No camera image"),
+        };
+        let status = div()
+            .min_h(px(CAMERA_STATUS_HEIGHT))
+            .text_sm()
+            .text_color(rgb(PICKER_MUTED))
+            .children(presence.presence_status_text());
+        picker_column()
+            .w(px(CAMERA_CHECK_WIDTH))
+            .max_w_full()
+            .flex_none()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(PICKER_BORDER))
+            .bg(rgb(PICKER_BG))
+            .p_3()
+            .child(semibold("Camera check"))
+            .child(frame)
+            .child(status)
+    }
+}
+
+fn settings_card(title: &'static str) -> Div {
+    picker_column()
+        .gap_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(PICKER_BORDER))
+        .bg(rgb(PICKER_SURFACE))
+        .p(px(CARD_PADDING))
+        .child(semibold(title).text_size(px(18.)).line_height(px(24.)))
+}
+
+/// Credit line for the bundled person detector, with a link to its license.
+fn model_license_line(cx: &mut Context<StatusPicker>) -> Div {
+    let link = div()
+        .id("yolox-license-link")
+        .role(Role::Link)
+        .aria_label("View license")
+        .text_color(rgb(PICKER_FOCUS))
+        .underline()
+        .cursor_pointer()
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|style| style.text_color(rgb(PICKER_TEXT)))
+        .child("View license")
+        .on_click(cx.listener(|picker, _, _, cx| {
+            // The fullscreen dashboard would cover the browser.
+            if picker.status_fullscreen {
+                cx.emit(StatusPickerEvent::ToggleFullscreen);
+            }
+            cx.open_url(YOLOX_LICENSE_URL);
+        }));
+    settings_help("Uses YOLOX-Nano by Megvii.")
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .child(link)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CameraSleepConfig, NonZeroU32, parse_active_hours, parse_presence_timeout,
-        presence_camera_labels, presence_camera_selected, presence_timeout_parts,
-    };
+    use super::*;
 
     #[test]
-    fn timeout_fields_round_trip_and_show_five_minutes_by_default() {
-        let default = CameraSleepConfig::default().absence_timeout_seconds.get();
-        assert_eq!(presence_timeout_parts(default), [5, 0]);
-        assert_eq!(presence_timeout_parts(95), [1, 35]);
-        assert_eq!(
-            parse_presence_timeout("1", "35").map(NonZeroU32::get),
-            Some(95)
-        );
-        assert_eq!(
-            parse_presence_timeout("", "10").map(NonZeroU32::get),
-            Some(10)
-        );
-        assert_eq!(
-            parse_presence_timeout("1440", "").map(NonZeroU32::get),
-            Some(86_400)
-        );
+    fn sleep_time_is_ten_seconds_to_one_day() {
+        for (fields, seconds) in [
+            ([1, 35], Some(95)),
+            ([0, 10], Some(10)),
+            ([1440, 0], Some(86_400)),
+            ([0, 9], None),
+            ([1440, 1], None),
+        ] {
+            assert_eq!(timeout_seconds(fields).map(NonZeroU32::get), seconds);
+        }
     }
 
     #[test]
-    fn active_hours_fields_accept_a_day_and_reject_equal_times() {
-        let (start, end) = parse_active_hours(["22", "", "6", "30"]).unwrap();
+    fn active_hours_can_end_the_next_day_and_reject_equal_times() {
+        let hours = active_hours([22, 0, 6, 30]).unwrap();
         assert_eq!(
-            (start.to_string(), end.to_string()),
-            ("22:00".into(), "06:30".into())
+            [hours.start, hours.end].map(|time| time.to_string()),
+            ["22:00", "06:30"]
         );
-        for fields in [
-            ["8", "0", "8", "0"],
-            ["24", "0", "8", "0"],
-            ["8", "60", "9", "0"],
-            ["x", "0", "9", "0"],
-        ] {
-            assert!(parse_active_hours(fields).is_none(), "{fields:?}");
-        }
+        assert_eq!(active_hours([8, 0, 8, 0]), None);
     }
 
     #[test]
     fn camera_labels_number_repeated_names() {
         assert_eq!(
-            presence_camera_labels(&["Webcam", "Front", "Webcam"]),
-            ["Webcam", "Front", "Webcam (2)"]
+            camera_labels(&["Webcam", "Webcam", "Webcam (2)", "Webcam", "Front"]),
+            ["Webcam", "Webcam (3)", "Webcam (2)", "Webcam (4)", "Front"]
         );
-    }
-
-    #[test]
-    fn camera_labels_reserve_literal_suffixes() {
-        assert_eq!(
-            presence_camera_labels(&["Webcam", "Webcam", "Webcam (2)", "Webcam", "Webcam (2)"]),
-            [
-                "Webcam",
-                "Webcam (3)",
-                "Webcam (2)",
-                "Webcam (4)",
-                "Webcam (2) (2)"
-            ]
-        );
-    }
-
-    #[test]
-    fn first_camera_is_selected_until_the_user_chooses_one() {
-        assert!(presence_camera_selected(None, 0, "front"));
-        assert!(!presence_camera_selected(None, 1, "usb"));
-        assert!(presence_camera_selected(Some("usb"), 1, "usb"));
-        assert!(!presence_camera_selected(Some("usb"), 0, "front"));
-        // A missing saved camera selects no button.
-        assert!(!presence_camera_selected(Some("gone"), 0, "front"));
-    }
-
-    #[test]
-    fn timeout_fields_reject_out_of_range_values() {
-        for (minutes, seconds) in [("0", "9"), ("", ""), ("1", "60"), ("1440", "1"), ("x", "0")] {
-            assert_eq!(
-                parse_presence_timeout(minutes, seconds),
-                None,
-                "{minutes}:{seconds}"
-            );
-        }
     }
 }

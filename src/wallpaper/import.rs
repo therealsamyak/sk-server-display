@@ -1,16 +1,19 @@
 //! Local wallpaper identity and editable display settings.
 
 use std::{
-    collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
+    collections::BTreeSet,
+    path::Path,
     sync::{Mutex, PoisonError},
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::style::{
-    NO_AREA, PLAIN_STATUS_STYLE, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea,
-    StyleArrangement, StyleTone, status_style_by_name,
+use super::{
+    presets::PresetFiles,
+    style::{
+        PLAIN_STATUS_STYLE, PanelGroup, StatusStyle, StatusStyleName, StyleAnchor, StyleArea,
+        StyleArrangement, StyleTone,
+    },
 };
 use crate::config::{ImportedWallpaper, is_reserved_image_id};
 
@@ -25,22 +28,17 @@ impl ImageId {
     pub fn new(text: &str) -> Self {
         static IDS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
         let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(id) = ids.get(text) {
-            return Self(id);
-        }
-        let id: &'static str = Box::leak(text.into());
+        let known = ids.get(text).copied();
+        let id = known.unwrap_or_else(|| Box::leak(text.into()));
         ids.insert(id);
         Self(id)
     }
 
     /// A free ID made from the name of an image, such as `night-lake`.
     pub(crate) fn from_image_name(name: &str, images: &[ImportedWallpaper]) -> Self {
-        let words: Vec<_> = name
-            .split(|letter: char| !letter.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect();
-        let base: String = words.join("-").chars().take(40).collect();
+        let words = name.split(|letter: char| !letter.is_alphanumeric());
+        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+        let base: String = words.join("-").to_lowercase().chars().take(40).collect();
         let base = match base.trim_end_matches('-') {
             "" => "image",
             base => base,
@@ -95,7 +93,7 @@ impl WallpaperId {
     }
 
     /// Select the neutral background with no image.
-    pub const PLAIN: Self = Self::Preset(StatusStyleName::Plain);
+    pub const PLAIN: Self = Self::Preset(StatusStyleName::PLAIN);
 
     /// Find the import with this wallpaper's stable ID.
     pub(super) fn find_imported_wallpaper(
@@ -111,24 +109,22 @@ impl WallpaperId {
     /// Resolve this wallpaper's saved image path.
     pub(super) fn wallpaper_path<'a>(
         self,
-        presets: Option<&'a HashMap<StatusStyleName, PathBuf>>,
+        presets: Option<&'a PresetFiles>,
         imports: &'a [ImportedWallpaper],
     ) -> Option<&'a Path> {
         match self {
-            Self::Preset(preset) => presets?.get(&preset).map(PathBuf::as_path),
-            Self::Imported(_) => self
-                .find_imported_wallpaper(imports)
-                .map(|entry| entry.path.as_path()),
+            Self::Preset(preset) => Some(presets?.get(&preset)?),
+            Self::Imported(_) => Some(&self.find_imported_wallpaper(imports)?.path),
         }
     }
 
     /// Resolve this wallpaper's layout and palette, using the neutral style for a missing import.
     pub(crate) fn resolve_wallpaper_style(self, imports: &[ImportedWallpaper]) -> StatusStyle {
         match self {
-            Self::Preset(preset) => *status_style_by_name(preset),
+            Self::Preset(preset) => *preset.style(),
             Self::Imported(_) => self
                 .find_imported_wallpaper(imports)
-                .map_or(PLAIN_STATUS_STYLE, ImportedWallpaper::wallpaper_style),
+                .map_or(*PLAIN_STATUS_STYLE, ImportedWallpaper::wallpaper_style),
         }
     }
 
@@ -142,23 +138,17 @@ impl WallpaperId {
 
     /// The name to show: the name of an image, or the preset's title.
     pub(crate) fn wallpaper_title(self, imports: &[ImportedWallpaper]) -> String {
-        if self == Self::PLAIN {
-            return "Solid background".into();
-        }
-        if let Some(import) = self.find_imported_wallpaper(imports) {
-            return import.wallpaper_name().to_owned();
-        }
-        self.wallpaper_key()
-            .split('-')
-            .map(|word| {
-                let mut letters = word.chars();
-                let mut title = String::with_capacity(word.len());
-                if let Some(first) = letters.next() {
-                    title.extend(first.to_uppercase());
-                }
-                title.push_str(letters.as_str());
-                title
-            })
+        let id = match self {
+            Self::PLAIN => return "Solid background".into(),
+            Self::Preset(preset) => preset.style_name_text(),
+            Self::Imported(id) => {
+                let import = self.find_imported_wallpaper(imports);
+                let name = import.map_or(id.text(), ImportedWallpaper::wallpaper_name);
+                return name.to_owned();
+            }
+        };
+        id.split('-')
+            .map(|word| format!("{}{}", word[..1].to_uppercase(), &word[1..]))
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -172,7 +162,7 @@ impl ImportedWallpaper {
 
     /// Derive the complete display style for this image.
     pub fn wallpaper_style(&self) -> StatusStyle {
-        let mut style = PLAIN_STATUS_STYLE;
+        let mut style = *PLAIN_STATUS_STYLE;
         let (scrim, panel) = match self.appearance {
             PanelAppearance::Glass => (0.32, 0.78),
             PanelAppearance::Opaque => (0.48, 1.0),
@@ -197,41 +187,31 @@ pub enum PanelPlacement {
 
 impl PanelPlacement {
     fn wallpaper_arrangement(self) -> StyleArrangement {
-        const SIDE: StyleArea = StyleArea {
-            width: 0.56,
-            clock: Some(StyleAnchor::Top),
-            groups: &[PanelGroup::Hosts, PanelGroup::Others],
+        let area = |width, clock, groups| StyleArea {
+            width,
+            clock,
+            groups,
             panels: StyleAnchor::Bottom,
         };
+        let clock = Some(StyleAnchor::Top);
+        let all = &[PanelGroup::Hosts, PanelGroup::Others];
         match self {
             Self::Bottom => StyleArrangement::Band,
             Self::Left => StyleArrangement::Sides {
-                left: SIDE,
-                right: NO_AREA,
+                left: area(0.56, clock, all),
+                right: StyleArea::default(),
             },
             Self::Right => StyleArrangement::Sides {
                 left: StyleArea {
                     width: 0.30,
-                    clock: Some(StyleAnchor::Top),
-                    ..NO_AREA
+                    clock,
+                    ..StyleArea::default()
                 },
-                right: StyleArea {
-                    clock: None,
-                    ..SIDE
-                },
+                right: area(0.56, None, all),
             },
             Self::Split => StyleArrangement::Sides {
-                left: StyleArea {
-                    width: 0.28,
-                    groups: &[PanelGroup::Hosts],
-                    ..SIDE
-                },
-                right: StyleArea {
-                    width: 0.30,
-                    clock: None,
-                    groups: &[PanelGroup::Others],
-                    ..SIDE
-                },
+                left: area(0.28, clock, &[PanelGroup::Hosts]),
+                right: area(0.30, None, &[PanelGroup::Others]),
             },
         }
     }

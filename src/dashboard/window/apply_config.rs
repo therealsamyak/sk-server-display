@@ -212,7 +212,7 @@ impl StatusDisplayApp {
         let wallpapers_changed = self.apply_config_to_parts(loaded, old, cx);
         let window = self.parts.carousel.read(cx).config.window.clone();
         self.update_window(cx, |view, gpui_window, cx| {
-            view.config_changed(old, wallpapers_changed, gpui_window, cx);
+            view.config_changed(wallpapers_changed, gpui_window, cx);
             if window.hide_app_icon != old.window.hide_app_icon {
                 let fullscreen = view.is_fullscreen(gpui_window);
                 set_app_icon_hidden(window.hide_app_icon, fullscreen, gpui_window, cx);

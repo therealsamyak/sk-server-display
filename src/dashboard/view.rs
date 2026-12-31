@@ -272,7 +272,6 @@ impl StatusView {
     /// Shows an edit of the configuration after the board took its feeds.
     pub(super) fn config_changed(
         &mut self,
-        old: &StatusConfig,
         wallpapers_changed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -281,7 +280,7 @@ impl StatusView {
         if wallpapers_changed {
             self.reload_wallpapers();
         }
-        self.show_config_in_settings(old, wallpapers_changed, window, cx);
+        self.show_config_in_settings(window, cx);
         self.look_for_t3_code(cx);
         cx.notify();
     }

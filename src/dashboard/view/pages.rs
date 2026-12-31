@@ -56,7 +56,7 @@ impl Default for Page {
     fn default() -> Self {
         Self {
             id: WallpaperId::PLAIN,
-            style: PLAIN_STATUS_STYLE,
+            style: *PLAIN_STATUS_STYLE,
             image: None,
             panels: Vec::new(),
             expanded: Vec::new(),
@@ -307,7 +307,7 @@ impl StatusView {
         let Some(list) = carousel.playing_playlist() else {
             return;
         };
-        let interval = list.slide_duration;
+        let interval = list.slide_duration();
         let wait = interval.saturating_sub(carousel.last_switch.elapsed());
         if !wait.is_zero() {
             self.redraw.redraw_after(wait);
@@ -317,7 +317,7 @@ impl StatusView {
         {
             self.parts
                 .carousel
-                .update(cx, |carousel, _| carousel.restart_slide_timer());
+                .update(cx, |carousel, _| carousel.last_switch = Instant::now());
             self.redraw.redraw_after(interval);
         } else if let Some(neighbor) = self.ready_neighbor(true, cx) {
             self.gesture = Gesture::Sliding(Slide {
@@ -380,7 +380,7 @@ impl StatusView {
         }
         self.parts.carousel.update(cx, |carousel, _| {
             carousel.current = slide.neighbor;
-            carousel.restart_slide_timer();
+            carousel.last_switch = Instant::now();
         });
         if let Some(incoming) = self.incoming.take_if(|page| page.id == slide.neighbor) {
             let old = std::mem::replace(&mut self.page, incoming);
