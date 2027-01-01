@@ -22,8 +22,6 @@ use super::{
 
 const HOST_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub const TAILNET_POLL_INTERVAL: Duration = Duration::from_secs(10);
-/// Kuma heartbeats arrive about once a minute.
-const SERVICE_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// Scrutiny collects SMART data about once an hour.
 const DISK_POLL_INTERVAL: Duration = Duration::from_secs(300);
 const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -157,7 +155,7 @@ impl StatusFeedSpec {
         let (source, poll_interval) = match &collector {
             StatusCollector::Local => ("local", HOST_POLL_INTERVAL),
             StatusCollector::Glances(_) => ("Glances", HOST_POLL_INTERVAL),
-            StatusCollector::Kuma(_) => ("Uptime Kuma", SERVICE_POLL_INTERVAL),
+            StatusCollector::Kuma(kuma) => ("Uptime Kuma", kuma.poll_interval),
             StatusCollector::Scrutiny(_) => ("Scrutiny", DISK_POLL_INTERVAL),
             StatusCollector::Tailscale(_) | StatusCollector::TailnetHost(_) => {
                 ("Tailscale", TAILNET_POLL_INTERVAL)
@@ -218,6 +216,7 @@ pub fn build_status_feeds(config: &StatusConfig) -> Vec<StatusFeedSpec> {
         let source = KumaSource {
             server: server(&kuma.url, SERVICE_TIMEOUT),
             status_page: kuma.status_page.clone(),
+            poll_interval: Duration::from_secs(u64::from(kuma.poll_interval_seconds.get())),
         };
         add("Services", StatusCollector::Kuma(source));
     }

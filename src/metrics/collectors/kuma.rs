@@ -6,7 +6,7 @@
 //! It reads the status page API that Uptime Kuma serves without sign-in.
 //! It never uses the Kuma dashboard API, so it needs no credentials.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
@@ -19,6 +19,7 @@ use super::MetricsServer;
 pub struct KumaSource {
     pub server: MetricsServer,
     pub status_page: String,
+    pub poll_interval: Duration,
 }
 
 #[derive(Deserialize)]

@@ -52,6 +52,7 @@ source = "local"
 # [uptime_kuma]
 # url = "https://status.example.com"
 # status_page = "home"
+# poll_interval_seconds = 30 # 10 to 86400. Time between two reads of the page.
 
 # Disks card.
 # [scrutiny]

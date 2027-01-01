@@ -188,6 +188,17 @@ fn keys_that_are_left_out_keep_their_defaults() {
     assert!(config.window.fullscreen);
 }
 
+#[test]
+fn the_services_card_polls_at_the_configured_interval() {
+    let kuma = "host = []\nai_usage.enabled = false\n\
+                [uptime_kuma]\nurl = 'http://a.example'\nstatus_page = 'home'\n";
+    for (key, seconds) in [("", 30), ("poll_interval_seconds = 120", 120)] {
+        let feeds = build_status_feeds(&parse(&format!("{kuma}{key}")));
+        let intervals: Vec<_> = feeds.iter().map(|feed| feed.poll_interval).collect();
+        assert_eq!(intervals, [std::time::Duration::from_secs(seconds)]);
+    }
+}
+
 /// One file for each kind of problem, with all that it reports.
 const WRONG_FILES: [(&str, &[&str]); 4] = [
     // Notepad can start the file with a byte order mark. A syntax error has no key.
@@ -202,6 +213,7 @@ keep_awake = 'yes'
 [uptime_kuma]
 url = 5
 status_page = 'home'
+poll_interval_seconds = 0
 [[host]]
 name = 'A'
 source = 'glances'
@@ -227,14 +239,15 @@ url = 'ftp://a.example'
             "4:11: window.display: expected \"last\", \"auto\", \"primary\" or a number from 1",
             "6:14: power.keep_awake: invalid type: string, expected true or false",
             "8:7: uptime_kuma.url: invalid type: integer, expected a string",
-            "10:1: host[0].url: source = \"glances\" needs a URL",
-            "16:1: host[1].url: only for source = \"glances\"",
-            "17:1: host[1].device: only for source = \"tailscale\"",
-            "18:1: host[2].source: this key is required",
-            "22:10: host[3].source: `ssh` is not allowed, use one of `local`, `glances`, `tailscale`",
-            "24:27: camera_sleep.absence_timeout_seconds: 5 is not allowed, use a whole number from 10 to 86400",
-            "25:26: camera_sleep.active_hours.start: \"25:00\" is not a time from \"00:00\" to \"23:59\"",
-            "27:7: scrutiny.url: use an HTTP or HTTPS base URL",
+            "10:25: uptime_kuma.poll_interval_seconds: 0 is not allowed, use a whole number from 10 to 86400",
+            "11:1: host[0].url: source = \"glances\" needs a URL",
+            "17:1: host[1].url: only for source = \"glances\"",
+            "18:1: host[1].device: only for source = \"tailscale\"",
+            "19:1: host[2].source: this key is required",
+            "23:10: host[3].source: `ssh` is not allowed, use one of `local`, `glances`, `tailscale`",
+            "25:27: camera_sleep.absence_timeout_seconds: 5 is not allowed, use a whole number from 10 to 86400",
+            "26:26: camera_sleep.active_hours.start: \"25:00\" is not a time from \"00:00\" to \"23:59\"",
+            "28:7: scrutiny.url: use an HTTP or HTTPS base URL",
         ],
     ),
     // The rules between keys need every key.

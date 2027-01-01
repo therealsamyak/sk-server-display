@@ -280,6 +280,11 @@ mod tests {
             (edited("127.0.0.1:1'", "127.0.0.1:10'"), &all, &["Alpha"]),
             (edited("'example'", "'other'"), &all, &["Services"]),
             (
+                edited("'example'", "'example'\npoll_interval_seconds = 120"),
+                &all,
+                &["Services"],
+            ),
+            (
                 format!("direct_metrics_http = true\n{config}"),
                 &all,
                 &["Alpha", "Laptop", "Services", "Disks"],
