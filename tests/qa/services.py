@@ -24,7 +24,7 @@ WIDTH = 1920
 HEIGHT = 1080
 UP, DOWN, PENDING = 1, 0, 2
 CHECKS = 100
-# The app reads Uptime Kuma every 30 seconds.
+# The app reads Uptime Kuma every 30 seconds by default.
 POLL_TIMEOUT = 45
 
 

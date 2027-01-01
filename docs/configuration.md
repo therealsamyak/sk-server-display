@@ -60,6 +60,12 @@ The open app looks at the file and the `presets` folder about once per second. I
 - The **T3 Code** button needs a running T3 Code server, or the desktop app and the `t3` command. `[t3_code]` with `enabled = false` hides it.
 - `[updates]` with `check = false` stops the checks for new versions of this app and hides the version button. With `system = false`, the dashboard does not check for [updates of the operating system](system-updates.md).
 
+## Uptime Kuma
+
+`poll_interval_seconds` is the time between two reads of the status page, from 10 to 86400. The default is 30. If your monitors check less often than once a minute, use their interval. A larger value shows an outage later.
+
+The card becomes stale after 3 intervals without an answer, and offline after 15.
+
 ## Scrutiny
 
 - `glances_url` adds used space. It is the Glances URL of the computer with the disks.

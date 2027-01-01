@@ -35,6 +35,11 @@ pub(crate) const MIN_ABSENCE_TIMEOUT_SECONDS: u32 = 10;
 /// Longest allowed time with no person: one day.
 pub(crate) const MAX_ABSENCE_TIMEOUT_SECONDS: u32 = 24 * 60 * 60;
 
+/// Shortest time between two reads of the Uptime Kuma status page.
+const MIN_KUMA_POLL_SECONDS: u32 = 10;
+/// Longest time between two reads of the Uptime Kuma status page: one day.
+const MAX_KUMA_POLL_SECONDS: u32 = 24 * 60 * 60;
+
 /// Contents of `config.toml`. Each table has its own struct below.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -286,6 +291,20 @@ pub(crate) struct KumaConfig {
     pub url: MetricsUrl,
     /// Status page slug.
     pub status_page: String,
+    /// Time between two reads of the status page.
+    #[serde(
+        default = "default_kuma_poll_seconds",
+        deserialize_with = "kuma_poll_seconds"
+    )]
+    pub poll_interval_seconds: NonZeroU32,
+}
+
+fn default_kuma_poll_seconds() -> NonZeroU32 {
+    NonZeroU32::MIN.saturating_add(29)
+}
+
+fn kuma_poll_seconds<'de, D: Deserializer<'de>>(value: D) -> Result<NonZeroU32, D::Error> {
+    whole_number(value, MIN_KUMA_POLL_SECONDS, MAX_KUMA_POLL_SECONDS)
 }
 
 /// `[scrutiny]`: Scrutiny web server.
